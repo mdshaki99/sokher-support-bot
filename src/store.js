@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config } from './config.js';
 
 const file = config.dataFile;
-let db = { seq: 1000, tickets: {}, convos: {}, seen: [], meta: {} };
+let db = { seq: 1000, tickets: {}, convos: {}, seen: [], meta: {}, tgMap: {} };
 try {
   db = { ...db, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
 } catch {
@@ -74,3 +74,13 @@ export const findTicketByTgMessage = (id) =>
 export const recentTickets = (ms) =>
   Object.values(db.tickets).filter((t) => t.createdAt >= Date.now() - ms);
 export const ticketsWhere = (fn) => Object.values(db.tickets).filter(fn);
+
+/** Remember which WhatsApp customer a Telegram message belongs to (for admin replies). */
+export function mapTg(messageId, wa) {
+  db.tgMap = db.tgMap || {};
+  db.tgMap[messageId] = wa;
+  const keys = Object.keys(db.tgMap);
+  if (keys.length > 5000) for (const k of keys.slice(0, 1000)) delete db.tgMap[k];
+  save();
+}
+export const waForTg = (messageId) => (db.tgMap || {})[messageId];

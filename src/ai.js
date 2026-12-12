@@ -42,6 +42,12 @@ const tools = [
     },
   },
   {
+    name: 'need_human',
+    description:
+      'Hand the chat over to a human support agent. Use when: the customer clearly asks for a human/admin, is very angry, the problem is not about payment/order (e.g. hacked account, complaint, business deal), or you could not understand the problem after 2 tries. After calling, tell the customer in one short line that a team member will reply soon.',
+    input_schema: { type: 'object', properties: { reason: { type: 'string', description: 'Short Bangla reason for the admin' } }, required: ['reason'] },
+  },
+  {
     name: 'off_topic',
     description:
       "Call this INSTEAD of replying when the customer's message has nothing to do with a Sokhertopup problem, order, payment, top-up or how to buy (e.g. chit-chat, jokes, personal questions, testing the AI, other topics). Do not write any reply text yourself when you call this.",
@@ -72,8 +78,9 @@ function systemPrompt(convo, extra = '') {
    ক) সাপোর্ট পিন
    খ) ট্রানজ্যাকশন আইডি (TrxID)
    গ) টাকা পাঠানোর স্ক্রিনশট
-3. সব পেলে send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
-4. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, অ্যাডমিনকে পাঠাতে হবে না।
+3. সমস্যা যদি পেমেন্ট/অর্ডারের না হয় বা কাস্টমার মানুষের সাথে কথা বলতে চায়, need_human টুল কল করবে।
+4. সব পেলে send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
+5. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, অ্যাডমিনকে পাঠাতে হবে না।
 
 স্ক্রিনশট:
 - কাস্টমার ছবি পাঠালে ছবি থেকে TrxID, টাকার পরিমাণ, নম্বর আর সময় পড়ে নেবে।

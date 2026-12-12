@@ -108,6 +108,34 @@ async function notifyCustomer(t, text, templateStatus) {
   return false; // window closed and no template configured
 }
 
+/** Send a free-text message from the team to any customer (24h rule respected). */
+async function sendToCustomer(waId, text) {
+  const convo = store.getConvo(waId);
+  if (Date.now() - convo.lastInbound >= WINDOW) return false;
+  await wa.sendText(waId, text);
+  rememberBotMessage(convo, text);
+  return true;
+}
+
+// ---------- live chat (human takeover) ----------
+const LIVE_HOURS = 3;
+const normWa = (v) => {
+  let d = String(v || '').replace(/\D/g, '');
+  if (d.startsWith('0') && d.length === 11) d = '88' + d;
+  return d;
+};
+const isLive = (convo) => convo.liveUntil && convo.liveUntil > Date.now();
+function setLive(convo, on) {
+  convo.liveUntil = on ? Date.now() + LIVE_HOURS * HOUR : 0;
+  store.save();
+}
+const liveButtons = (waId) => [
+  [
+    { text: '🤖 বটকে ফেরত দিন', callback_data: `h:${waId}:bot` },
+    { text: '💬 হোয়াটসঅ্যাপে খুলুন', url: `https://wa.me/${waId}` },
+  ],
+];
+
 // ---------- alerts ----------
 async function checkAlert() {
   const ms = config.alert.windowMin * MIN;
@@ -156,11 +184,13 @@ function toolHandlers(convo) {
       const msg = await tg.sendMessage(reportText(t), { buttons: reportButtons(t) });
       t.tgMessageIds.push(msg.message_id);
       t.tgMainId = msg.message_id;
+      store.mapTg(msg.message_id, convo.wa);
       for (const id of convo.images) {
         try {
           const img = await getImage(id);
           const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${t.ref} এর স্ক্রিনশট`, msg.message_id);
           t.tgMessageIds.push(p.message_id);
+          store.mapTg(p.message_id, convo.wa);
         } catch (e) {
           console.error('[photo]', e.message);
         }
@@ -169,6 +199,29 @@ function toolHandlers(convo) {
       convo.images = [];
       checkAlert().catch((e) => console.error('[alert]', e.message));
       return { ok: true, message: 'রিপোর্ট অ্যাডমিনের কাছে পাঠানো হয়েছে।' };
+    },
+
+    async need_human(input) {
+      const already = isLive(convo);
+      setLive(convo, true);
+      if (!already) {
+        const lastTexts = convo.history
+          .filter((m) => m.role === 'user')
+          .flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content) }]))
+          .filter((b) => b.type === 'text' && !b.text.startsWith('['))
+          .map((b) => b.text)
+          .slice(-4);
+        const m = await tg.sendMessage(
+          `🙋 <b>কাস্টমার মানুষের সাথে কথা বলতে চায়</b>\n` +
+            `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}\n` +
+            `📝 কারণ: ${tg.esc(input.reason || '')}\n` +
+            (lastTexts.length ? `\n<b>শেষ মেসেজগুলো:</b>\n${lastTexts.map((x) => '• ' + tg.esc(x.slice(0, 200))).join('\n')}\n` : '') +
+            `\n<i>বট ${LIVE_HOURS} ঘণ্টার জন্য চুপ থাকবে। এই কাস্টমারের সব মেসেজ এখানে আসবে। উত্তর দিতে মেসেজে Reply দিন।</i>`,
+          { buttons: liveButtons(convo.wa) }
+        );
+        store.mapTg(m.message_id, convo.wa);
+      }
+      return { ok: true, message: 'টিমকে জানানো হয়েছে। কাস্টমারকে এক লাইনে বলো যে সাপোর্ট টিমের একজন শীঘ্রই উত্তর দেবে।' };
     },
 
     my_reports() {
@@ -240,12 +293,32 @@ async function handleParts(waId, parts) {
     return;
   }
 
+  // Live chat: a human is handling this customer → forward everything to Telegram, bot stays silent.
+  if (isLive(convo)) {
+    const m = await tg.sendMessage(
+      `💬 <b>${tg.esc(convo.name || 'কাস্টমার')}</b> · ${waLink(waId)}\n${tg.esc(texts.join('\n') || '(ছবি)')}`,
+      { buttons: liveButtons(waId) }
+    );
+    store.mapTg(m.message_id, waId);
+    for (const id of imageIds) {
+      try {
+        const img = await getImage(id);
+        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${tg.esc(convo.name || '')} (+${waId})`, m.message_id);
+        store.mapTg(p.message_id, waId);
+      } catch (e) {
+        console.error('[live photo]', e.message);
+      }
+    }
+    return;
+  }
+
   // Admin asked for more info → forward straight to Telegram under that report.
   const waiting = convo.awaitingInfoFor && store.getTicket(convo.awaitingInfoFor);
   if (waiting && waiting.status === 'need_info') {
     const head = `📩 <b>${waiting.ref}</b> · ${tg.esc(convo.name || '')} (${waLink(waId)}) নতুন তথ্য দিয়েছে:`;
     const m = await tg.sendMessage(`${head}\n${tg.esc(texts.join('\n') || '(শুধু ছবি)')}`, { replyTo: waiting.tgMainId });
     waiting.tgMessageIds.push(m.message_id);
+    store.mapTg(m.message_id, waId);
     for (const id of imageIds) {
       const img = await getImage(id);
       const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId);
@@ -321,6 +394,11 @@ async function onTelegramUpdate(u) {
   if (u.callback_query) {
     const q = u.callback_query;
     const [kind, ref, action] = String(q.data || '').split(':');
+    if (kind === 'h') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      setLive(store.getConvo(ref), action !== 'bot');
+      return tg.answerCallback(q.id, action === 'bot' ? '🤖 বট আবার উত্তর দেবে' : '💬 লাইভ চ্যাট চালু');
+    }
     if (kind !== 't') return tg.answerCallback(q.id);
     if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
     const t = store.getTicket(ref);
@@ -360,23 +438,49 @@ async function onTelegramUpdate(u) {
       `• <b>${t.ref}</b> · ${tg.esc(CATEGORIES[t.category] || t.category)} · TrxID <code>${tg.esc(t.trx_id)}</code> · ${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓' : ''}`);
     return tg.sendMessage(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>\n${lines.join('\n')}`);
   }
-  if (/^\/stats\b/.test(text)) return tg.sendMessage(statsText(24 * HOUR, 'গত ২৪ ঘণ্টা'));
-  if (/^\/help\b/.test(text)) {
-    return tg.sendMessage('কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n/id – চ্যাট ID\n\nকোনো রিপোর্টের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।');
+  // /msg 01XXXXXXXXX text → message any customer directly
+  let mm = text.match(/^\/msg\s+(\+?[\d-]{10,16})\s+([\s\S]+)/);
+  if (mm) {
+    const waId = normWa(mm[1]);
+    let ok = false;
+    try { ok = await sendToCustomer(waId, mm[2].trim()); } catch (e) { console.error('[msg]', e.message); }
+    if (ok) setLive(store.getConvo(waId), true);
+    return tg.sendMessage(ok ? `✔️ +${waId}-কে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে।` : `⚠️ পাঠানো যায়নি। এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।`, { replyTo: msg.message_id, buttons: ok ? liveButtons(waId) : undefined });
+  }
+  mm = text.match(/^\/(live|bot)\s+(\+?[\d-]{10,16})/);
+  if (mm) {
+    const waId = normWa(mm[2]);
+    setLive(store.getConvo(waId), mm[1] === 'live');
+    return tg.sendMessage(mm[1] === 'live' ? `💬 +${waId}: লাইভ চ্যাট চালু। বট চুপ, সব মেসেজ এখানে আসবে।` : `🤖 +${waId}: বট আবার উত্তর দেবে।`);
   }
 
-  // Admin replied to a report → send to the customer on WhatsApp
+  if (/^\/stats\b/.test(text)) return tg.sendMessage(statsText(24 * HOUR, 'গত ২৪ ঘণ্টা'));
+  if (/^\/help\b/.test(text)) {
+    return tg.sendMessage(
+      'কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
+        '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
+        'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।'
+    );
+  }
+
+  // Admin replied to a report / customer message → send to that customer on WhatsApp
   const replyTo = msg.reply_to_message?.message_id;
   if (replyTo && !text.startsWith('/')) {
-    const t = store.findTicketByTgMessage(replyTo);
-    if (!t) return;
+    const waId = store.waForTg(replyTo) || store.findTicketByTgMessage(replyTo)?.wa;
+    if (!waId) return;
     let ok = false;
     try {
-      ok = await notifyCustomer(t, `💬 সাপোর্ট টিম: ${text}`);
+      ok = await sendToCustomer(waId, text);
     } catch (e) {
       console.error('[reply]', e.message);
     }
-    return tg.sendMessage(ok ? `✔️ ${t.ref}: কাস্টমারকে পাঠানো হয়েছে।` : `⚠️ ${t.ref}: পাঠানো যায়নি (কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে)। wa.me/${t.wa} এ নিজে মেসেজ দিন।`, { replyTo: msg.message_id });
+    if (ok) setLive(store.getConvo(waId), true);
+    return tg.sendMessage(
+      ok
+        ? `✔️ কাস্টমারকে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে (আপনি কথা বলছেন)।`
+        : '⚠️ পাঠানো যায়নি: কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে (হোয়াটসঅ্যাপের নিয়ম)।',
+      { replyTo: msg.message_id, buttons: ok ? liveButtons(waId) : undefined }
+    );
   }
 }
 

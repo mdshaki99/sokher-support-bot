@@ -123,7 +123,8 @@ console.log('✔ more-info flow');
 
 // 7) Admin replies to report message → customer gets it
 await onTelegramUpdate({ channel_post: { message_id: 5000, chat: { id: -100500 }, text: 'আপনার ব্যালেন্স যোগ করা হচ্ছে', reply_to_message: { message_id: t.tgMainId } } });
-assert.match(calls.wa.at(-1).text.body, /সাপোর্ট টিম: আপনার ব্যালেন্স/);
+assert.equal(calls.wa.at(-1).text.body, 'আপনার ব্যালেন্স যোগ করা হচ্ছে');
+assert.ok(store.getConvo(WA).liveUntil > Date.now(), 'reply turns on live mode');
 console.log('✔ admin reply forwarded');
 
 // 8) Admin presses "done"
@@ -156,6 +157,31 @@ aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'সা
 await handleParts(W2, [{ text: 'balance ase nai' }]);
 assert.equal(calls.wa.length, before + 2); assert.equal(store.getConvo(W2).offTopic, 0);
 console.log('✔ off-topic handling');
+
+// 9c) need_human → Telegram alert, bot goes silent, customer messages forwarded, admin reply delivered, /bot resumes
+const W3 = '8801900000000';
+store.getConvo(W3).lastInbound = Date.now();
+aiScript.push(
+  { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'nh1', name: 'need_human', input: { reason: 'অ্যাকাউন্ট হ্যাক' } }] },
+  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'টিমের একজন শীঘ্রই উত্তর দেবে।' }] },
+);
+await handleParts(W3, [{ text: 'amar account hack hoise, manush er sathe kotha bolbo' }]);
+assert.ok(calls.tg.some((c) => /মানুষের সাথে কথা বলতে চায়/.test(c.body.text || '')));
+const aiBefore = aiScript.length; let waBefore = calls.wa.length;
+await handleParts(W3, [{ text: 'hello?' }]);
+assert.equal(calls.wa.length, waBefore, 'bot silent in live mode');
+const fwd = calls.tg.filter((c) => c.method === 'sendMessage').at(-1);
+assert.match(fwd.body.text, /hello\?/);
+const fwdId = tgId; // last message id returned by mock
+await onTelegramUpdate({ message: { message_id: 8000, chat: { id: -100500 }, from: { id: 1 }, text: 'ji bolun', reply_to_message: { message_id: fwdId } } });
+assert.equal(calls.wa.at(-1).text.body, 'ji bolun');
+await onTelegramUpdate({ message: { message_id: 8001, chat: { id: -100500 }, from: { id: 1 }, text: '/bot 01900000000' } });
+assert.ok(!(store.getConvo(W3).liveUntil > Date.now()), '/bot resumes bot');
+// /msg command
+waBefore = calls.wa.length;
+await onTelegramUpdate({ message: { message_id: 8002, chat: { id: -100500 }, from: { id: 1 }, text: '/msg 01900000000 apnar order complete' } });
+assert.equal(calls.wa.length, waBefore + 1); assert.equal(calls.wa.at(-1).to, '8801900000000');
+console.log('✔ human takeover / live chat');
 
 // 10) /open command
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
