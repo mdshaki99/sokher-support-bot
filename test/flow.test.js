@@ -91,6 +91,17 @@ assert.equal(sent[1].method, 'sendPhoto');
 console.log('✔ report + screenshot sent to Telegram');
 console.log('\n--- Telegram message preview ---\n' + sent[0].body.text.replace(/<[^>]+>/g, '') + '\n---');
 
+// 4b) A cut-off reply leaves a lone tool_use in history → must not break the next request
+store.getConvo(WA).history.push(
+  { role: 'user', content: [{ type: 'text', text: 'x' }] },
+  { role: 'assistant', content: [{ type: 'thinking', thinking: 't', signature: 's' }, { type: 'tool_use', id: 'dangling', name: 'my_reports', input: {} }] },
+);
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] });
+await handleParts(WA, [{ text: 'status?' }]);
+const sent2 = JSON.stringify(calls.ai.at(-1).messages);
+assert.ok(!sent2.includes('dangling') && !sent2.includes('"thinking"'), 'dangling tool_use removed');
+console.log('✔ broken history repaired');
+
 // 5) Duplicate TrxID is blocked
 aiScript.push(
   { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu3', name: 'send_to_admin', input: { support_pin: '4821', trx_id: 'dlc4ptnyeo', category: 'payment_trxid', problem: 'আবার' } }] },

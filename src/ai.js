@@ -94,7 +94,7 @@ ${convo.name ? `\nকাস্টমারের হোয়াটসঅ্য�
  *    conversation, which changes once images are replaced, so the API rejects them
  */
 function stripImages(messages) {
-  return messages
+  return fixToolPairs(messages)
     .map((m) => {
       if (!Array.isArray(m.content)) return m;
       let content = m.content
@@ -103,6 +103,34 @@ function stripImages(messages) {
       if (!content.length) content = [{ type: 'text', text: '…' }];
       return { ...m, content };
     });
+}
+
+/**
+ * Every tool_use must be answered by a tool_result in the very next message.
+ * If a reply was cut off (e.g. hit max_tokens) a lone tool_use can end up in
+ * history and break every later request – remove such unmatched blocks.
+ */
+function fixToolPairs(messages) {
+  const out = messages.map((m) => ({ ...m, content: Array.isArray(m.content) ? [...m.content] : m.content }));
+  for (let i = 0; i < out.length; i++) {
+    const m = out[i];
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    const next = out[i + 1];
+    const answered = new Set(
+      Array.isArray(next?.content) ? next.content.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id) : []
+    );
+    m.content = m.content.filter((b) => b.type !== 'tool_use' || answered.has(b.id));
+  }
+  for (let i = 0; i < out.length; i++) {
+    const m = out[i];
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    const prev = out[i - 1];
+    const asked = new Set(
+      prev?.role === 'assistant' && Array.isArray(prev.content) ? prev.content.filter((b) => b.type === 'tool_use').map((b) => b.id) : []
+    );
+    m.content = m.content.filter((b) => b.type !== 'tool_result' || asked.has(b.tool_use_id));
+  }
+  return out; // empty contents are replaced with a placeholder by stripImages
 }
 
 /** Keep the last ~30 messages, starting at a normal user message (not a tool result). */
@@ -129,7 +157,7 @@ export async function runTurn(convo, content, handlers) {
   for (let i = 0; i < 4; i++) {
     const res = await client.messages.create({
       model: config.ai.model,
-      max_tokens: 700,
+      max_tokens: 4000,
       system: systemPrompt(convo),
       tools,
       messages,
