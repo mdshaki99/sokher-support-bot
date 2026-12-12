@@ -470,7 +470,7 @@ app.post('/webhook', (req, res) => {
 async function ensureWebhookSubscriptions() {
   const base = `https://graph.facebook.com/${config.wa.graphVersion}`;
   const appId = process.env.WA_APP_ID || '1148752528138597';
-  const wabaId = process.env.WA_WABA_ID || '4232073153589258';
+  const wabaId = process.env.WA_WABA_ID || '4747259952225029';
   const publicUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
   const lines = [];
 
