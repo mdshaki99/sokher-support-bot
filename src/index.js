@@ -81,14 +81,28 @@ function reportButtons(t) {
 }
 
 /** Message the customer, respecting WhatsApp's 24-hour rule (no ban risk). */
+/** Put a message the team sent into the AI's memory, so it knows what the customer was told. */
+function rememberBotMessage(convo, text) {
+  const note = { type: 'text', text: `[সাপোর্ট টিম কাস্টমারকে জানিয়েছে]: ${text}` };
+  const last = convo.history[convo.history.length - 1];
+  if (last && last.role === 'assistant') {
+    last.content = Array.isArray(last.content) ? [...last.content, note] : [{ type: 'text', text: String(last.content) }, note];
+  } else {
+    convo.history.push({ role: 'assistant', content: [note] });
+  }
+  store.save();
+}
+
 async function notifyCustomer(t, text, templateStatus) {
   const convo = store.getConvo(t.wa);
   if (Date.now() - convo.lastInbound < WINDOW) {
     await wa.sendText(t.wa, text);
+    rememberBotMessage(convo, text);
     return true;
   }
   if (config.wa.updateTemplate) {
     await wa.sendTemplate(t.wa, config.wa.updateTemplate, config.wa.templateLang, [t.ref, templateStatus || text.slice(0, 200)]);
+    rememberBotMessage(convo, text);
     return true;
   }
   return false; // window closed and no template configured

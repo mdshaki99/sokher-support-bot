@@ -131,6 +131,7 @@ await onTelegramUpdate({ callback_query: { id: 'cb2', from: { id: 1, first_name:
 assert.equal(store.getTicket(t.ref).status, 'done');
 assert.match(calls.wa.at(-1).text.body, /সমাধান করা হয়েছে/);
 assert.equal(store.getConvo(WA).awaitingInfoFor, null);
+assert.ok(JSON.stringify(store.getConvo(WA).history).includes('সমাধান করা হয়েছে'), 'AI remembers the done message');
 console.log('✔ done flow');
 
 // 9) Window closed & no template → reports failure to admin, no WA send
