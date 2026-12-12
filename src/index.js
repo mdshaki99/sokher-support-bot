@@ -401,9 +401,12 @@ app.get('/webhook', (req, res) => {
 
 app.post('/webhook', (req, res) => {
   if (!wa.verifySignature(req.rawBody || Buffer.from(''), req.get('x-hub-signature-256'))) {
+    console.error('[webhook] ❌ সিগনেচার মেলেনি – WA_APP_SECRET ভুল হতে পারে। মেসেজ বাতিল করা হলো।');
     return res.sendStatus(401);
   }
   res.sendStatus(200);
+  const n = (req.body.entry || []).flatMap((e) => e.changes || []).flatMap((c) => c.value?.messages || []).length;
+  console.log(`[webhook] ✅ Meta থেকে আপডেট এসেছে (মেসেজ: ${n})`);
   try {
     for (const entry of req.body.entry || []) {
       for (const change of entry.changes || []) {
