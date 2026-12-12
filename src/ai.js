@@ -79,6 +79,7 @@ function systemPrompt(convo) {
 - কখনো পাসওয়ার্ড, OTP বা বিকাশ/নগদের পিন চাইবে না। "সাপোর্ট পিন" আর বিকাশ পিন আলাদা জিনিস; কেউ বিকাশ/নগদের পিন দিতে চাইলে সাথে সাথে নিষেধ করবে।
 - টাকা ফেরত বা ডায়মন্ড দেওয়ার কোনো প্রতিশ্রুতি দেবে না।
 - একবারে সর্বোচ্চ ২টা জিনিস জিজ্ঞেস করবে। উত্তর ছোট রাখবে (২-৪ লাইন)।
+- লেখায় * , _ , # বা অন্য কোনো মার্কডাউন চিহ্ন ব্যবহার করবে না; সাধারণ লেখা লিখবে।
 - কাস্টমার যে ভাষায় লেখে (বাংলা, বাংলিশ বা ইংরেজি) সেই ভাষায় উত্তর দেবে। ভদ্র ও বন্ধুসুলভ থাকবে।
 - একই সমস্যা একবার পাঠানো হয়ে গেলে আবার পাঠাবে না; কাস্টমারকে অপেক্ষা করতে বলবে।
 - কেউ রেগে গেলে শান্ত থাকবে; সমস্যা থাকলে urgent=true দিয়ে পাঠাবে।
@@ -86,18 +87,22 @@ function systemPrompt(convo) {
 ${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}`;
 }
 
-/** Replace image blocks with a short note before saving history (keeps the DB small). */
+/**
+ * Prepare history for saving / re-sending:
+ *  - replace image blocks with a short note (keeps the DB small)
+ *  - drop thinking blocks: their signatures are bound to the exact earlier
+ *    conversation, which changes once images are replaced, so the API rejects them
+ */
 function stripImages(messages) {
-  return messages.map((m) =>
-    Array.isArray(m.content)
-      ? {
-          ...m,
-          content: m.content.map((b) =>
-            b.type === 'image' ? { type: 'text', text: '[কাস্টমার একটি ছবি পাঠিয়েছিল]' } : b
-          ),
-        }
-      : m
-  );
+  return messages
+    .map((m) => {
+      if (!Array.isArray(m.content)) return m;
+      let content = m.content
+        .filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking')
+        .map((b) => (b.type === 'image' ? { type: 'text', text: '[কাস্টমার একটি ছবি পাঠিয়েছিল]' } : b));
+      if (!content.length) content = [{ type: 'text', text: '…' }];
+      return { ...m, content };
+    });
 }
 
 /** Keep the last ~30 messages, starting at a normal user message (not a tool result). */
@@ -119,7 +124,7 @@ function trimHistory(messages, max = 30) {
  * @param handlers { send_to_admin(input), my_reports() } -> JSON-able result
  */
 export async function runTurn(convo, content, handlers) {
-  const messages = [...convo.history, { role: 'user', content }];
+  const messages = [...stripImages(convo.history), { role: 'user', content }];
   let reply = '';
   for (let i = 0; i < 4; i++) {
     const res = await client.messages.create({

@@ -29,6 +29,8 @@ globalThis.fetch = async (url, opts = {}) => {
     return json({ ok: true, result: { message_id: ++tgId } });
   }
   if (url.includes('api.anthropic.com')) {
+    calls.ai = calls.ai || [];
+    calls.ai.push(JSON.parse(opts.body));
     const step = aiScript.shift();
     assert.ok(step, 'unexpected AI call');
     return json({ id: 'msg', type: 'message', role: 'assistant', model: 'm', usage: { input_tokens: 1, output_tokens: 1 }, ...step });
@@ -56,7 +58,7 @@ console.log('✔ webhook verify');
 const WA = '8801700000000';
 store.getConvo(WA).name = 'Rahim';
 store.getConvo(WA).lastInbound = Date.now();
-aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'আপনার সাপোর্ট পিন, TrxID আর স্ক্রিনশট দিন।' }] });
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'hmm', signature: 'sig' }, { type: 'text', text: 'আপনার সাপোর্ট পিন, TrxID আর স্ক্রিনশট দিন।' }] });
 await handleParts(WA, [{ text: 'bhai trx id error dicche' }]);
 assert.match(calls.wa.at(-1).text.body, /সাপোর্ট পিন/);
 console.log('✔ AI asks for details');
@@ -68,6 +70,7 @@ aiScript.push(
 );
 await handleParts(WA, [{ text: 'pin 4821 trx DLC4PTNYEO' }]);
 assert.equal(store.ticketsWhere(() => true).length, 0, 'no report without screenshot');
+assert.ok(!JSON.stringify(calls.ai.at(-2).messages).includes('"thinking"'), 'old thinking blocks stripped');
 console.log('✔ screenshot required');
 
 // 4) Customer sends screenshot → AI sends to admin
