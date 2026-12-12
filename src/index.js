@@ -423,8 +423,60 @@ app.post('/webhook', (req, res) => {
   }
 });
 
+/**
+ * Makes sure Meta actually sends WhatsApp messages to this bot:
+ *  1) subscribes the app to the "messages" webhook field (needs App ID + App secret)
+ *  2) subscribes the WhatsApp Business Account to the app (needs access token)
+ * Results are logged and reported to Telegram.
+ */
+async function ensureWebhookSubscriptions() {
+  const base = `https://graph.facebook.com/${config.wa.graphVersion}`;
+  const appId = process.env.WA_APP_ID || '1148752528138597';
+  const wabaId = process.env.WA_WABA_ID || '4232073153589258';
+  const publicUrl = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
+  const lines = [];
+
+  if (config.wa.appSecret && publicUrl) {
+    try {
+      const body = new URLSearchParams({
+        object: 'whatsapp_business_account',
+        callback_url: `${publicUrl}/webhook`,
+        verify_token: config.wa.verifyToken,
+        fields: 'messages',
+        include_values: 'true',
+        access_token: `${appId}|${config.wa.appSecret}`,
+      });
+      const r = await fetch(`${base}/${appId}/subscriptions`, { method: 'POST', body });
+      const j = await r.json().catch(() => ({}));
+      lines.push(r.ok && j.success ? '✅ Webhook-এ messages চালু হয়েছে' : `❌ messages চালু করা যায়নি: ${j.error?.message || r.status}`);
+    } catch (e) {
+      lines.push(`❌ messages চালু করা যায়নি: ${e.message}`);
+    }
+  } else {
+    lines.push('⚠️ App secret বা PUBLIC_URL নেই, messages সাবস্ক্রিপশন বাদ দেওয়া হলো');
+  }
+
+  try {
+    const r = await fetch(`${base}/${wabaId}/subscribed_apps`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.wa.token}` },
+    });
+    const j = await r.json().catch(() => ({}));
+    lines.push(r.ok && j.success ? '✅ WhatsApp অ্যাকাউন্ট অ্যাপের সাথে যুক্ত' : `❌ WhatsApp অ্যাকাউন্ট যুক্ত করা যায়নি: ${j.error?.message || r.status}`);
+  } catch (e) {
+    lines.push(`❌ WhatsApp অ্যাকাউন্ট যুক্ত করা যায়নি: ${e.message}`);
+  }
+
+  console.log('[setup]', lines.join(' | '));
+  tg.sendMessage(`🔧 <b>WhatsApp সংযোগ পরীক্ষা</b>\n${lines.map(tg.esc).join('\n')}`).catch(() => {});
+}
+
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(config.port, () => console.log(`✅ বট চালু: পোর্ট ${config.port}`));
+  app.listen(config.port, () => {
+    console.log(`✅ বট চালু: পোর্ট ${config.port}`);
+    // Wait a bit so Meta's verification call can reach this server.
+    setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 8000);
+  });
   tg.startPolling(onTelegramUpdate);
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। /help লিখে কমান্ড দেখুন।').catch((e) => console.error('[telegram]', e.message));
 }
