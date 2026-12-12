@@ -48,7 +48,7 @@ const tools = [
   },
 ];
 
-function systemPrompt(convo) {
+function systemPrompt(convo, extra = '') {
   const s = config.shop;
   return `তুমি ${s.name} (${s.site}) এর হোয়াটসঅ্যাপ সাপোর্ট সহকারী। এটি বাংলাদেশের Free Fire ডায়মন্ড টপ-আপ ওয়েবসাইট।
 
@@ -84,7 +84,7 @@ function systemPrompt(convo) {
 - একই সমস্যা একবার পাঠানো হয়ে গেলে আবার পাঠাবে না; কাস্টমারকে অপেক্ষা করতে বলবে।
 - কেউ রেগে গেলে শান্ত থাকবে; সমস্যা থাকলে urgent=true দিয়ে পাঠাবে।
 - ${s.name} সম্পর্কহীন বিষয়ে ভদ্রভাবে জানাবে যে শুধু ${s.name} সাপোর্ট দেওয়া হয়।
-${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}`;
+${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}${extra ? `\n\n${extra}` : ''}`;
 }
 
 /**
@@ -151,14 +151,14 @@ function trimHistory(messages, max = 30) {
  * @param content  Claude content blocks (text + images) from the customer
  * @param handlers { send_to_admin(input), my_reports() } -> JSON-able result
  */
-export async function runTurn(convo, content, handlers) {
+export async function runTurn(convo, content, handlers, extra = '') {
   const messages = [...stripImages(convo.history), { role: 'user', content }];
   let reply = '';
   for (let i = 0; i < 4; i++) {
     const res = await client.messages.create({
       model: config.ai.model,
       max_tokens: 4000,
-      system: systemPrompt(convo),
+      system: systemPrompt(convo, extra),
       tools,
       messages,
     });

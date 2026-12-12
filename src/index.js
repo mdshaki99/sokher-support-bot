@@ -257,7 +257,15 @@ async function handleParts(waId, parts) {
 
   let reply;
   try {
-    reply = await runTurn(convo, content, toolHandlers(convo));
+    const recent = store
+      .ticketsWhere((t) => t.wa === waId && Date.now() - t.createdAt < 7 * 24 * HOUR)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 5)
+      .map((t) => `- TrxID ${t.trx_id} (${fmtTime(t.createdAt)}): ${STATUS[t.status]}`);
+    const extra = recent.length
+      ? `এই কাস্টমারের আগের রিপোর্টের বর্তমান অবস্থা (এটাই সঠিক, আগের কথার চেয়ে এটাকে গুরুত্ব দেবে):\n${recent.join('\n')}`
+      : '';
+    reply = await runTurn(convo, content, toolHandlers(convo), extra);
   } catch (e) {
     console.error('[ai]', e.message);
     reply = 'দুঃখিত, এই মুহূর্তে একটু সমস্যা হচ্ছে। কয়েক মিনিট পর আবার মেসেজ দিন। 🙏';
