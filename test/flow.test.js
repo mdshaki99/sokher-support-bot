@@ -183,6 +183,27 @@ await onTelegramUpdate({ message: { message_id: 8002, chat: { id: -100500 }, fro
 assert.equal(calls.wa.length, waBefore + 1); assert.equal(calls.wa.at(-1).to, '8801900000000');
 console.log('✔ human takeover / live chat');
 
+// 9d) Training: /learn, prompt injection, learn-button, /forget
+await onTelegramUpdate({ message: { message_id: 9000, chat: { id: -100500 }, from: { id: 1 }, text: '/learn Like package 6000 like 30 dine ase, price 549 taka' } });
+assert.ok(calls.tg.some((c) => c.method === 'sendDocument'), 'knowledge saved as pinned file');
+assert.ok(calls.tg.some((c) => c.method === 'pinChatMessage'));
+assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /শিখে নিয়েছি/);
+const W4 = '8801711111111'; store.getConvo(W4).lastInbound = Date.now();
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: '549 taka' }] });
+await handleParts(W4, [{ text: 'like package koto?' }]);
+assert.match(calls.ai.at(-1).system, /Like package 6000/);
+// learn from an admin reply
+store.getConvo(W4).liveUntil = Date.now() + 3600e3;
+await handleParts(W4, [{ text: 'level up pass kotokkhon lage?' }]);
+const lastFwd = tgId;
+await onTelegramUpdate({ message: { message_id: 9100, chat: { id: -100500 }, from: { id: 1 }, text: '24 ghontar moddhe', reply_to_message: { message_id: lastFwd } } });
+await onTelegramUpdate({ callback_query: { id: 'cbk', from: { id: 1 }, data: 'k:9100:save' } });
+const kbm = await import('../src/knowledge.js');
+assert.ok(kbm.list().some((k) => /level up pass/.test(k.text) && /24 ghontar/.test(k.text)), 'learned Q/A from reply');
+await onTelegramUpdate({ message: { message_id: 9200, chat: { id: -100500 }, from: { id: 1 }, text: '/forget 1' } });
+assert.ok(!kbm.list().some((k) => k.id === 1));
+console.log('✔ training (/learn, learn button, /forget)');
+
 // 10) /open command
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);

@@ -3,7 +3,7 @@ import { config } from './config.js';
 
 const url = (m) => `https://api.telegram.org/bot${config.tg.token}/${m}`;
 
-async function call(method, body) {
+export async function call(method, body) {
   const isForm = body instanceof FormData;
   const r = await fetch(url(method), {
     method: 'POST',

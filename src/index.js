@@ -4,6 +4,7 @@ import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
 import { runTurn, CATEGORIES } from './ai.js';
+import * as kb from './knowledge.js';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
@@ -295,6 +296,12 @@ async function handleParts(waId, parts) {
 
   // Live chat: a human is handling this customer → forward everything to Telegram, bot stays silent.
   if (isLive(convo)) {
+    // keep the AI's memory complete so it knows what was discussed when the bot takes over again
+    const note = { type: 'text', text: texts.join('\n') || '(ছবি পাঠিয়েছি)' };
+    const last = convo.history[convo.history.length - 1];
+    if (last && last.role === 'user' && Array.isArray(last.content)) last.content.push(note);
+    else convo.history.push({ role: 'user', content: [note] });
+    store.save();
     const m = await tg.sendMessage(
       `💬 <b>${tg.esc(convo.name || 'কাস্টমার')}</b> · ${waLink(waId)}\n${tg.esc(texts.join('\n') || '(ছবি)')}`,
       { buttons: liveButtons(waId) }
@@ -357,7 +364,7 @@ async function handleParts(waId, parts) {
     const extra = recent.length
       ? `এই কাস্টমারের আগের রিপোর্টের বর্তমান অবস্থা (এটাই সঠিক, আগের কথার চেয়ে এটাকে গুরুত্ব দেবে):\n${recent.join('\n')}`
       : '';
-    const out = await runTurn(convo, content, toolHandlers(convo), extra);
+    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), extra].filter(Boolean).join('\n\n'));
     if (out.offTopic) {
       // 1st off-topic message: one short warning. After that: stay silent until a real problem comes.
       convo.offTopic = (convo.offTopic || 0) + 1;
@@ -389,11 +396,32 @@ const CUSTOMER_MSG = {
 };
 const NEW_STATUS = { done: 'done', info: 'need_info', reject: 'rejected' };
 
+// Admin replies that can be saved as knowledge with one tap ("✅ শিখে নাও")
+const pendingLearn = new Map();
+function lastCustomerText(convo) {
+  for (let i = convo.history.length - 1; i >= 0; i--) {
+    const m = convo.history[i];
+    if (m.role !== 'user') continue;
+    const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content) }];
+    const t = blocks.filter((b) => b.type === 'text' && !b.text.startsWith('[')).map((b) => b.text).join(' ').trim();
+    if (t && t !== '(ছবি পাঠিয়েছি)') return t;
+  }
+  return '';
+}
+
 async function onTelegramUpdate(u) {
   // Button presses
   if (u.callback_query) {
     const q = u.callback_query;
     const [kind, ref, action] = String(q.data || '').split(':');
+    if (kind === 'k') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const p = pendingLearn.get(ref);
+      if (!p) return tg.answerCallback(q.id, 'মেয়াদ শেষ, /learn দিয়ে লিখে শেখান');
+      pendingLearn.delete(ref);
+      const [item] = await kb.add(p.q ? `কাস্টমার যদি জিজ্ঞেস করে: "${p.q}" — উত্তর হবে: "${p.a}"` : p.a);
+      return tg.answerCallback(q.id, `✅ শিখে নিয়েছি (#${item.id})`);
+    }
     if (kind === 'h') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       setLive(store.getConvo(ref), action !== 'bot');
@@ -421,9 +449,22 @@ async function onTelegramUpdate(u) {
   }
 
   const msg = u.message || u.channel_post;
-  if (!msg || !msg.text) return;
-  const text = msg.text.trim();
+  if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
+
+  // A .txt/.md file with caption /learn → learn its contents
+  if (msg.document && /^\/learn\b/.test(msg.caption || '')) {
+    if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    try {
+      const content = await kb.readTelegramFile(msg.document.file_id);
+      const added = await kb.add(kb.splitText(content));
+      return tg.sendMessage(`📚 ফাইল থেকে ${added.length}টি অংশ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})।`, { replyTo: msg.message_id });
+    } catch (e) {
+      return tg.sendMessage(`⚠️ ফাইলটা পড়া যায়নি: ${tg.esc(e.message)}। শুধু .txt ফাইল পাঠান।`, { replyTo: msg.message_id });
+    }
+  }
+  if (!msg.text) return;
+  const text = msg.text.trim();
 
   // /id works anywhere – helps during setup to find the chat ID
   if (/^\/(id|start)\b/.test(text)) {
@@ -438,6 +479,36 @@ async function onTelegramUpdate(u) {
       `• <b>${t.ref}</b> · ${tg.esc(CATEGORIES[t.category] || t.category)} · TrxID <code>${tg.esc(t.trx_id)}</code> · ${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓' : ''}`);
     return tg.sendMessage(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>\n${lines.join('\n')}`);
   }
+  // ----- training the bot -----
+  const learnM = text.match(/^\/learn(?:@\w+)?\s*([\s\S]*)$/);
+  if (learnM) {
+    const body = learnM[1].trim() || msg.reply_to_message?.text || msg.reply_to_message?.caption || '';
+    if (!body) {
+      return tg.sendMessage('লিখুন এভাবে:\n<code>/learn Weekly প্যাকেজ ১৫৬ টাকা, ১ মিনিটে আসে</code>\n\nলম্বা তথ্য হলে .txt ফাইল পাঠান, ক্যাপশনে লিখুন /learn', { replyTo: msg.message_id });
+    }
+    const added = await kb.add(kb.splitText(body));
+    return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { replyTo: msg.message_id });
+  }
+  if (/^\/rules\b/.test(text)) {
+    const items = kb.list();
+    if (!items.length) return tg.sendMessage('এখনো কিছু শেখানো হয়নি। শুরু করুন: <code>/learn ...</code>');
+    let chunk = `📚 <b>শেখানো তথ্য: ${items.length}টি</b>\n`;
+    for (const k of items) {
+      const line = `\n<b>#${k.id}</b> ${tg.esc(k.text.length > 300 ? k.text.slice(0, 300) + '…' : k.text)}\n`;
+      if ((chunk + line).length > 3800) {
+        await tg.sendMessage(chunk);
+        chunk = '';
+      }
+      chunk += line;
+    }
+    return tg.sendMessage(chunk + '\nমুছতে: <code>/forget নম্বর</code>');
+  }
+  const forgetM = text.match(/^\/forget\s+#?(\d+)/);
+  if (forgetM) {
+    const ok = await kb.remove(forgetM[1]);
+    return tg.sendMessage(ok ? `🗑 #${forgetM[1]} মুছে দিয়েছি।` : `#${forgetM[1]} নম্বরে কিছু পাইনি। /rules দিয়ে লিস্ট দেখুন।`, { replyTo: msg.message_id });
+  }
+
   // /msg 01XXXXXXXXX text → message any customer directly
   let mm = text.match(/^\/msg\s+(\+?[\d-]{10,16})\s+([\s\S]+)/);
   if (mm) {
@@ -458,6 +529,7 @@ async function onTelegramUpdate(u) {
   if (/^\/help\b/.test(text)) {
     return tg.sendMessage(
       'কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
+        '/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
         '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
         'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।'
     );
@@ -474,12 +546,20 @@ async function onTelegramUpdate(u) {
     } catch (e) {
       console.error('[reply]', e.message);
     }
-    if (ok) setLive(store.getConvo(waId), true);
+    let buttons;
+    if (ok) {
+      const convo = store.getConvo(waId);
+      setLive(convo, true);
+      const key = String(msg.message_id);
+      pendingLearn.set(key, { q: lastCustomerText(convo), a: text });
+      if (pendingLearn.size > 200) pendingLearn.delete(pendingLearn.keys().next().value);
+      buttons = [[{ text: '✅ শিখে নাও', callback_data: `k:${key}:save` }], ...liveButtons(waId)];
+    }
     return tg.sendMessage(
       ok
-        ? `✔️ কাস্টমারকে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে (আপনি কথা বলছেন)।`
+        ? `✔️ কাস্টমারকে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে (আপনি কথা বলছেন)।\nএই উত্তরটা বট মনে রাখবে? তাহলে ✅ শিখে নাও চাপুন।`
         : '⚠️ পাঠানো যায়নি: কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে (হোয়াটসঅ্যাপের নিয়ম)।',
-      { replyTo: msg.message_id, buttons: ok ? liveButtons(waId) : undefined }
+      { replyTo: msg.message_id, buttons }
     );
   }
 }
@@ -619,7 +699,7 @@ if (process.env.NODE_ENV !== 'test') {
     // Wait a bit so Meta's verification call can reach this server.
     setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 8000);
   });
-  tg.startPolling(onTelegramUpdate);
+  kb.load().finally(() => tg.startPolling(onTelegramUpdate));
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। /help লিখে কমান্ড দেখুন।').catch((e) => console.error('[telegram]', e.message));
 }
 
