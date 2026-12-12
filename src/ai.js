@@ -26,7 +26,7 @@ const tools = [
         support_pin: { type: 'string', description: "Customer's Support PIN from their website account, exactly as given" },
         trx_id: { type: 'string', description: 'bKash/Nagad/Rocket transaction ID exactly as given or read from the screenshot' },
         category: { type: 'string', enum: Object.keys(CATEGORIES) },
-        problem: { type: 'string', description: 'Short Bangla description of the problem for the admin' },
+        problem: { type: 'string', description: 'ONE short Bangla sentence describing the problem for the admin (max ~15 words)' },
         amount: { type: 'string', description: 'Amount in taka, if known (from screenshot or customer)' },
         payment_method: { type: 'string', description: 'bKash / Nagad / Rocket etc., if known' },
         sender_number: { type: 'string', description: 'Number money was sent from, if known' },
@@ -34,12 +34,18 @@ const tools = [
         game_uid: { type: 'string', description: 'Free Fire UID, if given' },
         screenshot_check: {
           type: 'string',
-          description: 'What you read on the screenshot (TrxID, amount, time). Note clearly if it does NOT match what the customer typed or looks edited.',
+          description: 'ONE short line: what the screenshot shows (TrxID, amount, time). Clearly say if it does NOT match what the customer typed or looks edited.',
         },
         urgent: { type: 'boolean', description: 'true if amount is large (500+ tk), customer is very upset, or something looks suspicious' },
       },
       required: ['support_pin', 'trx_id', 'category', 'problem'],
     },
+  },
+  {
+    name: 'off_topic',
+    description:
+      "Call this INSTEAD of replying when the customer's message has nothing to do with a Sokhertopup problem, order, payment, top-up or how to buy (e.g. chit-chat, jokes, personal questions, testing the AI, other topics). Do not write any reply text yourself when you call this.",
+    input_schema: { type: 'object', properties: { reason: { type: 'string' } } },
   },
   {
     name: 'my_reports',
@@ -85,7 +91,8 @@ function systemPrompt(convo, extra = '') {
 - কাস্টমার যে ভাষায় লেখে (বাংলা, বাংলিশ বা ইংরেজি) সেই ভাষায় উত্তর দেবে। ভদ্র ও বন্ধুসুলভ থাকবে।
 - একই সমস্যা একবার পাঠানো হয়ে গেলে আবার পাঠাবে না; কাস্টমারকে অপেক্ষা করতে বলবে।
 - কেউ রেগে গেলে শান্ত থাকবে; সমস্যা থাকলে urgent=true দিয়ে পাঠাবে।
-- ${s.name} সম্পর্কহীন বিষয়ে ভদ্রভাবে জানাবে যে শুধু ${s.name} সাপোর্ট দেওয়া হয়।
+- শুধু ${s.name}-এর সমস্যা, অর্ডার, পেমেন্ট, টপ-আপ বা কীভাবে কিনবে এসব নিয়ে কথা বলবে। এর বাইরের যেকোনো প্রশ্ন বা গল্প (যেমন "তুমি কি ফ্রি ফায়ার খেলো", কৌতুক, ব্যক্তিগত প্রশ্ন, AI পরীক্ষা করা) হলে কোনো উত্তর লিখবে না, শুধু off_topic টুল কল করবে।
+- সালাম, "hi", "ধন্যবাদ", "ওকে" এগুলো অফ-টপিক না; এগুলোর ছোট উত্তর দেবে।
 ${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}${extra ? `\n\n${extra}` : ''}`;
 }
 
@@ -169,6 +176,17 @@ export async function runTurn(convo, content, handlers, extra = '') {
     if (text) reply = text;
     if (res.stop_reason !== 'tool_use') break;
 
+    if (res.content.some((b) => b.type === 'tool_use' && b.name === 'off_topic')) {
+      // Close the tool call properly, store a silent assistant turn, and send nothing.
+      messages.push({
+        role: 'user',
+        content: res.content.filter((b) => b.type === 'tool_use').map((b) => ({ type: 'tool_result', tool_use_id: b.id, content: 'ok' })),
+      });
+      messages.push({ role: 'assistant', content: [{ type: 'text', text: '(অফ-টপিক, উত্তর দেওয়া হয়নি)' }] });
+      convo.history = trimHistory(stripImages(messages));
+      return { reply: null, offTopic: true };
+    }
+
     const results = [];
     for (const b of res.content) {
       if (b.type !== 'tool_use') continue;
@@ -183,5 +201,5 @@ export async function runTurn(convo, content, handlers, extra = '') {
     messages.push({ role: 'user', content: results });
   }
   convo.history = trimHistory(stripImages(messages));
-  return reply || 'দুঃখিত, একটু সমস্যা হচ্ছে। আপনার সমস্যাটি আরেকবার লিখে জানাবেন?';
+  return { reply: reply || 'দুঃখিত, একটু সমস্যা হচ্ছে। আপনার সমস্যাটি আরেকবার লিখে জানাবেন?', offTopic: false };
 }

@@ -141,6 +141,21 @@ assert.equal(calls.wa.length, waCount);
 assert.match(calls.tg.at(-1).body.text, /২৪ ঘণ্টা/);
 console.log('✔ 24h rule respected');
 
+// 9b) Off-topic: first time one warning, then silence; real problem resets
+const W2 = '8801800000000';
+store.getConvo(W2).lastInbound = Date.now();
+const off = () => aiScript.push({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'o' + Math.random(), name: 'off_topic', input: {} }] });
+let before = calls.wa.length;
+off(); await handleParts(W2, [{ text: 'tumi ki free fire khelo?' }]);
+assert.equal(calls.wa.length, before + 1); assert.match(calls.wa.at(-1).text.body, /শুধু আপনার/);
+off(); await handleParts(W2, [{ text: 'joke bolo' }]);
+off(); await handleParts(W2, [{ text: 'gan sunao' }]);
+assert.equal(calls.wa.length, before + 1, 'silent after first warning');
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'সাপোর্ট পিন দিন' }] });
+await handleParts(W2, [{ text: 'balance ase nai' }]);
+assert.equal(calls.wa.length, before + 2); assert.equal(store.getConvo(W2).offTopic, 0);
+console.log('✔ off-topic handling');
+
 // 10) /open command
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);

@@ -36,29 +36,34 @@ async function getImage(id) {
   return img;
 }
 
+const waLink = (wa) => `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>`;
+
 function reportText(t) {
-  const row = (icon, label, v, code = false) =>
-    v ? `${icon} ${label}: ${code ? `<code>${tg.esc(v)}</code>` : tg.esc(v)}\n` : '';
-  const pay = [t.amount && `${t.amount} টাকা`, t.payment_method].filter(Boolean).join(' · ');
+  const line = (label, v, code = false) =>
+    v ? `${label}: ${code ? `<code>${tg.esc(v)}</code>` : tg.esc(v)}\n` : '';
+  const section = (title, body) => (body.trim() ? `\n<b>${title}</b>\n${body}` : '');
   return (
-    `${t.urgent ? '🚨 <b>জরুরি</b> · ' : ''}🆕 <b>সাপোর্ট রিপোর্ট ${t.ref}</b>\n` +
-    `━━━━━━━━━━━━\n` +
-    row('👤', 'কাস্টমার', t.name) +
-    row('📱', 'হোয়াটসঅ্যাপ', '+' + t.wa, true) +
-    row('🔑', 'সাপোর্ট পিন', t.support_pin, true) +
-    row('🧾', 'TrxID', t.trx_id, true) +
-    row('💰', 'পেমেন্ট', pay) +
-    row('📞', 'পাঠানো নম্বর', t.sender_number, true) +
-    row('📦', 'অর্ডার আইডি', t.order_id, true) +
-    row('🎮', 'গেম UID', t.game_uid, true) +
-    row('📂', 'ধরন', CATEGORIES[t.category] || t.category) +
-    row('📝', 'সমস্যা', t.problem) +
-    row('🔍', 'স্ক্রিনশট চেক', t.screenshot_check) +
-    row('🖼', 'স্ক্রিনশট', t.imageCount ? `${t.imageCount}টি (নিচে)` : '') +
-    row('🕒', 'সময়', fmtTime(t.createdAt)) +
-    `\n<b>স্ট্যাটাস:</b> ${STATUS[t.status]}` +
-    (t.handledBy ? ` (${tg.esc(t.handledBy)})` : '') +
-    `\n\n<i>কাস্টমারকে কিছু লিখতে এই মেসেজে Reply দিন।</i>`
+    `🆕 <b>সাপোর্ট রিপোর্ট · ${t.ref}</b>\n` +
+    (t.urgent ? '🚨 <b>জরুরি</b>\n' : '') +
+    `🕒 ${fmtTime(t.createdAt)}\n` +
+    section('👤 কাস্টমার', line('নাম', t.name) + `হোয়াটসঅ্যাপ: ${waLink(t.wa)}\n`) +
+    section(
+      '💳 পেমেন্ট',
+      line('সাপোর্ট পিন', t.support_pin, true) +
+        line('TrxID', t.trx_id, true) +
+        line('পরিমাণ', t.amount && `${t.amount} টাকা`) +
+        line('মেথড', t.payment_method) +
+        line('পাঠানো নম্বর', t.sender_number, true)
+    ) +
+    section('📦 অর্ডার', line('অর্ডার আইডি', t.order_id, true) + line('গেম UID', t.game_uid, true)) +
+    section('📂 ধরন', `${tg.esc(CATEGORIES[t.category] || t.category)}\n`) +
+    section('📝 সমস্যা', `${tg.esc(t.problem)}\n`) +
+    section('🔍 স্ক্রিনশট চেক', t.screenshot_check ? `${tg.esc(t.screenshot_check)}\n` : '') +
+    (t.imageCount ? `\n🖼 স্ক্রিনশট: ${t.imageCount}টি (নিচে)\n` : '') +
+    `\n━━━━━━━━━━━━\n` +
+    `<b>স্ট্যাটাস:</b> ${STATUS[t.status]}` +
+    (t.handledBy ? `\n<b>দেখেছেন:</b> ${tg.esc(t.handledBy)}` : '') +
+    `\n\n<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>`
   );
 }
 
@@ -224,7 +229,7 @@ async function handleParts(waId, parts) {
   // Admin asked for more info → forward straight to Telegram under that report.
   const waiting = convo.awaitingInfoFor && store.getTicket(convo.awaitingInfoFor);
   if (waiting && waiting.status === 'need_info') {
-    const head = `📩 <b>${waiting.ref}</b> · ${tg.esc(convo.name || '')} (+${waId}) নতুন তথ্য দিয়েছে:`;
+    const head = `📩 <b>${waiting.ref}</b> · ${tg.esc(convo.name || '')} (${waLink(waId)}) নতুন তথ্য দিয়েছে:`;
     const m = await tg.sendMessage(`${head}\n${tg.esc(texts.join('\n') || '(শুধু ছবি)')}`, { replyTo: waiting.tgMainId });
     waiting.tgMessageIds.push(m.message_id);
     for (const id of imageIds) {
@@ -265,7 +270,18 @@ async function handleParts(waId, parts) {
     const extra = recent.length
       ? `এই কাস্টমারের আগের রিপোর্টের বর্তমান অবস্থা (এটাই সঠিক, আগের কথার চেয়ে এটাকে গুরুত্ব দেবে):\n${recent.join('\n')}`
       : '';
-    reply = await runTurn(convo, content, toolHandlers(convo), extra);
+    const out = await runTurn(convo, content, toolHandlers(convo), extra);
+    if (out.offTopic) {
+      // 1st off-topic message: one short warning. After that: stay silent until a real problem comes.
+      convo.offTopic = (convo.offTopic || 0) + 1;
+      store.save();
+      if (convo.offTopic === 1) {
+        await wa.sendText(waId, 'দয়া করে শুধু আপনার টপ-আপ, পেমেন্ট বা অর্ডারের সমস্যা নিয়ে কথা বলুন। 🙏');
+      }
+      return;
+    }
+    convo.offTopic = 0;
+    reply = out.reply;
   } catch (e) {
     console.error('[ai]', e.message);
     reply = 'দুঃখিত, এই মুহূর্তে একটু সমস্যা হচ্ছে। কয়েক মিনিট পর আবার মেসেজ দিন। 🙏';
