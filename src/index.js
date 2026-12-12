@@ -369,6 +369,29 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
+// Privacy policy page (Meta needs a public URL to publish the app)
+app.get('/privacy', (_req, res) => {
+  const s = config.shop;
+  res.type('html').send(`<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${s.name} Privacy Policy</title>
+<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6;color:#222}h1{font-size:1.6em}h2{font-size:1.15em;margin-top:1.6em}</style></head><body>
+<h1>${s.name} – Privacy Policy</h1>
+<p>Last updated: December 2026</p>
+<p>This policy explains how ${s.name} (${s.site}) handles information when you contact our customer support on WhatsApp.</p>
+<h2>Information we collect</h2>
+<p>When you message our WhatsApp support number we receive your WhatsApp phone number, profile name, the messages and images you send (for example your Support PIN, transaction ID and payment screenshot), and the time of each message.</p>
+<h2>How we use it</h2>
+<p>We use this information only to understand and resolve your support request, to verify payments and orders on our website, and to reply to you. An automated assistant helps collect the details; our support team reviews every case.</p>
+<h2>Sharing</h2>
+<p>We do not sell your information. It is shared only with the service providers we use to run support (Meta WhatsApp Business Platform, Telegram for internal team notifications, Anthropic for automated message understanding, and our hosting provider), and only as needed to handle your request, or when required by law.</p>
+<h2>Retention</h2>
+<p>Support records are kept for up to 12 months and then deleted, unless needed to resolve a dispute.</p>
+<h2>Your choices</h2>
+<p>You can ask us to delete your support data at any time by messaging our WhatsApp support or contacting us through ${s.site}/page/contact-us. We never ask for your password, OTP or bKash/Nagad PIN.</p>
+<h2>Contact</h2>
+<p>${s.name} – ${s.site}</p>
+</body></html>`);
+});
+
 app.get('/webhook', (req, res) => {
   if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === config.wa.verifyToken) {
     return res.status(200).send(req.query['hub.challenge']);
