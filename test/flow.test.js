@@ -1,0 +1,138 @@
+// End-to-end test with fake WhatsApp, Telegram and Claude APIs (no real network).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+process.env.NODE_ENV = 'test';
+Object.assign(process.env, {
+  WA_ACCESS_TOKEN: 'x', WA_PHONE_NUMBER_ID: '111', WA_VERIFY_TOKEN: 'verify123',
+  TELEGRAM_BOT_TOKEN: 'tg', TELEGRAM_CHAT_ID: '-100500', ANTHROPIC_API_KEY: 'sk-test',
+  DATA_FILE: './data/test-db.json',
+});
+fs.rmSync('./data/test-db.json', { force: true });
+
+const calls = { wa: [], tg: [] };
+let aiScript = [];
+let tgId = 900;
+
+globalThis.fetch = async (url, opts = {}) => {
+  url = String(url);
+  const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+  if (url.includes('graph.facebook.com')) {
+    if (url.endsWith('/messages')) { calls.wa.push(JSON.parse(opts.body)); return json({ messages: [{ id: 'wamid.out' }] }); }
+    if (url.includes('/MEDIA1')) return json({ url: 'https://lookaside.fbsbx.com/img1', mime_type: 'image/jpeg' });
+  }
+  if (url.includes('lookaside')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+  if (url.includes('api.telegram.org')) {
+    const method = url.split('/').pop();
+    const body = opts.body instanceof FormData ? Object.fromEntries(opts.body) : JSON.parse(opts.body || '{}');
+    calls.tg.push({ method, body });
+    return json({ ok: true, result: { message_id: ++tgId } });
+  }
+  if (url.includes('api.anthropic.com')) {
+    const step = aiScript.shift();
+    assert.ok(step, 'unexpected AI call');
+    return json({ id: 'msg', type: 'message', role: 'assistant', model: 'm', usage: { input_tokens: 1, output_tokens: 1 }, ...step });
+  }
+  throw new Error('unmocked ' + url);
+};
+
+const { handleParts, onTelegramUpdate, app } = await import('../src/index.js');
+const store = await import('../src/store.js');
+
+// 1) Webhook verification
+const server = app.listen(0);
+const port = server.address().port;
+let r;
+const realFetch = (await import('node:http')).default;
+const get = (path) => new Promise((res) => realFetch.get(`http://127.0.0.1:${port}${path}`, (resp) => { let d=''; resp.on('data', c=>d+=c); resp.on('end', ()=>res({ status: resp.statusCode, body: d })); }));
+r = await get('/webhook?hub.mode=subscribe&hub.verify_token=verify123&hub.challenge=42');
+assert.equal(r.status, 200); assert.equal(r.body, '42');
+r = await get('/webhook?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=42');
+assert.equal(r.status, 403);
+server.close();
+console.log('✔ webhook verify');
+
+// 2) Customer says problem, AI asks for details (no tool)
+const WA = '8801700000000';
+store.getConvo(WA).name = 'Rahim';
+store.getConvo(WA).lastInbound = Date.now();
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'আপনার সাপোর্ট পিন, TrxID আর স্ক্রিনশট দিন।' }] });
+await handleParts(WA, [{ text: 'bhai trx id error dicche' }]);
+assert.match(calls.wa.at(-1).text.body, /সাপোর্ট পিন/);
+console.log('✔ AI asks for details');
+
+// 3) AI tries to send without screenshot → tool returns error → AI asks for screenshot
+aiScript.push(
+  { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu1', name: 'send_to_admin', input: { support_pin: '4821', trx_id: 'DLC4PTNYEO', category: 'payment_trxid', problem: 'টাকা কেটেছে কিন্তু ব্যালেন্স আসেনি' } }] },
+  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'স্ক্রিনশটটা দিন প্লিজ।' }] },
+);
+await handleParts(WA, [{ text: 'pin 4821 trx DLC4PTNYEO' }]);
+assert.equal(store.ticketsWhere(() => true).length, 0, 'no report without screenshot');
+console.log('✔ screenshot required');
+
+// 4) Customer sends screenshot → AI sends to admin
+aiScript.push(
+  { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu2', name: 'send_to_admin', input: { support_pin: '4821', trx_id: 'DLC4PTNYEO', category: 'payment_trxid', problem: 'টাকা কেটেছে কিন্তু ব্যালেন্স আসেনি', amount: '590', payment_method: 'bKash', screenshot_check: 'TrxID ও পরিমাণ মিলেছে' } }] },
+  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ধন্যবাদ! টিমের কাছে পাঠানো হয়েছে।' }] },
+);
+const tgBefore = calls.tg.length;
+await handleParts(WA, [{ imageId: 'MEDIA1', text: '' }]);
+const reports = store.ticketsWhere(() => true);
+assert.equal(reports.length, 1);
+const t = reports[0];
+const sent = calls.tg.slice(tgBefore);
+assert.equal(sent[0].method, 'sendMessage');
+assert.match(sent[0].body.text, /সাপোর্ট পিন: <code>4821<\/code>/);
+assert.match(sent[0].body.text, /DLC4PTNYEO/);
+assert.equal(sent[1].method, 'sendPhoto');
+console.log('✔ report + screenshot sent to Telegram');
+console.log('\n--- Telegram message preview ---\n' + sent[0].body.text.replace(/<[^>]+>/g, '') + '\n---');
+
+// 5) Duplicate TrxID is blocked
+aiScript.push(
+  { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu3', name: 'send_to_admin', input: { support_pin: '4821', trx_id: 'dlc4ptnyeo', category: 'payment_trxid', problem: 'আবার' } }] },
+  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'আগেই পাঠানো আছে, একটু অপেক্ষা করুন।' }] },
+);
+await handleParts(WA, [{ imageId: 'MEDIA1', text: 'ekhono ase nai' }]);
+assert.equal(store.ticketsWhere(() => true).length, 1);
+console.log('✔ duplicate blocked');
+
+// 6) Admin presses "more info" → customer told; next customer message goes straight to Telegram
+await onTelegramUpdate({ callback_query: { id: 'cb1', from: { id: 1, first_name: 'Admin' }, data: `t:${t.ref}:info` } });
+assert.equal(store.getTicket(t.ref).status, 'need_info');
+assert.match(calls.wa.at(-1).text.body, /আরও কিছু তথ্য/);
+const aiLeft = aiScript.length;
+await handleParts(WA, [{ text: 'ei nen notun screenshot' }]);
+assert.equal(aiScript.length, aiLeft, 'AI not called while waiting for info');
+assert.ok(calls.tg.some((c) => c.method === 'sendMessage' && /নতুন তথ্য/.test(c.body.text)));
+console.log('✔ more-info flow');
+
+// 7) Admin replies to report message → customer gets it
+await onTelegramUpdate({ channel_post: { message_id: 5000, chat: { id: -100500 }, text: 'আপনার ব্যালেন্স যোগ করা হচ্ছে', reply_to_message: { message_id: t.tgMainId } } });
+assert.match(calls.wa.at(-1).text.body, /সাপোর্ট টিম: আপনার ব্যালেন্স/);
+console.log('✔ admin reply forwarded');
+
+// 8) Admin presses "done"
+await onTelegramUpdate({ callback_query: { id: 'cb2', from: { id: 1, first_name: 'Admin' }, data: `t:${t.ref}:done` } });
+assert.equal(store.getTicket(t.ref).status, 'done');
+assert.match(calls.wa.at(-1).text.body, /সমাধান করা হয়েছে/);
+assert.equal(store.getConvo(WA).awaitingInfoFor, null);
+console.log('✔ done flow');
+
+// 9) Window closed & no template → reports failure to admin, no WA send
+store.getConvo(WA).lastInbound = Date.now() - 30 * 3600e3;
+const waCount = calls.wa.length;
+await onTelegramUpdate({ message: { message_id: 6000, chat: { id: -100500 }, from: { id: 1 }, text: 'hello', reply_to_message: { message_id: t.tgMainId } } });
+assert.equal(calls.wa.length, waCount);
+assert.match(calls.tg.at(-1).body.text, /২৪ ঘণ্টা/);
+console.log('✔ 24h rule respected');
+
+// 10) /open command
+await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
+assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);
+console.log('✔ /open');
+
+store.flush();
+fs.rmSync('./data/test-db.json', { force: true });
+console.log('\nসব টেস্ট পাস ✅');
+process.exit(0);

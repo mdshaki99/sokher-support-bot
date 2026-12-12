@@ -1,0 +1,17 @@
+{
+  "name": "sokher-support-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp AI support bot for Sokhertopup - collects problems, creates support PINs, reports to Telegram",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node test/flow.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.60.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0"
+  }
+}

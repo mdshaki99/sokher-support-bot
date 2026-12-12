@@ -1,0 +1,406 @@
+import express from 'express';
+import { config } from './config.js';
+import * as store from './store.js';
+import * as wa from './whatsapp.js';
+import * as tg from './telegram.js';
+import { runTurn, CATEGORIES } from './ai.js';
+
+const MIN = 60e3;
+const HOUR = 60 * MIN;
+const WINDOW = 23.5 * HOUR; // WhatsApp free-reply window (24h) with a safety margin
+
+// ---------- helpers ----------
+const fmtTime = (ms) =>
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: config.timezone, day: '2-digit', month: 'short',
+    hour: '2-digit', minute: '2-digit', hour12: true,
+  }).format(new Date(ms));
+
+const STATUS = {
+  open: '⏳ অপেক্ষমাণ',
+  need_info: '❓ আরও তথ্য চাওয়া হয়েছে',
+  done: '✅ সমাধান হয়েছে',
+  rejected: '❌ পেমেন্ট/তথ্য মেলেনি',
+};
+
+const imageCache = new Map(); // mediaId -> { buffer, mime, at }
+function cacheImage(id, img) {
+  imageCache.set(id, { ...img, at: Date.now() });
+  for (const [k, v] of imageCache) if (Date.now() - v.at > 6 * HOUR) imageCache.delete(k);
+}
+async function getImage(id) {
+  const c = imageCache.get(id);
+  if (c) return c;
+  const img = await wa.downloadMedia(id);
+  cacheImage(id, img);
+  return img;
+}
+
+function reportText(t) {
+  const row = (icon, label, v, code = false) =>
+    v ? `${icon} ${label}: ${code ? `<code>${tg.esc(v)}</code>` : tg.esc(v)}\n` : '';
+  const pay = [t.amount && `${t.amount} টাকা`, t.payment_method].filter(Boolean).join(' · ');
+  return (
+    `${t.urgent ? '🚨 <b>জরুরি</b> · ' : ''}🆕 <b>সাপোর্ট রিপোর্ট ${t.ref}</b>\n` +
+    `━━━━━━━━━━━━\n` +
+    row('👤', 'কাস্টমার', t.name) +
+    row('📱', 'হোয়াটসঅ্যাপ', '+' + t.wa, true) +
+    row('🔑', 'সাপোর্ট পিন', t.support_pin, true) +
+    row('🧾', 'TrxID', t.trx_id, true) +
+    row('💰', 'পেমেন্ট', pay) +
+    row('📞', 'পাঠানো নম্বর', t.sender_number, true) +
+    row('📦', 'অর্ডার আইডি', t.order_id, true) +
+    row('🎮', 'গেম UID', t.game_uid, true) +
+    row('📂', 'ধরন', CATEGORIES[t.category] || t.category) +
+    row('📝', 'সমস্যা', t.problem) +
+    row('🔍', 'স্ক্রিনশট চেক', t.screenshot_check) +
+    row('🖼', 'স্ক্রিনশট', t.imageCount ? `${t.imageCount}টি (নিচে)` : '') +
+    row('🕒', 'সময়', fmtTime(t.createdAt)) +
+    `\n<b>স্ট্যাটাস:</b> ${STATUS[t.status]}` +
+    (t.handledBy ? ` (${tg.esc(t.handledBy)})` : '') +
+    `\n\n<i>কাস্টমারকে কিছু লিখতে এই মেসেজে Reply দিন।</i>`
+  );
+}
+
+function reportButtons(t) {
+  const rows = [];
+  if (t.status === 'open' || t.status === 'need_info') {
+    rows.push([
+      { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done` },
+      { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info` },
+    ]);
+    rows.push([{ text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject` }]);
+  }
+  rows.push([{ text: '💬 হোয়াটসঅ্যাপে খুলুন', url: `https://wa.me/${t.wa}` }]);
+  return rows;
+}
+
+/** Message the customer, respecting WhatsApp's 24-hour rule (no ban risk). */
+async function notifyCustomer(t, text, templateStatus) {
+  const convo = store.getConvo(t.wa);
+  if (Date.now() - convo.lastInbound < WINDOW) {
+    await wa.sendText(t.wa, text);
+    return true;
+  }
+  if (config.wa.updateTemplate) {
+    await wa.sendTemplate(t.wa, config.wa.updateTemplate, config.wa.templateLang, [t.ref, templateStatus || text.slice(0, 200)]);
+    return true;
+  }
+  return false; // window closed and no template configured
+}
+
+// ---------- alerts ----------
+async function checkAlert() {
+  const ms = config.alert.windowMin * MIN;
+  const recent = store.recentTickets(ms);
+  const m = store.meta();
+  if (recent.length < config.alert.threshold) return;
+  if (m.lastAlert && Date.now() - m.lastAlert < ms) return;
+  m.lastAlert = Date.now();
+  store.save();
+  const byCat = {};
+  for (const t of recent) byCat[t.category] = (byCat[t.category] || 0) + 1;
+  const lines = Object.entries(byCat).map(([c, n]) => `• ${CATEGORIES[c] || c}: ${n}টি`).join('\n');
+  await tg.sendMessage(
+    `🚨🚨 <b>জরুরি অ্যালার্ট</b>\nগত ${config.alert.windowMin} মিনিটে ${recent.length}টি সমস্যার রিপোর্ট এসেছে।\n${lines}\n\nসাইটের পেমেন্ট গেটওয়ে বা টপ-আপ সাপ্লায়ার ঠিক আছে কিনা চেক করুন।`
+  );
+}
+
+// ---------- AI tool handlers ----------
+function toolHandlers(convo) {
+  return {
+    async send_to_admin(input) {
+      if (!convo.images.length) {
+        return { error: 'স্ক্রিনশট পাওয়া যায়নি। কাস্টমারের কাছে টাকা পাঠানোর স্ক্রিনশট চাও।' };
+      }
+      const hourAgo = Date.now() - HOUR;
+      convo.ticketTimes = convo.ticketTimes.filter((x) => x > hourAgo);
+      if (convo.ticketTimes.length >= config.limits.maxTicketsPerHour) {
+        return { error: 'এই কাস্টমার গত ১ ঘণ্টায় অনেকগুলো রিপোর্ট পাঠিয়েছে। আর পাঠাবে না; কাস্টমারকে টিমের উত্তরের জন্য অপেক্ষা করতে বলো।' };
+      }
+      const dup = store.ticketsWhere(
+        (t) => t.wa === convo.wa && t.trx_id && input.trx_id &&
+          t.trx_id.toUpperCase() === String(input.trx_id).toUpperCase() &&
+          ['open', 'need_info'].includes(t.status)
+      )[0];
+      if (dup) return { error: 'এই TrxID দিয়ে আগেই রিপোর্ট পাঠানো আছে এবং টিম দেখছে। নতুন করে পাঠাবে না, কাস্টমারকে অপেক্ষা করতে বলো।' };
+
+      const t = store.newTicket({
+        wa: convo.wa,
+        name: convo.name,
+        ...input,
+        imageCount: convo.images.length,
+        images: [...convo.images],
+      });
+      convo.ticketTimes.push(Date.now());
+
+      const msg = await tg.sendMessage(reportText(t), { buttons: reportButtons(t) });
+      t.tgMessageIds.push(msg.message_id);
+      t.tgMainId = msg.message_id;
+      for (const id of convo.images) {
+        try {
+          const img = await getImage(id);
+          const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${t.ref} এর স্ক্রিনশট`, msg.message_id);
+          t.tgMessageIds.push(p.message_id);
+        } catch (e) {
+          console.error('[photo]', e.message);
+        }
+      }
+      store.save();
+      convo.images = [];
+      checkAlert().catch((e) => console.error('[alert]', e.message));
+      return { ok: true, message: 'রিপোর্ট অ্যাডমিনের কাছে পাঠানো হয়েছে।' };
+    },
+
+    my_reports() {
+      const list = store
+        .ticketsWhere((t) => t.wa === convo.wa)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 5)
+        .map((t) => ({ trx_id: t.trx_id, sent: fmtTime(t.createdAt), status: STATUS[t.status], problem: t.problem }));
+      return list.length ? { reports: list } : { reports: [], note: 'এই নম্বর থেকে আগে কোনো রিপোর্ট পাঠানো হয়নি।' };
+    },
+  };
+}
+
+// ---------- incoming WhatsApp ----------
+const buffers = new Map(); // wa -> { parts, timer }
+const queues = new Map(); // wa -> promise chain (one customer at a time, in order)
+
+function enqueue(waId, fn) {
+  const prev = queues.get(waId) || Promise.resolve();
+  const next = prev.then(fn).catch((e) => console.error(`[${waId}]`, e));
+  queues.set(waId, next);
+  next.finally(() => { if (queues.get(waId) === next) queues.delete(waId); });
+}
+
+function onWhatsAppMessage(m, profileName) {
+  if (store.seenMessage(m.id)) return;
+  const convo = store.getConvo(m.from);
+  if (profileName) convo.name = profileName;
+  convo.lastInbound = Date.now();
+
+  // Flood protection
+  convo.msgTimes = (convo.msgTimes || []).filter((x) => x > Date.now() - MIN);
+  convo.msgTimes.push(Date.now());
+  store.save();
+  if (convo.msgTimes.length > config.limits.maxMessagesPerMinute) return;
+
+  wa.markRead(m.id);
+
+  let part;
+  if (m.type === 'text') part = { text: m.text.body };
+  else if (m.type === 'image') part = { imageId: m.image.id, text: m.image.caption || '' };
+  else if (m.type === 'document' && /^image\//.test(m.document?.mime_type || ''))
+    part = { imageId: m.document.id, text: m.document.caption || '' };
+  else if (m.type === 'interactive' || m.type === 'button')
+    part = { text: m.interactive?.button_reply?.title || m.button?.text || '' };
+  else part = { unsupported: m.type };
+
+  // Customers often send several messages quickly – wait 4s and answer them together.
+  const b = buffers.get(m.from) || { parts: [] };
+  b.parts.push(part);
+  clearTimeout(b.timer);
+  b.timer = setTimeout(() => {
+    buffers.delete(m.from);
+    enqueue(m.from, () => handleParts(m.from, b.parts));
+  }, 4000);
+  buffers.set(m.from, b);
+}
+
+async function handleParts(waId, parts) {
+  const convo = store.getConvo(waId);
+  const texts = parts.map((p) => p.text).filter(Boolean);
+  const imageIds = parts.map((p) => p.imageId).filter(Boolean);
+  const unsupported = parts.filter((p) => p.unsupported);
+
+  if (!texts.length && !imageIds.length) {
+    if (unsupported.length) {
+      await wa.sendText(waId, 'দুঃখিত, ভয়েস/ভিডিও/স্টিকার বুঝতে পারি না। দয়া করে লিখে অথবা স্ক্রিনশট দিয়ে আপনার সমস্যা জানান। 🙏');
+    }
+    return;
+  }
+
+  // Admin asked for more info → forward straight to Telegram under that report.
+  const waiting = convo.awaitingInfoFor && store.getTicket(convo.awaitingInfoFor);
+  if (waiting && waiting.status === 'need_info') {
+    const head = `📩 <b>${waiting.ref}</b> · ${tg.esc(convo.name || '')} (+${waId}) নতুন তথ্য দিয়েছে:`;
+    const m = await tg.sendMessage(`${head}\n${tg.esc(texts.join('\n') || '(শুধু ছবি)')}`, { replyTo: waiting.tgMainId });
+    waiting.tgMessageIds.push(m.message_id);
+    for (const id of imageIds) {
+      const img = await getImage(id);
+      const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId);
+      waiting.tgMessageIds.push(p.message_id);
+    }
+    store.save();
+    if (Date.now() - (convo.lastAck || 0) > 2 * MIN) {
+      convo.lastAck = Date.now();
+      await wa.sendText(waId, 'ধন্যবাদ! আপনার তথ্য সাপোর্ট টিমের কাছে পাঠানো হয়েছে। তারা চেক করে জানাবে। ⏳');
+    }
+    return;
+  }
+
+  // Normal AI conversation
+  const content = [];
+  for (const id of imageIds) {
+    try {
+      const img = await getImage(id);
+      if (img.buffer.length > 4.5 * 1024 * 1024) continue; // too large for the AI
+      content.push({ type: 'image', source: { type: 'base64', media_type: img.mime.split(';')[0], data: img.buffer.toString('base64') } });
+      convo.images.push(id);
+    } catch (e) {
+      console.error('[image]', e.message);
+    }
+  }
+  if (imageIds.length && !texts.length) texts.push('(ছবি পাঠিয়েছি)');
+  content.push({ type: 'text', text: texts.join('\n') });
+
+  let reply;
+  try {
+    reply = await runTurn(convo, content, toolHandlers(convo));
+  } catch (e) {
+    console.error('[ai]', e.message);
+    reply = 'দুঃখিত, এই মুহূর্তে একটু সমস্যা হচ্ছে। কয়েক মিনিট পর আবার মেসেজ দিন। 🙏';
+    tg.sendMessage(`⚠️ বটের AI সমস্যা: <code>${tg.esc(e.message.slice(0, 300))}</code>`).catch(() => {});
+  }
+  store.save();
+  await wa.sendText(waId, reply);
+}
+
+// ---------- Telegram (admin side) ----------
+const isAdmin = (from) => !config.tg.adminIds.length || (from && config.tg.adminIds.includes(String(from.id)));
+const adminName = (from) => (from ? [from.first_name, from.username && `@${from.username}`].filter(Boolean).join(' ') : 'অ্যাডমিন');
+
+const CUSTOMER_MSG = {
+  done: (t) => `✅ আপনার সমস্যাটি (TrxID: ${t.trx_id}) সমাধান করা হয়েছে। ওয়েবসাইটে ব্যালেন্স/অর্ডার চেক করে দেখুন। আর কোনো সমস্যা হলে জানাবেন। ধন্যবাদ! 💎`,
+  info: (t) => `ℹ️ আপনার রিপোর্টটি (TrxID: ${t.trx_id}) চেক করতে আমাদের টিমের আরও কিছু তথ্য দরকার। দয়া করে টাকা পাঠানোর পরিষ্কার স্ক্রিনশট আর সঠিক TrxID আবার পাঠান।`,
+  reject: (t) => `❌ দুঃখিত, আপনার দেওয়া তথ্য (TrxID: ${t.trx_id}) দিয়ে আমাদের কাছে কোনো পেমেন্ট মেলেনি। TrxID ঠিক আছে কিনা আবার দেখে মেসেজ দিন।`,
+};
+const NEW_STATUS = { done: 'done', info: 'need_info', reject: 'rejected' };
+
+async function onTelegramUpdate(u) {
+  // Button presses
+  if (u.callback_query) {
+    const q = u.callback_query;
+    const [kind, ref, action] = String(q.data || '').split(':');
+    if (kind !== 't') return tg.answerCallback(q.id);
+    if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+    const t = store.getTicket(ref);
+    if (!t || !NEW_STATUS[action]) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি');
+    if (t.status === 'done' || t.status === 'rejected') return tg.answerCallback(q.id, 'আগেই বন্ধ করা হয়েছে');
+
+    store.updateTicket(ref, { status: NEW_STATUS[action], handledBy: adminName(q.from) });
+    const convo = store.getConvo(t.wa);
+    convo.awaitingInfoFor = action === 'info' ? t.ref : convo.awaitingInfoFor === t.ref ? null : convo.awaitingInfoFor;
+    store.save();
+
+    let sent = false;
+    try {
+      sent = await notifyCustomer(t, CUSTOMER_MSG[action](t), STATUS[t.status]);
+    } catch (e) {
+      console.error('[notify]', e.message);
+    }
+    await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
+    return tg.answerCallback(q.id, sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি');
+  }
+
+  const msg = u.message || u.channel_post;
+  if (!msg || !msg.text) return;
+  const text = msg.text.trim();
+  const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
+
+  // /id works anywhere – helps during setup to find the chat ID
+  if (/^\/(id|start)\b/.test(text)) {
+    return tg.sendMessage(`এই চ্যাটের ID: <code>${msg.chat.id}</code>${msg.from ? `\nআপনার ইউজার ID: <code>${msg.from.id}</code>` : ''}`, { chatId: msg.chat.id });
+  }
+  if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+
+  if (/^\/open\b/.test(text)) {
+    const open = store.ticketsWhere((t) => t.status === 'open' || t.status === 'need_info').sort((a, b) => a.createdAt - b.createdAt);
+    if (!open.length) return tg.sendMessage('🎉 কোনো খোলা রিপোর্ট নেই।');
+    const lines = open.slice(0, 40).map((t) =>
+      `• <b>${t.ref}</b> · ${tg.esc(CATEGORIES[t.category] || t.category)} · TrxID <code>${tg.esc(t.trx_id)}</code> · ${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓' : ''}`);
+    return tg.sendMessage(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>\n${lines.join('\n')}`);
+  }
+  if (/^\/stats\b/.test(text)) return tg.sendMessage(statsText(24 * HOUR, 'গত ২৪ ঘণ্টা'));
+  if (/^\/help\b/.test(text)) {
+    return tg.sendMessage('কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n/id – চ্যাট ID\n\nকোনো রিপোর্টের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।');
+  }
+
+  // Admin replied to a report → send to the customer on WhatsApp
+  const replyTo = msg.reply_to_message?.message_id;
+  if (replyTo && !text.startsWith('/')) {
+    const t = store.findTicketByTgMessage(replyTo);
+    if (!t) return;
+    let ok = false;
+    try {
+      ok = await notifyCustomer(t, `💬 সাপোর্ট টিম: ${text}`);
+    } catch (e) {
+      console.error('[reply]', e.message);
+    }
+    return tg.sendMessage(ok ? `✔️ ${t.ref}: কাস্টমারকে পাঠানো হয়েছে।` : `⚠️ ${t.ref}: পাঠানো যায়নি (কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে)। wa.me/${t.wa} এ নিজে মেসেজ দিন।`, { replyTo: msg.message_id });
+  }
+}
+
+function statsText(ms, label) {
+  const list = store.recentTickets(ms);
+  const by = (k) => list.filter((t) => t.status === k).length;
+  const cats = {};
+  for (const t of list) cats[t.category] = (cats[t.category] || 0) + 1;
+  const catLines = Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([c, n]) => `• ${CATEGORIES[c] || c}: ${n}`).join('\n');
+  return `📊 <b>${label}</b>\nমোট রিপোর্ট: ${list.length}\n✅ সমাধান: ${by('done')}\n❌ মেলেনি: ${by('rejected')}\n⏳ খোলা: ${by('open') + by('need_info')}${catLines ? `\n\n${catLines}` : ''}`;
+}
+
+// Daily summary at 11:55 PM (Dhaka)
+setInterval(() => {
+  const now = new Intl.DateTimeFormat('en-GB', { timeZone: config.timezone, hour: '2-digit', minute: '2-digit', day: '2-digit', hour12: false }).formatToParts(new Date());
+  const get = (t) => now.find((p) => p.type === t)?.value;
+  const m = store.meta();
+  if (get('hour') === '23' && get('minute') === '55' && m.lastDaily !== get('day')) {
+    m.lastDaily = get('day');
+    store.save();
+    tg.sendMessage(statsText(24 * HOUR, 'আজকের সারাংশ')).catch(() => {});
+  }
+}, 30e3).unref();
+
+// ---------- HTTP server ----------
+export const app = express();
+app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
+
+app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
+
+app.get('/webhook', (req, res) => {
+  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === config.wa.verifyToken) {
+    return res.status(200).send(req.query['hub.challenge']);
+  }
+  res.sendStatus(403);
+});
+
+app.post('/webhook', (req, res) => {
+  if (!wa.verifySignature(req.rawBody || Buffer.from(''), req.get('x-hub-signature-256'))) {
+    return res.sendStatus(401);
+  }
+  res.sendStatus(200);
+  try {
+    for (const entry of req.body.entry || []) {
+      for (const change of entry.changes || []) {
+        const v = change.value || {};
+        const names = Object.fromEntries((v.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
+        for (const m of v.messages || []) onWhatsAppMessage(m, names[m.from]);
+        for (const s of v.statuses || []) {
+          if (s.status === 'failed') console.error('[wa failed]', s.recipient_id, JSON.stringify(s.errors));
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[webhook]', e);
+  }
+});
+
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(config.port, () => console.log(`✅ বট চালু: পোর্ট ${config.port}`));
+  tg.startPolling(onTelegramUpdate);
+  tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। /help লিখে কমান্ড দেখুন।').catch((e) => console.error('[telegram]', e.message));
+}
+
+export { onTelegramUpdate, handleParts, onWhatsAppMessage };

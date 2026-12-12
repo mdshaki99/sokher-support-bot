@@ -1,0 +1,152 @@
+// Claude conversation: understands the customer (Bangla / Banglish / English),
+// collects Support PIN + TrxID + payment screenshot + problem, then calls
+// send_to_admin. The AI never verifies payments or completes orders.
+import Anthropic from '@anthropic-ai/sdk';
+import { config } from './config.js';
+
+const client = new Anthropic({ apiKey: config.ai.apiKey });
+
+export const CATEGORIES = {
+  payment_trxid: 'পেমেন্ট / TrxID এরর',
+  balance_missing: 'ব্যালেন্স যোগ হয়নি',
+  order_stuck: 'অর্ডার আটকে আছে (Pending/Looking)',
+  wrong_uid: 'ভুল UID',
+  refund: 'রিফান্ড',
+  other: 'অন্যান্য',
+};
+
+const tools = [
+  {
+    name: 'send_to_admin',
+    description:
+      "Send the customer's complete problem report to the admin on Telegram. Call ONLY when you have: support_pin, trx_id, a payment screenshot from the customer, and a clear description of the problem. If the tool returns an error, ask the customer for what is missing.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        support_pin: { type: 'string', description: "Customer's Support PIN from their website account, exactly as given" },
+        trx_id: { type: 'string', description: 'bKash/Nagad/Rocket transaction ID exactly as given or read from the screenshot' },
+        category: { type: 'string', enum: Object.keys(CATEGORIES) },
+        problem: { type: 'string', description: 'Short Bangla description of the problem for the admin' },
+        amount: { type: 'string', description: 'Amount in taka, if known (from screenshot or customer)' },
+        payment_method: { type: 'string', description: 'bKash / Nagad / Rocket etc., if known' },
+        sender_number: { type: 'string', description: 'Number money was sent from, if known' },
+        order_id: { type: 'string', description: 'Order ID, if the customer gave one' },
+        game_uid: { type: 'string', description: 'Free Fire UID, if given' },
+        screenshot_check: {
+          type: 'string',
+          description: 'What you read on the screenshot (TrxID, amount, time). Note clearly if it does NOT match what the customer typed or looks edited.',
+        },
+        urgent: { type: 'boolean', description: 'true if amount is large (500+ tk), customer is very upset, or something looks suspicious' },
+      },
+      required: ['support_pin', 'trx_id', 'category', 'problem'],
+    },
+  },
+  {
+    name: 'my_reports',
+    description: "List this customer's earlier reports sent to admin and their status. Use when the customer asks for an update.",
+    input_schema: { type: 'object', properties: {} },
+  },
+];
+
+function systemPrompt(convo) {
+  const s = config.shop;
+  return `তুমি ${s.name} (${s.site}) এর হোয়াটসঅ্যাপ সাপোর্ট সহকারী। এটি বাংলাদেশের Free Fire ডায়মন্ড টপ-আপ ওয়েবসাইট।
+
+সাইট সম্পর্কে যা জানো:
+- কাস্টমার bKash/Nagad দিয়ে ওয়ালেটে টাকা অ্যাড করে, তারপর ওয়ালেট ব্যালেন্স দিয়ে অর্ডার করে।
+- UID টপ-আপ সাধারণত ১ মিনিটের মধ্যে অটো কমপ্লিট হয়। সার্ভিস ২৪ ঘণ্টা চালু।
+- "Looking" মানে অর্ডারটি অ্যাডমিন হাতে চেক করছে।
+- FREE FIRE LIKE প্যাকেজে লাইক ৩০ দিন ধরে আসে, সাথে সাথে না আসা সমস্যা নয়।
+- প্রতিটি কাস্টমারের ওয়েবসাইট অ্যাকাউন্টে একটি "সাপোর্ট পিন" থাকে।
+- মানুষ সাপোর্ট টিম: ${s.supportHours}।
+
+তোমার কাজ:
+1. কাস্টমারের সমস্যা কী, তা বুঝবে।
+2. কাস্টমারের কাছে এই তিনটা জিনিস চাইবে:
+   ক) সাপোর্ট পিন
+   খ) ট্রানজ্যাকশন আইডি (TrxID)
+   গ) টাকা পাঠানোর স্ক্রিনশট
+3. সব পেলে send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
+4. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, অ্যাডমিনকে পাঠাতে হবে না।
+
+স্ক্রিনশট:
+- কাস্টমার ছবি পাঠালে ছবি থেকে TrxID, টাকার পরিমাণ, নম্বর আর সময় পড়ে নেবে।
+- কাস্টমারের লেখা TrxID আর ছবির TrxID না মিললে ভদ্রভাবে আবার নিশ্চিত হয়ে নেবে, আর screenshot_check-এ সেটা লিখবে।
+- ছবিটি টাকা পাঠানোর স্ক্রিনশট না হলে (অন্য কিছুর ছবি হলে) সঠিক স্ক্রিনশট চাইবে।
+
+কঠোর নিয়ম:
+- কখনো বলবে না যে পেমেন্ট যাচাই হয়েছে বা অর্ডার কমপ্লিট হয়েছে। তুমি সেটা জানো না।
+- কখনো পাসওয়ার্ড, OTP বা বিকাশ/নগদের পিন চাইবে না। "সাপোর্ট পিন" আর বিকাশ পিন আলাদা জিনিস; কেউ বিকাশ/নগদের পিন দিতে চাইলে সাথে সাথে নিষেধ করবে।
+- টাকা ফেরত বা ডায়মন্ড দেওয়ার কোনো প্রতিশ্রুতি দেবে না।
+- একবারে সর্বোচ্চ ২টা জিনিস জিজ্ঞেস করবে। উত্তর ছোট রাখবে (২-৪ লাইন)।
+- কাস্টমার যে ভাষায় লেখে (বাংলা, বাংলিশ বা ইংরেজি) সেই ভাষায় উত্তর দেবে। ভদ্র ও বন্ধুসুলভ থাকবে।
+- একই সমস্যা একবার পাঠানো হয়ে গেলে আবার পাঠাবে না; কাস্টমারকে অপেক্ষা করতে বলবে।
+- কেউ রেগে গেলে শান্ত থাকবে; সমস্যা থাকলে urgent=true দিয়ে পাঠাবে।
+- ${s.name} সম্পর্কহীন বিষয়ে ভদ্রভাবে জানাবে যে শুধু ${s.name} সাপোর্ট দেওয়া হয়।
+${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}`;
+}
+
+/** Replace image blocks with a short note before saving history (keeps the DB small). */
+function stripImages(messages) {
+  return messages.map((m) =>
+    Array.isArray(m.content)
+      ? {
+          ...m,
+          content: m.content.map((b) =>
+            b.type === 'image' ? { type: 'text', text: '[কাস্টমার একটি ছবি পাঠিয়েছিল]' } : b
+          ),
+        }
+      : m
+  );
+}
+
+/** Keep the last ~30 messages, starting at a normal user message (not a tool result). */
+function trimHistory(messages, max = 30) {
+  let h = messages.slice(-max);
+  while (h.length) {
+    const m = h[0];
+    const isToolResult = Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result');
+    if (m.role === 'user' && !isToolResult) break;
+    h = h.slice(1);
+  }
+  return h;
+}
+
+/**
+ * Runs one customer turn.
+ * @param convo    conversation object from the store
+ * @param content  Claude content blocks (text + images) from the customer
+ * @param handlers { send_to_admin(input), my_reports() } -> JSON-able result
+ */
+export async function runTurn(convo, content, handlers) {
+  const messages = [...convo.history, { role: 'user', content }];
+  let reply = '';
+  for (let i = 0; i < 4; i++) {
+    const res = await client.messages.create({
+      model: config.ai.model,
+      max_tokens: 700,
+      system: systemPrompt(convo),
+      tools,
+      messages,
+    });
+    messages.push({ role: 'assistant', content: res.content });
+    const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    if (text) reply = text;
+    if (res.stop_reason !== 'tool_use') break;
+
+    const results = [];
+    for (const b of res.content) {
+      if (b.type !== 'tool_use') continue;
+      let out;
+      try {
+        out = handlers[b.name] ? await handlers[b.name](b.input || {}) : { error: 'unknown tool' };
+      } catch (e) {
+        out = { error: e.message };
+      }
+      results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(out) });
+    }
+    messages.push({ role: 'user', content: results });
+  }
+  convo.history = trimHistory(stripImages(messages));
+  return reply || 'দুঃখিত, একটু সমস্যা হচ্ছে। আপনার সমস্যাটি আরেকবার লিখে জানাবেন?';
+}
