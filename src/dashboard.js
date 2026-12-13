@@ -45,6 +45,7 @@ const nav = (on, key) => `<nav class="tabs">${NAV.map(([id, label, href]) => `<a
 const page = (title, body, refresh = 0) => `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 ${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title>
+<script>function cp(e){var t=e.textContent.trim();if(!t||t==='—')return;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){var o=e.style.background;e.style.background='#d9fdd3';setTimeout(function(){e.style.background=o},700)}).catch(function(){})}</script>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;background:#f0f2f5;color:#111b21}
 header{position:sticky;top:0;z-index:5;background:#0b6e4f;color:#fff;padding:12px 14px;display:flex;align-items:center;gap:10px}
@@ -79,6 +80,29 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
 .box input,.box select,.box textarea{width:100%;padding:10px;border:1px solid #d1d7db;border-radius:9px;font-size:15px;margin:3px 0 8px;font-family:inherit}
 .box button,.btn{display:inline-block;height:40px;line-height:40px;padding:0 16px;border-radius:20px;background:#0b6e4f;color:#fff;text-decoration:none;font-size:14px;border:0;margin:2px 2px 2px 0}
 .btn.red,button.red{background:#c0392b}.btn.blue,button.blue{background:#1d5fb8}.btn.gray,button.gray{background:#8696a0}.btn.light{background:#e7f3ef;color:#0b6e4f}
+.rc{background:#fff;border-radius:14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08);overflow:hidden}
+.rc-h{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;background:#f7faf9;border-bottom:1px solid #edf0f2;font-size:16px}
+.rc-h small{color:#8696a0;font-size:12px;margin-left:4px;font-weight:400}
+.pill{font-size:12.5px;padding:4px 10px;border-radius:14px;white-space:nowrap}.p-open{background:#fff4de;color:#8a5300}.p-info{background:#e3efff;color:#1d5fb8}.p-done{background:#e2f6ea;color:#0b6e4f}.p-bad{background:#fde8e8;color:#b42318}
+.alert{background:#fde8e8;color:#b42318;font-size:13.5px;padding:8px 14px;font-weight:600}
+.kv{display:grid;grid-template-columns:104px 1fr;gap:9px 8px;padding:12px 14px;margin:0;font-size:14.5px}
+.kv dt{color:#667781;font-size:13.5px}.kv dd{margin:0;font-weight:500;word-break:break-word}.kv dd.soft{font-weight:400;color:#3b4a54}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.3px}.copy{cursor:pointer}.copy:after{content:' 📋';font-size:12px;opacity:.6}
+.sec{padding:10px 14px;border-top:1px solid #edf0f2}.sec h4{margin:0 0 8px;font-size:12.5px;color:#667781;font-weight:600;text-transform:none}
+.shots{display:flex;gap:8px;overflow-x:auto}.shots img{height:150px;max-width:220px;object-fit:cover;border-radius:10px;border:1px solid #e3e7ea;display:block}
+.noimg{font-size:13px;color:#8696a0}
+.chk{font-size:13.5px;padding:8px 10px;border-radius:9px;margin-bottom:6px;line-height:1.45;border-left:4px solid #f0b429;background:#fffaf0}
+.chk.ok{border-color:#1f9d55;background:#effaf3}.chk.bad{border-color:#d92d20;background:#fef3f2}
+.chk b{display:block;font-size:12.5px;color:#54656f;margin-bottom:2px}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}.tags span{background:#fff;border:1px solid #e3e7ea;border-radius:10px;padding:1px 8px;font-size:12.5px}
+.acts{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.acts form{margin:0}.acts button{width:100%;height:44px;border-radius:12px;font-size:14.5px;font-weight:600;padding:0}
+.acts button.blue{background:#1d5fb8}.acts button.red{background:#c0392b}
+.tools2{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}.tools2 form{margin:0}
+.tbtn{display:flex;align-items:center;justify-content:center;width:100%;height:42px;border-radius:11px;background:#eef6f3;color:#0b6e4f;text-decoration:none;font-size:14px;border:0;padding:0;font-family:inherit}
+.tbtn.tred{background:#fdeeee;color:#b42318}
+.search input{width:100%;padding:11px 14px;border:1px solid #d1d7db;border-radius:22px;font-size:15px;margin-bottom:8px;font-family:inherit}
+.fchips{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px}.fchip{white-space:nowrap;text-decoration:none;font-size:13.5px;padding:7px 12px;border-radius:16px;background:#fff;color:#3b4a54;border:1px solid #e3e7ea}
+.fchip b{background:#eef0f2;border-radius:9px;padding:0 6px;font-size:12px;margin-left:2px}.fchip.on{background:#0b6e4f;color:#fff;border-color:#0b6e4f}.fchip.on b{background:rgba(255,255,255,.25)}
 .result{background:#fff;border-radius:12px;padding:12px;margin-bottom:10px;line-height:1.55;font-size:14.5px}
 .result hr{border:0;border-top:2px solid #e9edef;margin:8px 0}.result code{background:#f0f2f5;padding:1px 5px;border-radius:5px}
 .row{display:flex;gap:6px}.row>*{flex:1}
@@ -138,7 +162,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const key = esc(req.query.key);
     const c = store.getConvo(req.params.wa);
     const tickets = store.ticketsWhere((t) => t.wa === c.wa).sort((a, b) => b.createdAt - a.createdAt);
-    const reports = tickets.slice(0, 5).map((t) => reportCard(t, key, false)).join('');
+    const reports = tickets.slice(0, 5).map((t) => reportCard(t, key, false, `/admin/c/${c.wa}`)).join('');
     const isBlocked = Boolean(d.blocked()[c.wa]);
     const bar = `<div class="box" style="padding:8px">
 <form method="post" action="/admin/c/${esc(c.wa)}/pinvideo" style="display:inline">${`<input type="hidden" name="key" value="${key}">`}<button class="light" style="background:#e7f3ef;color:#0b6e4f">🔑 পিন ভিডিও পাঠান</button></form>
@@ -242,33 +266,81 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   });
 
   // ---- 📋 reports ----
-  const reportCard = (t, key, withChat = true) => `<div class="report">
-<div class="top" style="display:flex;justify-content:space-between"><b>${esc(t.ref)}</b><span>${esc(d.STATUS[t.status])}</span></div>
-👤 ${esc(t.name || '')} · <a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a><br>
-🔑 পিন <code>${esc(t.support_pin || '-')}</code> · 🧾 <code>${esc(t.trx_id || '-')}</code>${t.amount ? ` · 💰 ${esc(t.amount)} টাকা` : ''}<br>
-<span style="color:#54656f">📝 ${esc(d.CATEGORIES[t.category] || t.category)} – ${esc(t.problem || '')}</span>
-${t.pm ? `<br>🔎 ${esc(t.pm)}` : ''}${t.fraud ? `<br><b style="color:#b42318">🚨 ${esc(t.fraud)}</b>` : ''}${t.claimedBy ? `<br>🙋 দেখছেন: ${esc(t.claimedBy)}` : ''}${t.rating ? `<br>${'⭐'.repeat(t.rating)}` : ''}
-<div style="margin-top:8px">${['open', 'need_info'].includes(t.status) ? `
-<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="done"><button>✅ সমাধান</button></form>
-<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="info"><button class="blue">❓ আরও তথ্য</button></form>
-<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="reject"><button class="red">❌ মেলেনি</button></form>
-${t.claimedBy ? '' : `<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="claim"><button class="gray">🙋 আমি দেখছি</button></form>`}` : ''}
-${t.trx_id ? `<a class="btn light" href="/admin/tools/trx${qs(key, `&trx=${encodeURIComponent(t.trx_id)}`)}">🔎 পেমেন্ট চেক</a>` : ''}
-${t.support_pin ? `<a class="btn light" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(String(t.amount || '').replace(/[^\d.]/g, ''))}&ref=${t.ref}`)}#balance">💰 ব্যালেন্স</a>` : ''}
-${withChat ? `<a class="btn light" href="/admin/c/${esc(t.wa)}${qs(key)}">💬 চ্যাট</a>` : ''}</div></div>`;
+  // ---- tidy report card ----
+  const PILL = { open: ['⏳ অপেক্ষমাণ', 'p-open'], need_info: ['❓ তথ্য চাওয়া হয়েছে', 'p-info'], done: ['✅ সমাধান হয়েছে', 'p-done'], rejected: ['❌ মেলেনি', 'p-bad'] };
+  const CH = { eps_merchant: '🏦 EPS', send_money: '📲 Send Money' };
+  const checkLines = (t) => {
+    const lines = String(t.pm && t.pm !== '—' ? t.pm : '').split('\n').map((x) => x.replace(/^➕\s*/, '').trim()).filter(Boolean);
+    const warns = String(t.pmWarn || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const one = (x, forceBad) => {
+      const cls = forceBad || /❌|🚨|⚠️/.test(x) ? 'bad' : /✅/.test(x) ? 'ok' : 'wait';
+      const m = x.match(/^([A-Za-z0-9]{6,}):\s*(.*)$/);
+      const head = m ? `<b class="mono">${esc(m[1])}</b>` : '';
+      const [main, ...rest] = (m ? m[2] : x).split(' · ');
+      return `<div class="chk ${cls}">${head}<div>${esc(main)}</div>${rest.length ? `<div class="tags">${rest.map((r) => `<span>${esc(r)}</span>`).join('')}</div>` : ''}</div>`;
+    };
+    return lines.map((x) => one(x)).join('') + warns.map((x) => one(x, true)).join('');
+  };
+  const paidAmount = (t) => {
+    const m = String(t.pm || '').match(/BDT\s*([\d,]+(?:\.\d+)?)/);
+    const v = m ? Number(m[1].replace(/,/g, '')) : Number(String(t.amount || '').replace(/[^\d.]/g, ''));
+    return v ? String(Math.round(v * 100) / 100) : '';
+  };
+  const reportCard = (t, key, withChat = true, backTo = '/admin/reports') => {
+    const [pillTxt, pillCls] = PILL[t.status] || [t.status, 'p-open'];
+    const isOpen = ['open', 'need_info'].includes(t.status);
+    const amt = paidAmount(t);
+    const imgs = (t.images || []).filter(Boolean);
+    const trx = t.trx_id ? encodeURIComponent(t.trx_id) : '';
+    const act = (a, label, cls, ask) => `<form method="post" action="/admin/r/${esc(t.ref)}" onsubmit="return confirm('${ask}')">${hidden(key)}<input type="hidden" name="a" value="${a}"><input type="hidden" name="back" value="${esc(backTo)}"><button class="${cls}">${label}</button></form>`;
+    const tb = (href, label) => `<a class="tbtn" href="${href}">${label}</a>`;
+    const isBlocked = Boolean(d.blocked()[t.wa]);
+    return `<div class="rc">
+<div class="rc-h"><div><b>${esc(t.ref)}</b> <small>${time(t.createdAt)}</small></div><span class="pill ${pillCls}">${pillTxt}</span></div>
+${t.fraud ? `<div class="alert">🚨 ${esc(t.fraud.replace(/^🚨\s*/, ''))}</div>` : ''}
+<dl class="kv">
+<dt>👤 কাস্টমার</dt><dd>${esc(t.name || '—')}<br><a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a></dd>
+<dt>🔑 সাপোর্ট পিন</dt><dd class="mono copy" onclick="cp(this)">${esc(t.support_pin || '—')}</dd>
+<dt>🧾 TrxID</dt><dd class="mono copy" onclick="cp(this)">${esc(t.trx_id || '—')}</dd>
+<dt>💰 টাকা</dt><dd>${t.amount ? `${esc(t.amount)} টাকা` : '—'}${CH[t.payment_channel] ? ` · ${CH[t.payment_channel]}` : ''}</dd>
+<dt>📝 সমস্যা</dt><dd class="soft">${esc(d.CATEGORIES[t.category] || t.category || '')}${t.problem ? `<br>${esc(t.problem)}` : ''}</dd>
+${t.claimedBy || t.handledBy ? `<dt>🙋 দেখছেন</dt><dd>${esc(t.handledBy || t.claimedBy)}</dd>` : ''}
+${t.rating ? `<dt>⭐ রেটিং</dt><dd>${'⭐'.repeat(t.rating)}</dd>` : ''}
+</dl>
+${imgs.length ? `<div class="sec"><h4>📸 স্ক্রিনশট (${imgs.length})</h4><div class="shots">${imgs.map((id) => `<a href="/admin/media/${esc(id)}${qs(key)}" target="_blank"><img loading="lazy" src="/admin/media/${esc(id)}${qs(key)}" alt="স্ক্রিনশট" onerror="this.parentNode.outerHTML='<span class=&quot;noimg&quot;>ছবি আর পাওয়া যাচ্ছে না</span>'"></a>`).join('')}</div></div>` : `<div class="sec"><h4>📸 স্ক্রিনশট</h4><span class="noimg">স্ক্রিনশট দেয়নি</span></div>`}
+${t.pm || t.pmWarn ? `<div class="sec"><h4>🔎 অটো চেকের ফলাফল</h4>${checkLines(t)}</div>` : ''}
+${isOpen ? `<div class="sec"><h4>সিদ্ধান্ত</h4><div class="acts">${act('done', '✅ সমাধান', '', 'কাস্টমারকে জানানো হবে যে সমস্যা সমাধান হয়েছে। নিশ্চিত?')}${act('info', '❓ তথ্য চাই', 'blue', 'কাস্টমারের কাছে আরও তথ্য চাওয়া হবে। নিশ্চিত?')}${act('reject', '❌ মেলেনি', 'red', 'কাস্টমারকে জানানো হবে যে পেমেন্ট/তথ্য মেলেনি। নিশ্চিত?')}</div></div>` : ''}
+<div class="sec"><h4>টুলস</h4><div class="tools2">
+${trx ? tb(`/admin/tools/trx${qs(key, `&trx=${trx}`)}`, '🔎 পেমেন্ট চেক') : ''}
+${trx ? tb(`/admin/tools/eps${qs(key, `&trx=${trx}`)}`, '🏦 EPS চেক') : ''}
+${trx ? tb(`/admin/tools/order${qs(key, `&q=${trx}`)}`, '📦 অর্ডার দেখুন') : ''}
+${t.support_pin ? tb(`/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${amt}&ref=${t.ref}`)}#balance`, amt ? `💰 ${esc(amt)} টাকা যোগ` : '💰 ব্যালেন্স') : ''}
+${withChat ? tb(`/admin/c/${esc(t.wa)}${qs(key)}`, '💬 চ্যাট') : ''}
+${tb(`https://wa.me/${esc(t.wa)}`, '📱 WhatsApp')}
+${isOpen && !t.claimedBy ? `<form method="post" action="/admin/r/${esc(t.ref)}">${hidden(key)}<input type="hidden" name="a" value="claim"><input type="hidden" name="back" value="${esc(backTo)}"><button class="tbtn">🙋 আমি দেখছি</button></form>` : ''}
+<form method="post" action="/admin/c/${esc(t.wa)}/block" onsubmit="return confirm('${isBlocked ? 'আনব্লক করবেন?' : 'এই নম্বর ব্লক করবেন? বট আর উত্তর দেবে না।'}')">${hidden(key)}<input type="hidden" name="back" value="${esc(backTo)}"><button class="tbtn ${isBlocked ? '' : 'tred'}">${isBlocked ? '✅ আনব্লক' : '🚫 ব্লক'}</button></form>
+</div></div></div>`;
+  };
 
   app.get('/admin/reports', guard, (req, res) => {
     const key = K(req);
-    const all = req.query.f === 'all';
-    const list = store.ticketsWhere((t) => all || ['open', 'need_info'].includes(t.status)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 80);
+    const f = ['open', 'need_info', 'done', 'rejected', 'all'].includes(req.query.f) ? req.query.f : 'active';
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const all = store.ticketsWhere(() => true);
+    const cnt = (fn) => all.filter(fn).length;
+    const match = (t) => f === 'all' || (f === 'active' ? ['open', 'need_info'].includes(t.status) : t.status === f);
+    const hit = (t) => !q || [t.ref, t.trx_id, t.support_pin, t.wa, t.name].some((v) => String(v || '').toLowerCase().includes(q));
+    const list = all.filter((t) => (q ? hit(t) : match(t))).sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
+    const fl = (k, label, n) => `<a class="fchip ${f === k && !q ? 'on' : ''}" href="/admin/reports${qs(key, `&f=${k}`)}">${label}${n !== undefined ? ` <b>${n}</b>` : ''}</a>`;
     res.send(page('রিপোর্ট', `<header><a href="/admin${qs(key)}">🏠</a><h1>📋 রিপোর্ট</h1></header>${nav('reports', key)}<div class="wrap">${flash(req)}
-<p><a class="btn ${all ? 'light' : ''}" href="/admin/reports${qs(key)}">⏳ খোলা</a> <a class="btn ${all ? '' : 'light'}" href="/admin/reports${qs(key, '&f=all')}">সব</a></p>
-${list.map((t) => reportCard(t, key)).join('') || '<p class="note">🎉 কোনো খোলা রিপোর্ট নেই</p>'}</div>`, 30));
+<form class="search" action="/admin/reports">${hidden(key)}<input name="q" value="${esc(req.query.q || '')}" placeholder="🔍 TrxID, পিন, নম্বর বা নাম দিয়ে খুঁজুন"></form>
+<div class="fchips">${fl('active', '⏳ খোলা', cnt((t) => ['open', 'need_info'].includes(t.status)))}${fl('need_info', '❓ তথ্য চাওয়া', cnt((t) => t.status === 'need_info'))}${fl('done', '✅ সমাধান', cnt((t) => t.status === 'done'))}${fl('rejected', '❌ মেলেনি', cnt((t) => t.status === 'rejected'))}${fl('all', 'সব', all.length)}</div>
+${list.map((t) => reportCard(t, key)).join('') || `<p class="note">${q ? 'কিছু পাওয়া যায়নি' : '🎉 এখানে কোনো রিপোর্ট নেই'}</p>`}</div>`, f === 'active' && !q ? 90 : 0));
   });
 
   app.post('/admin/r/:ref', form, guard, async (req, res) => {
     const key = req.body.key;
-    const back2 = req.get('referer')?.includes('/admin/c/') ? new URL(req.get('referer')).pathname : '/admin/reports';
+    const back2 = /^\/admin\/(reports|c\/[\w]+)$/.test(req.body.back || '') ? req.body.back : '/admin/reports';
     if (req.body.a === 'claim') {
       const t = store.getTicket(req.params.ref);
       if (t && !t.claimedBy) { store.updateTicket(t.ref, { claimedBy: 'ড্যাশবোর্ড', claimedAt: Date.now() }); d.refreshReport?.(t.ref); }
@@ -371,7 +443,8 @@ ${blockedList.map(([w, b]) => `<div style="font-size:14px">• +${esc(w)} · ${e
   });
   app.post('/admin/c/:wa/block', form, guard, (req, res) => {
     if (d.blocked()[req.params.wa]) d.unblockWa(req.params.wa); else d.blockWa(req.params.wa, 'ড্যাশবোর্ড', 'ড্যাশবোর্ড');
-    go(res, req.body.key, `/admin/c/${encodeURIComponent(req.params.wa)}`, d.blocked()[req.params.wa] ? '🚫 ব্লক করা হয়েছে' : '✅ আনব্লক করা হয়েছে');
+    const to = /^\/admin\/(reports|c\/[\w]+)$/.test(req.body.back || '') ? req.body.back : `/admin/c/${encodeURIComponent(req.params.wa)}`;
+    go(res, req.body.key, to, d.blocked()[req.params.wa] ? '🚫 ব্লক করা হয়েছে' : '✅ আনব্লক করা হয়েছে');
   });
 
   // ---- 📊 stats ----

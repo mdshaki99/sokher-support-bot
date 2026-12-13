@@ -42,11 +42,25 @@ function cacheImage(id, img) {
   imageCache.set(id, { ...img, at: Date.now() });
   for (const [k, v] of imageCache) if (Date.now() - v.at > 6 * HOUR) imageCache.delete(k);
 }
+// Screenshots are kept on the persistent disk too — WhatsApp deletes media after ~30 days.
+const mediaDir = () => path.join(path.resolve(path.dirname(config.dataFile)), 'media');
+const safeId = (id) => String(id).replace(/[^\w.-]/g, '_');
 async function getImage(id) {
   const c = imageCache.get(id);
   if (c) return c;
+  const fsp = (await import('node:fs/promises')).default;
+  const file = path.join(mediaDir(), safeId(id));
+  try {
+    const [buffer, mime] = await Promise.all([fsp.readFile(file), fsp.readFile(`${file}.mime`, 'utf8')]);
+    const img = { buffer, mime };
+    cacheImage(id, img);
+    return img;
+  } catch {}
   const img = await wa.downloadMedia(id);
   cacheImage(id, img);
+  fsp.mkdir(mediaDir(), { recursive: true })
+    .then(() => Promise.all([fsp.writeFile(file, img.buffer), fsp.writeFile(`${file}.mime`, img.mime || 'image/jpeg')]))
+    .catch((e) => console.error('[media save]', e.message));
   return img;
 }
 
@@ -450,9 +464,15 @@ async function handleParts(waId, parts) {
     waiting.tgMessageIds.push(m.message_id);
     store.mapTg(m.message_id, waId);
     for (const id of imageIds) {
-      const img = await getImage(id);
-      const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId);
-      waiting.tgMessageIds.push(p.message_id);
+      try {
+        const img = await getImage(id);
+        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId);
+        waiting.tgMessageIds.push(p.message_id);
+      } catch (e) { console.error('[info photo]', e.message); }
+    }
+    if (imageIds.length) {
+      waiting.images = [...(waiting.images || []), ...imageIds];
+      waiting.imageCount = waiting.images.length;
     }
     store.save();
     autoInfoCheck(waiting, texts, imageIds).catch((e) => console.error('[info check]', e.message));
