@@ -212,7 +212,7 @@ async function apiCaptcha(page) {
   // the app's environment block / http wrapper may name the API base
   const envUrls = [...js.matchAll(/(?:production|apiUrl|baseUrl|BaseUrl|apiBase|ApiUrl|serverUrl|base_url)\s*[:=]\s*["'`]([^"'`]{8,120})["'`]/g)].map((m) => m[1]).filter((u) => /^https?:/.test(u));
   const gw = ['api/', 'api/v1/', 'merchant/', 'merchantapi/', 'v1/', 'gateway/', 'merchant/api/'].map((x) => `https://eps.com.bd/${x}`);
-  const bases = [...new Set([process.env.EPS_API_BASE, ...envUrls, ...fromJs, ...gw, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
+  const bases = [...new Set([process.env.EPS_API_BASE, ...envUrls, ...fromJs, ...gw, `${origin()}/api/`, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
   const tried = [];
   for (const base of bases) {
     const r = await jsonReq(base + 'Auth/captcha').catch((e) => ({ status: 0, text: e.message }));
