@@ -89,7 +89,9 @@ if (!process.env.MODE) {
   const par = await Promise.all(['looking', 'pending', 'critical'].map((st) => site.orders({ status: st })));
   assert.equal(par.length, 3);
   const o = await site.order('991'); assert.match(o.status, /LOOKING/); assert.match(o.amount, /115/); assert.deepStrictEqual(o.fields[0], ['Player ID', '123456789']);
-  assert.match(o.failureReason, /^\(Invalid Player ID format\)/); assert.match(o.note, /Invalid Player ID \(UID\).*try again\.$/); console.log('✔ order problem:', o.failureReason.slice(0, 30), '|', o.note.slice(0, 40));
+  assert.match(o.failureReason, /^\(Invalid Player ID format\)/); assert.match(o.note, /Invalid Player ID \(UID\).*try again\.$/); const pb = site.parseBotResults('Voucher Code X Bot Processing Results Bot results grid Failure Reason (Invalid Player ID format): unused voucher(s). Additional Note Mystery Box prize delivery failed: Invalid Player ID (UID). Please enter a valid 7 to 16 digit numeric Player ID and try again. Review it: Retry or Cancel & Refund the box. Complete Close Retry on Bot { x');
+  assert.match(pb.failureReason, /^\(Invalid Player ID format\): unused voucher\(s\)\.$/); assert.match(pb.note, /Refund the box\.$/);
+  console.log('✔ order problem:', o.failureReason.slice(0, 30), '|', o.note.slice(0, 40));
   const tb = await site.orderByTrx('DLC0QY5OU6'); assert.equal(tb.how, 'transaction'); assert.equal(tb.order.id, '991'); assert.equal(tb.transaction.User, 'Rafi');
   const us = await site.explore('users'); assert.match(us, /data\.balance=50\.00/); assert.match(us, /data\.password\(গোপন\)/);
   const fu = await site.findUsers('151203'); assert.equal(fu.length, 1); assert.equal(fu[0].id, '77');

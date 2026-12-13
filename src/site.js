@@ -343,8 +343,42 @@ export async function order(id) {
   };
   info.failureReason = grab('Failure Reason');
   info.note = grab('Additional Note');
+  // not on the edit page → it lives in the orders list "View Details" popup
+  if (!info.failureReason && !info.note) {
+    const p = await orderPopup(id).catch((e) => { console.error('[order popup]', e.message); return null; });
+    if (p) { info.failureReason = p.failureReason; info.note = p.note; }
+  }
   info.url = `${BASE}${PANEL}/orders/${id}/edit`;
   return info;
+}
+
+// Orders list → "View Details" popup (only opens the popup; nothing is changed) → Bot Processing Results
+export function parseBotResults(text) {
+  const at = text.search(/Bot Processing Results/i);
+  const part = at >= 0 ? text.slice(at) : text;
+  const clean = (v) => { v = String(v || '').trim(); return /^(—|-|n\/a|none)$/i.test(v) ? '' : v.slice(0, 400); };
+  return {
+    failureReason: clean(part.match(/Failure Reason\s+(.+?)\s+(?:Additional Note|Complete Close|Retry on Bot|$)/i)?.[1]),
+    note: clean(part.match(/Additional Note\s+(.+?)\s+(?:Complete Close|Retry on Bot|Failure Reason|$)/i)?.[1]),
+  };
+}
+async function orderPopup(id) {
+  const sid = String(id).replace(/\D/g, '');
+  if (!sid) return null;
+  let page = pageCache.get('/orders')?.at > Date.now() - 10 * 60e3 ? pageCache.get('/orders').page : null;
+  if (!page) { page = await get(`${PANEL}/orders`); pageCache.set('/orders', { page, at: Date.now() }); }
+  let comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+  const call = (pg, c) => livewireCall(pg.html, c, { tableSearch: sid }, [{ path: '', method: 'mountTableAction', params: ['view', sid] }]);
+  let { json, res } = await call(page, comp);
+  if (res.status === 419 || res.status === 401 || res.status >= 500) {
+    pageCache.delete('/orders');
+    page = await get(`${PANEL}/orders`); pageCache.set('/orders', { page, at: Date.now() });
+    comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+    ({ json, res } = await call(page, comp));
+  }
+  const html = json?.components?.[0]?.effects?.html || '';
+  if (!html) return null;
+  return parseBotResults(strip(html));
 }
 
 export const warmup = () => (configured() ? ensure().catch((e) => console.error('[site login]', e.message)) : null);
