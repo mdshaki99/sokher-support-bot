@@ -300,7 +300,7 @@ console.log('✔ training (/learn, learn button, /forget)');
   const menuMsg = calls.tg.filter((c) => c.method === 'sendMessage').at(-1);
   assert.ok(menuMsg.body.reply_markup.keyboard.flat().some((b) => b.text === '📋 খোলা রিপোর্ট' && b.style === 'primary'));
   await send('📈 আজকের হিসাব', 9301);
-  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /মোট রিপোর্ট/);
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /রিপোর্ট: <b>/);
   await send('➕ নতুন কিছু শেখান', 9302);
   await send('Level up pass 24 ghontay ase', 9303);
   const kbm2 = await import('../src/knowledge.js');

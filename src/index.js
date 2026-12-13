@@ -63,14 +63,17 @@ function reportText(t) {
     ['💳 পেমেন্ট', join(row('🧾', 'TrxID', t.trx_id, true), row('💰', 'টাকা', v(t.amount) && `${t.amount} টাকা`), row('💳', 'মেথড', t.payment_method), row('📞', 'পাঠানো নম্বর', t.sender_number, true), ch ? `🏷 ধরন: <b>${ch}</b>` : '')],
     t.pm ? ['🔎 অটো চেক', join(tg.esc(t.pm), t.pmWarn ? `⚠️ <b>${tg.esc(t.pmWarn)}</b>` : '')] : '',
     ['📝 সমস্যা', join(`📂 ${tg.esc(CATEGORIES[t.category] || t.category)}`, `💬 ${tg.esc(t.problem)}`, row('🧾', 'অর্ডার', t.order_id, true), row('🎮', 'UID', t.game_uid, true))],
+    t.fraud ? ['🚨 সতর্কতা', `<b>${tg.esc(t.fraud)}</b>`] : '',
+    t.rating ? ['⭐ কাস্টমারের রেটিং', `${'⭐'.repeat(t.rating)} (${t.rating}/5)`] : '',
     ['🖼 স্ক্রিনশট', join(t.imageCount ? `${t.imageCount}টি ছবি (নিচে)` : 'কাস্টমার দেয়নি', t.screenshot_check ? `🔍 ${tg.esc(t.screenshot_check)}` : '')],
-    join(t.handledBy ? `👨‍💼 দেখেছেন: ${tg.esc(t.handledBy)}` : '', '<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>'),
+    join(t.claimedBy ? `🙋 দেখছেন: <b>${tg.esc(t.claimedBy)}</b>` : '', t.handledBy ? `👨‍💼 শেষ করেছেন: ${tg.esc(t.handledBy)}` : '', '<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>'),
   );
 }
 
 function reportButtons(t) {
   const rows = [];
   if (t.status === 'open' || t.status === 'need_info') {
+    if (!t.claimedBy) rows.push([{ text: '🙋 আমি দেখছি', callback_data: `c:${t.ref}`, style: 'primary' }]);
     rows.push([
       { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done`, style: 'success' },
       { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info`, style: 'primary' },
@@ -79,6 +82,7 @@ function reportButtons(t) {
       { text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' },
       { text: '🔎 Paymently চেক', callback_data: `p:${t.ref}`, style: 'primary' },
     ]);
+    rows.push([{ text: '🚫 এই নম্বর ব্লক', callback_data: `x:${t.ref}:ask` }]);
   }
   rows.push([
     { text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) },
@@ -97,6 +101,16 @@ function rememberBotMessage(convo, text) {
   } else {
     convo.history.push({ role: 'assistant', content: [note] });
   }
+  store.save();
+}
+
+// ---------- rating after a report is solved ----------
+async function askRating(t) {
+  const convo = store.getConvo(t.wa);
+  if (Date.now() - convo.lastInbound >= WINDOW) return;
+  await new Promise((r) => setTimeout(r, 1500));
+  await sendAs(t.wa, 'আমাদের সেবা কেমন লাগল? ১ থেকে ৫-এর মধ্যে একটা সংখ্যা লিখে জানান ⭐\n(৫ = খুব ভালো, ১ = খুব খারাপ)');
+  convo.awaitingRating = { ref: t.ref, at: Date.now() };
   store.save();
 }
 
@@ -180,10 +194,13 @@ function toolHandlers(convo) {
       )[0];
       if (dup) return { error: 'এই TrxID দিয়ে আগেই রিপোর্ট পাঠানো আছে এবং টিম দেখছে। নতুন করে পাঠাবে না, কাস্টমারকে অপেক্ষা করতে বলো।' };
 
+      const others = store.ticketsWhere((x) => x.wa !== convo.wa && x.trx_id && input.trx_id && x.trx_id.toUpperCase() === String(input.trx_id).toUpperCase());
+      const fraud = others.length ? `🚨 একই TrxID আগে অন্য নম্বর থেকেও রিপোর্ট হয়েছে: ${others.map((x) => `${x.ref} (+${x.wa})`).join(', ')}` : '';
       const t = store.newTicket({
         wa: convo.wa,
         name: convo.name,
         ...input,
+        ...(fraud ? { urgent: true, fraud } : {}),
         imageCount: convo.images.length,
         images: [...convo.images],
       });
@@ -264,8 +281,14 @@ function enqueue(waId, fn) {
   next.finally(() => { if (queues.get(waId) === next) queues.delete(waId); });
 }
 
+// ---------- blocklist ----------
+const blocked = () => (store.meta().blocked ||= {});
+function blockWa(waId, reason = '', by = '') { blocked()[normWa(waId)] = { at: Date.now(), reason, by }; store.save(); }
+function unblockWa(waId) { const k = normWa(waId); const had = Boolean(blocked()[k]); delete blocked()[k]; store.save(); return had; }
+
 function onWhatsAppMessage(m, profileName) {
   if (store.seenMessage(m.id)) return;
+  if (blocked()[m.from]) { store.logMsg(m.from, 'customer', `(ব্লক করা নম্বর) ${m.text?.body || m.type}`); return; }
   const convo = store.getConvo(m.from);
   if (profileName) convo.name = profileName;
   convo.lastInbound = Date.now();
@@ -306,6 +329,23 @@ async function handleParts(waId, parts) {
   const texts = parts.map((p) => p.text).filter(Boolean);
   const imageIds = parts.map((p) => p.imageId).filter(Boolean);
   const unsupported = parts.filter((p) => p.unsupported);
+
+  // A rating (1-5) right after a solved report
+  const bn = { '১': 1, '২': 2, '৩': 3, '৪': 4, '৫': 5 };
+  const rt = texts.length === 1 && !imageIds.length ? texts[0].trim().match(/^([1-5১-৫])\s*(?:⭐|star)?$/i) : null;
+  if (rt && convo.awaitingRating && Date.now() - convo.awaitingRating.at < 24 * HOUR) {
+    const n = Number(bn[rt[1]] || rt[1]);
+    const ref = convo.awaitingRating.ref;
+    convo.awaitingRating = null;
+    store.updateTicket(ref, { rating: n, ratedAt: Date.now() });
+    await sendAs(waId, n >= 4 ? 'অনেক ধন্যবাদ! 💜 আবার যেকোনো দরকারে জানাবেন।' : 'দুঃখিত আপনার অভিজ্ঞতা ভালো হয়নি। আমরা আরও ভালো করার চেষ্টা করব। 🙏');
+    const t = store.getTicket(ref);
+    if (t?.tgMainId) {
+      await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
+      if (n <= 2) await tg.sendMessage(`⚠️ <b>${ref}</b> · ${tg.esc(t.name || '')} কম রেটিং দিয়েছে: ${'⭐'.repeat(n)} (${n}/5)`, { replyTo: t.tgMainId }).catch(() => {});
+    }
+    return;
+  }
 
   if (!texts.length && !imageIds.length) {
     if (unsupported.length) {
@@ -974,6 +1014,28 @@ async function onTelegramUpdate(u) {
       setLive(store.getConvo(ref), action !== 'bot');
       return tg.answerCallback(q.id, action === 'bot' ? '🤖 বট আবার উত্তর দেবে' : '💬 লাইভ চ্যাট চালু');
     }
+    if (kind === 'c') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি');
+      if (t.claimedBy) return tg.answerCallback(q.id, `${t.claimedBy} আগেই দেখছেন`);
+      store.updateTicket(ref, { claimedBy: adminName(q.from), claimedAt: Date.now() });
+      const fresh = store.getTicket(ref);
+      await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
+      return tg.answerCallback(q.id, '🙋 আপনি দেখছেন — অন্যরা জানবে');
+    }
+    if (kind === 'x') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি');
+      if (action !== 'yes') {
+        await tg.answerCallback(q.id);
+        return tg.sendMessage(`🚫 <b>+${t.wa}</b> (${tg.esc(t.name || '')}) কে ব্লক করবেন? বট আর এই নম্বরের মেসেজের উত্তর দেবে না।`, { replyTo: t.tgMainId, buttons: [[{ text: '🚫 হ্যাঁ, ব্লক করো', callback_data: `x:${ref}:yes`, style: 'danger' }]] });
+      }
+      blockWa(t.wa, `রিপোর্ট ${ref}`, adminName(q.from));
+      await tg.answerCallback(q.id, 'ব্লক করা হয়েছে');
+      return tg.sendMessage(`🚫 +${t.wa} ব্লক করা হয়েছে। খুলতে: <code>/unblock ${t.wa}</code>`, { replyTo: t.tgMainId });
+    }
     if (kind === 'e') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const t = store.getTicket(ref);
@@ -1016,6 +1078,7 @@ async function onTelegramUpdate(u) {
     } catch (e) {
       console.error('[notify]', e.message);
     }
+    if (sent && action === 'done') askRating(t).catch(() => {});
     await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
     return tg.answerCallback(q.id, sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি');
   }
@@ -1307,12 +1370,71 @@ function statsText(ms, label) {
   const by = (k) => list.filter((t) => t.status === k).length;
   const cats = {};
   for (const t of list) cats[t.category] = (cats[t.category] || 0) + 1;
-  const catLines = Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([c, n]) => `• ${CATEGORIES[c] || c}: ${n}`).join('\n');
-  return `📊 <b>${label}</b>\nমোট রিপোর্ট: ${list.length}\n✅ সমাধান: ${by('done')}\n❌ মেলেনি: ${by('rejected')}\n⏳ খোলা: ${by('open') + by('need_info')}${catLines ? `\n\n${catLines}` : ''}`;
+  const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+  const rated = list.filter((t) => t.rating);
+  const avg = rated.length ? (rated.reduce((a, t) => a + t.rating, 0) / rated.length).toFixed(1) : null;
+  const since = Date.now() - ms;
+  const chats = store.allConvos().filter((c) => (c.lastActivity || c.lastInbound || 0) > since).length;
+  const openNow = store.ticketsWhere((t) => ['open', 'need_info'].includes(t.status));
+  const fraud = list.filter((t) => t.fraud).length;
+  return fmt.card(`📊 <b>${label}</b>`,
+    ['সংখ্যা', [`💬 কথা বলেছে: <b>${chats}</b> জন`, `🧾 রিপোর্ট: <b>${list.length}</b>`, `✅ সমাধান: <b>${by('done')}</b>`, `❌ মেলেনি: <b>${by('rejected')}</b>`, `⏳ এখনো খোলা: <b>${openNow.length}</b>`, fraud ? `🚨 সন্দেহজনক: <b>${fraud}</b>` : '', avg ? `⭐ গড় রেটিং: <b>${avg}</b>/5 (${rated.length} জন)` : ''].filter(Boolean).join('\n')],
+    top.length ? ['📂 সবচেয়ে বেশি সমস্যা', top.slice(0, 4).map(([c, n]) => `• ${CATEGORIES[c] || c}: ${n}`).join('\n')] : '',
+    openNow.length ? ['⏳ বাকি রিপোর্ট', openNow.slice(0, 8).map((t) => `• ${t.ref} · ${tg.esc(t.name || '')} · ${fmtTime(t.createdAt)}`).join('\n')] : '');
 }
 
-// Daily summary at 11:55 PM (Dhaka)
+// ---------- backup ----------
+async function sendBackup(caption = '💾 দৈনিক ব্যাকআপ') {
+  store.flush?.();
+  const fs = await import('node:fs/promises');
+  const buf = await fs.readFile(config.dataFile);
+  const fd = new FormData();
+  fd.append('chat_id', config.tg.chatId);
+  fd.append('disable_notification', 'true');
+  fd.append('caption', `${caption} · ${fmtTime(Date.now())} · ${(buf.length / 1024).toFixed(0)} KB\nসব কথোপকথন, রিপোর্ট আর লগ এই ফাইলে আছে।`);
+  fd.append('document', new Blob([buf], { type: 'application/json' }), `sokher-backup-${new Date().toISOString().slice(0, 10)}.json`);
+  return tg.call('sendDocument', fd);
+}
+
+// ---------- reminders & alerts (run every minute) ----------
+async function remindOpenReports() {
+  const now = Date.now();
+  for (const t of store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.tgMainId)) {
+    const age = now - t.createdAt;
+    const last = t.remindedAt || 0;
+    // first reminder after 30 min, then every 2 hours
+    if ((age > 30 * MIN && !last) || (last && now - last > 2 * HOUR)) {
+      store.updateTicket(t.ref, { remindedAt: now });
+      await tg.sendMessage(`⏰ <b>${t.ref}</b> · ${tg.esc(t.name || '')} — ${Math.round(age / MIN)} মিনিট ধরে খোলা${t.claimedBy ? ` (দেখছেন ${tg.esc(t.claimedBy)})` : ''}`, { replyTo: t.tgMainId }).catch(() => {});
+    }
+  }
+}
+
+async function alertStuckOrders() {
+  if (!site.configured()) return;
+  const meta = store.meta();
+  const seen = (meta.stuckSeen ||= {});
+  const now = Date.now();
+  const lists = await Promise.all(['looking', 'critical'].map((st) => site.orders({ status: st }).catch(() => null)));
+  if (lists.some((l) => l === null)) return;
+  const current = new Map();
+  for (const o of lists.flat()) if (o._id || o.ID) current.set(String(o._id || o.ID), o);
+  for (const id of Object.keys(seen)) if (!current.has(id)) delete seen[id];
+  const late = [];
+  for (const [id, o] of current) {
+    seen[id] ||= { first: now, alerted: false };
+    if (!seen[id].alerted && now - seen[id].first > 20 * MIN) { seen[id].alerted = true; late.push(o); }
+  }
+  store.save();
+  if (!late.length) return;
+  await tg.sendMessage(fmt.card('⚠️ <b>অর্ডার আটকে আছে</b> (২০ মিনিটের বেশি)', late.slice(0, 10).map(fmtOrder).join('\n')),
+    { buttons: late.slice(0, 8).map((o) => [{ text: `📦 #${o._id || o.ID} ${String(o.User || '').slice(0, 18)}`, callback_data: `o:${o._id || o.ID}` }]) }).catch(() => {});
+}
+
+// Every minute: daily summary 11:55 PM, backup 11:58 PM (Dhaka), reminders, stuck orders every 10 min
+let tick = 0;
 setInterval(() => {
+  tick++;
   const now = new Intl.DateTimeFormat('en-GB', { timeZone: config.timezone, hour: '2-digit', minute: '2-digit', day: '2-digit', hour12: false }).formatToParts(new Date());
   const get = (t) => now.find((p) => p.type === t)?.value;
   const m = store.meta();
@@ -1321,7 +1443,16 @@ setInterval(() => {
     store.save();
     tg.sendMessage(statsText(24 * HOUR, 'আজকের সারাংশ')).catch(() => {});
   }
-}, 30e3).unref();
+  if (get('hour') === '23' && get('minute') === '58' && m.lastBackup !== get('day')) {
+    m.lastBackup = get('day');
+    store.save();
+    sendBackup().catch((e) => console.error('[backup]', e.message));
+  }
+  if (process.env.NODE_ENV !== 'test') {
+    remindOpenReports().catch((e) => console.error('[remind]', e.message));
+    if (tick % 10 === 0) alertStuckOrders().catch((e) => console.error('[stuck]', e.message));
+  }
+}, 60e3).unref();
 
 // ---------- HTTP server ----------
 export const app = express();
