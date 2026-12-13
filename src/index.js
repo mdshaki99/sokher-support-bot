@@ -609,14 +609,17 @@ async function epsLogin(chatId) {
 }
 
 async function epsAnswer(answer) {
-  const wait = await tg.sendMessage('🔐 EPS-এ লগইন করছি…', { keyboard: menuKeyboard });
+  const wait = await tg.sendMessage('🔐 EPS-এ লগইন করছি…');
+  const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
   try {
     const r = await eps.finishLogin(answer);
-    await tg.editMessage(wait.message_id, `✅ EPS-এ লগইন হয়েছে (${tg.esc(r.title)})\n🔎 প্যানেল দেখছি…`).catch(() => {});
+    await say(`✅ EPS-এ লগইন হয়েছে\n🔎 লেনদেনের API খুঁজছি…`);
     await sendChunks('🏦 <b>EPS প্যানেল</b> (এটা কপি করে আমাকে দিন)', r.title === 'EPS API' ? await eps.apiExplore() : await eps.explore());
   } catch (e) {
-    await tg.editMessage(wait.message_id, `❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`).catch(() => {});
+    console.error('[eps login]', e.message);
+    await say(`❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`);
   }
+  await tg.sendMessage('মেনু 👇', { keyboard: menuKeyboard }).catch(() => {});
 }
 
 // ---------- TrxID check (Paymently + our own reports) ----------
