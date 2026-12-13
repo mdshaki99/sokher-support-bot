@@ -115,6 +115,12 @@ assert(r.ok && r.found, JSON.stringify(r));
 if (!process.env.MODE) assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']); else if (process.env.MODE === 'ajax') assert.match(r.url, /store-data/);
 if (process.env.MODE !== 'dt') assert.equal(r.mark, '✅'); if (process.env.MODE === 'dt') assert.deepStrictEqual(r.headers, ['gateway', 'mobile_number', 'transaction_id', 'amount', 'status']);
 console.log(pm.formatResult('BKA1B2C3D4', r, esc));
+if (process.env.REAL) {
+  const sm = pm.summary(r, { amount: '500' });
+  console.log(sm);
+  assert.match(sm.line, /620/); assert.match(sm.warn, /500/);
+  assert.equal(pm.summary({ ok: true, found: false }).warn, '❌ TrxID পাওয়া যায়নি');
+}
 if (!['dt', 'author'].includes(process.env.MODE)) { r = await pm.lookup('BKZZZZ9999'); assert(r.found && r.mark === '⏳'); }
 r = await pm.lookup('NOTHERE123');
 assert(r.ok && !r.found);

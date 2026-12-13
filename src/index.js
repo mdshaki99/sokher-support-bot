@@ -65,6 +65,7 @@ function reportText(t) {
         line('মেথড', t.payment_method) +
         line('পাঠানো নম্বর', t.sender_number, true)
     ) +
+    (t.pm ? section('🏦 Paymently চেক (অটো)', `${tg.esc(t.pm)}\n${t.pmWarn ? `<b>${tg.esc(t.pmWarn)}</b>\n` : ''}`) : '') +
     section('📦 অর্ডার', line('অর্ডার আইডি', t.order_id, true) + line('গেম UID', t.game_uid, true)) +
     section('📂 ধরন', `${tg.esc(CATEGORIES[t.category] || t.category)}\n`) +
     section('📝 সমস্যা', `${tg.esc(t.problem)}\n`) +
@@ -216,6 +217,7 @@ function toolHandlers(convo) {
       store.save();
       convo.images = [];
       checkAlert().catch((e) => console.error('[alert]', e.message));
+      autoPaymentlyCheck(t).catch((e) => console.error('[auto paymently]', e.message));
       return { ok: true, message: 'রিপোর্ট অ্যাডমিনের কাছে পাঠানো হয়েছে।' };
     },
 
@@ -430,6 +432,18 @@ function lastCustomerText(convo) {
 }
 
 // ---------- TrxID check (Paymently + our own reports) ----------
+// Runs by itself after every new report: looks the TrxID up in Paymently and adds the result to the report
+async function autoPaymentlyCheck(t) {
+  if (!paymently.configured() || !t.trx_id) return;
+  const r = await paymently.lookup(t.trx_id);
+  const sm = paymently.summary(r, t);
+  store.updateTicket(t.ref, { pm: sm.line, pmWarn: sm.warn });
+  const fresh = store.getTicket(t.ref) || t;
+  await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
+  const m = await tg.sendMessage(`${paymently.formatResult(t.trx_id, r, tg.esc)}${sm.warn ? `\n\n<b>${tg.esc(sm.warn)}</b>` : ''}`, { replyTo: fresh.tgMainId });
+  if (m?.message_id) store.mapTg(m.message_id, t.wa);
+}
+
 function trxHistoryText(trx) {
   const key = trx.toUpperCase();
   const list = store.ticketsWhere((t) => String(t.trx_id || '').toUpperCase() === key).sort((a, b) => a.createdAt - b.createdAt);

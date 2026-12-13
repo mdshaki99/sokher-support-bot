@@ -613,7 +613,15 @@ const MARK_TEXT = {
  *  { ok:true, found:false, tried }
  *  { ok:false, error }
  */
-export async function lookup(trxRaw) {
+let queue = Promise.resolve();
+export function lookup(trxRaw) {
+  // one at a time: Paymently changes its csrf token after every request
+  const run = queue.then(() => lookupNow(trxRaw));
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function lookupNow(trxRaw) {
   const trx = String(trxRaw || '').trim();
   if (!configured()) return { ok: false, error: 'Render-এ PAYMENTLY_USERNAME আর PAYMENTLY_PASSWORD দেওয়া হয়নি' };
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) return { ok: false, error: 'TrxID ঠিক মনে হচ্ছে না' };
@@ -703,4 +711,20 @@ export function formatResult(trx, r, esc) {
     .map(([h, c]) => [h.replace(/_/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()), c])
     .map(([h, c]) => (h ? `• <b>${esc(h)}:</b> ${esc(c)}` : `• ${esc(c)}`));
   return `${head}\n${r.mark} <b>${MARK_TEXT[r.mark] || 'পাওয়া গেছে'}</b>\n${lines.join('\n')}`;
+}
+
+// One-line summary for the support report + a warning if something looks wrong
+export function summary(r, ticket = {}) {
+  if (!r.ok) return { line: `⚠️ চেক করা যায়নি (${r.error})`, warn: '' };
+  if (!r.found) return { line: '❌ Paymently-তে এই TrxID নেই — টাকা আসেনি বা TrxID ভুল', warn: '❌ TrxID পাওয়া যায়নি' };
+  const get = (re) => r.cells[r.headers.findIndex((h) => re.test(h))] || '';
+  const amount = get(/^amount$/i) || get(/amount/i);
+  const method = get(/method|gateway/i);
+  const mobile = get(/mobile|sender|number|phone/i);
+  const parts = [MARK_TEXT[r.mark] || 'পাওয়া গেছে', amount, [method, mobile].filter(Boolean).join(' ')].filter(Boolean);
+  const warns = [];
+  if (r.mark === '🔁') warns.push('🔁 এই TrxID আগেই ব্যবহার হয়ে গেছে');
+  const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
+  if (ticket.amount && amount && Math.abs(num(ticket.amount) - num(amount)) >= 1) warns.push(`⚠️ কাস্টমার বলেছে ${ticket.amount} টাকা, Paymently-তে ${amount}`);
+  return { line: `${r.mark} ${parts.join(' · ')}`, warn: warns.join('\n') };
 }
