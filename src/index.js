@@ -1036,20 +1036,32 @@ async function ensureWebhookSubscriptions() {
   const lines = [];
 
   if (config.wa.appSecret && publicUrl) {
+    const appToken = `${appId}|${config.wa.appSecret}`;
+    const callback = `${publicUrl}/webhook`;
+    // Already set up? (Meta keeps the subscription across our restarts) → nothing to do
+    let already = false;
     try {
-      const body = new URLSearchParams({
-        object: 'whatsapp_business_account',
-        callback_url: `${publicUrl}/webhook`,
-        verify_token: config.wa.verifyToken,
-        fields: 'messages',
-        include_values: 'true',
-        access_token: `${appId}|${config.wa.appSecret}`,
-      });
-      const r = await fetch(`${base}/${appId}/subscriptions`, { method: 'POST', body });
+      const r = await fetch(`${base}/${appId}/subscriptions?access_token=${encodeURIComponent(appToken)}`);
       const j = await r.json().catch(() => ({}));
-      lines.push(r.ok && j.success ? '✅ Webhook-এ messages চালু হয়েছে' : `❌ messages চালু করা যায়নি: ${j.error?.message || r.status}`);
-    } catch (e) {
-      lines.push(`❌ messages চালু করা যায়নি: ${e.message}`);
+      const sub = (j.data || []).find((x) => x.object === 'whatsapp_business_account');
+      already = Boolean(sub?.active !== false && sub?.callback_url === callback && (sub?.fields || []).some((f) => (f.name || f) === 'messages'));
+    } catch {}
+    if (already) {
+      lines.push('✅ Webhook-এ messages চালু আছে');
+    } else {
+      // Our URL may not be reachable yet right after a deploy → retry a few times
+      let last = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 45000));
+        try {
+          const body = new URLSearchParams({ object: 'whatsapp_business_account', callback_url: callback, verify_token: config.wa.verifyToken, fields: 'messages', include_values: 'true', access_token: appToken });
+          const r = await fetch(`${base}/${appId}/subscriptions`, { method: 'POST', body });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.success) { last = ''; lines.push('✅ Webhook-এ messages চালু হয়েছে'); break; }
+          last = j.error?.message || String(r.status);
+        } catch (e) { last = e.message; }
+      }
+      if (last) lines.push(`❌ messages চালু করা যায়নি: ${last}`);
     }
   } else {
     lines.push('⚠️ App secret বা PUBLIC_URL নেই, messages সাবস্ক্রিপশন বাদ দেওয়া হলো');
@@ -1067,14 +1079,16 @@ async function ensureWebhookSubscriptions() {
   }
 
   console.log('[setup]', lines.join(' | '));
-  tg.sendMessage(`🔧 <b>WhatsApp সংযোগ পরীক্ষা</b>\n${lines.map(tg.esc).join('\n')}`).catch(() => {});
+  if (lines.some((l) => !l.startsWith('✅'))) {
+    tg.sendMessage(`🔧 <b>WhatsApp সংযোগ পরীক্ষা</b>\n${lines.map(tg.esc).join('\n')}`).catch(() => {});
+  }
 }
 
 if (process.env.NODE_ENV !== 'test') {
   app.listen(config.port, () => {
     console.log(`✅ বট চালু: পোর্ট ${config.port}`);
     // Wait a bit so Meta's verification call can reach this server.
-    setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 8000);
+    setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 30000);
   });
   kb.load().finally(() => tg.startPolling(onTelegramUpdate));
   site.warmup();
