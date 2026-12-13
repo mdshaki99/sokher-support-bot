@@ -202,7 +202,7 @@ function discoverLists(html, from) {
     const href = m[1];
     const label = strip(m[2]).toLowerCase();
     if (/logout|javascript:|mailto:/i.test(href)) continue;
-    if (/store|transaction|payment|deposit|history|report|sms|trx|লেনদেন/i.test(href + ' ' + label)) {
+    if (/stor|transaction|payment|deposit|history|report|sms|trx|লেনদেন/i.test(href + ' ' + label)) {
       try {
         const u = new URL(href, from);
         if (u.origin === new URL(BASE).origin && u.pathname.length > 1) out.push(u.origin + u.pathname);
@@ -211,7 +211,7 @@ function discoverLists(html, from) {
   }
   const uniq = [...new Set(out)];
   // "Store Data" first
-  return uniq.sort((a, b) => (/store/i.test(b) ? 1 : 0) - (/store/i.test(a) ? 1 : 0));
+  return uniq.sort((a, b) => (/stor/i.test(b) ? 1 : 0) - (/stor/i.test(a) ? 1 : 0));
 }
 
 // Use the page's own search box (GET or POST form) to search the TrxID
@@ -247,6 +247,89 @@ async function searchWithForm(page, trx) {
   return null;
 }
 
+// ----- Pages that load their table with JavaScript (AJAX / DataTables) -----
+async function ajaxEndpoints(page) {
+  const sources = [page.html];
+  const srcs = [...page.html.matchAll(/<script[^>]+src\s*=\s*["']([^"']+)["']/gi)].map((m) => new URL(m[1], page.url))
+    .filter((u) => u.origin === new URL(BASE).origin && !/jquery|bootstrap|vendor|plugins|\.min\.js$/i.test(u.pathname)).slice(0, 10);
+  for (const u of srcs) {
+    const r = await http(u.href).catch(() => null);
+    if (r && r.status < 400) sources.push(r.html);
+  }
+  const out = [];
+  for (const src of sources) {
+    for (const m of src.matchAll(/["'`]((?:https?:\/\/[^"'`\s]+|\/[\w./?=&{}$-]*|[\w-]+\/[\w./?=&-]*))["'`]/g)) {
+      let v = m[1].replace(/\$\{[^}]*\}/g, '');
+      if (/\.(png|jpe?g|svg|css|ico|gif|webp|js|woff2?|ttf|map)(\?|$)/i.test(v) || /logout|login|forgot|cdn|google|facebook|\/\/$|^\/$/i.test(v)) continue;
+      if (!/(data|list|ajax|fetch|sms|stor|search|table|get|api|json)/i.test(v)) continue;
+      try {
+        const u = new URL(v, page.url);
+        if (u.origin === new URL(BASE).origin && u.href !== page.url) out.push(u.href);
+      } catch {}
+    }
+  }
+  return [...new Set(out)].slice(0, 15);
+}
+
+function findInJson(node, re, path = []) {
+  if (node && typeof node === 'object') {
+    const values = Array.isArray(node) ? node : Object.values(node);
+    // a "row" = object/array whose direct values contain the TrxID
+    if (values.some((v) => (typeof v === 'string' || typeof v === 'number') && re.test(strip(String(v))))) return node;
+    for (const v of values) {
+      const hit = findInJson(v, re);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function rowFromJson(text, trx) {
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  const re = new RegExp(trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  const row = findInJson(data, re);
+  if (!row) {
+    // the server may send rendered HTML inside JSON
+    const html = JSON.stringify(data).replace(/\\"/g, '"').replace(/\\\//g, '/');
+    return re.test(html) ? extractMatch(html, trx) : null;
+  }
+  if (Array.isArray(row)) return { headers: [], cells: row.map((v) => strip(String(v ?? ''))) };
+  const skip = /^(id|_id|user_id|uuid|created_by|updated_at|deleted_at|token|password|api_key|secret|device_id|sms_body_raw)$/i;
+  const entries = Object.entries(row).filter(([k, v]) => !skip.test(k) && v !== null && v !== '' && typeof v !== 'object');
+  return { headers: entries.map(([k]) => k), cells: entries.map(([, v]) => strip(String(v))) };
+}
+
+async function searchViaAjax(page, trx) {
+  const csrf = attr(page.html.match(/<meta[^>]+name=["']csrf-token["'][^>]*>/i)?.[0] || '', 'content') || '';
+  const endpoints = await ajaxEndpoints(page);
+  const variants = [
+    { search: trx, status: 'all' },
+    { 'search[value]': trx, draw: '1', start: '0', length: '25', status: 'all' },
+    { search: trx, tab: 'all', type: 'all', filter: 'all' },
+    { search: trx },
+    { q: trx, keyword: trx },
+  ];
+  const tried = [];
+  for (const ep of endpoints) {
+    for (const v of variants) {
+      const qs = new URLSearchParams(v).toString();
+      const headers = { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/javascript, */*', Referer: page.url, ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}) };
+      for (const req of [
+        () => http(`${ep}${ep.includes('?') ? '&' : '?'}${qs}`, { headers }),
+        () => http(ep, { method: 'POST', body: qs, headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' } }),
+      ]) {
+        const r = await req().catch(() => null);
+        if (!r || r.status >= 400) continue;
+        tried.push(`${ep.replace(BASE, '')} ${r.status}`);
+        const m = rowFromJson(r.html, trx) || (r.html.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(r.html, trx) : null);
+        if (m) return { ...m, url: ep };
+      }
+    }
+  }
+  return { notFound: true, endpoints, tried: [...new Set(tried)] };
+}
+
 function withSearch(url, trx) {
   if (url.includes('{trx}')) return [url.replaceAll('{trx}', encodeURIComponent(trx))];
   return ['search', 'q', 'tableSearch', 'keyword', 'trx_id'].map((k) => `${url}${url.includes('?') ? '&' : '?'}${k}=${encodeURIComponent(trx)}`);
@@ -270,11 +353,19 @@ function extractMatch(html, trx) {
 
 function guessStatus(s) {
   const t = s.toLowerCase();
-  if (/(success|completed|complete|paid|approved|verified|received|used)/.test(t)) return '✅';
-  if (/(pending|processing|waiting|unpaid|hold)/.test(t)) return '⏳';
+  if (/\bused\b/.test(t)) return '🔁';
+  if (/(awaiting|pending|review|processing|waiting|unpaid|hold)/.test(t)) return '⏳';
   if (/(fail|cancel|reject|declin|refund|expired|invalid)/.test(t)) return '❌';
+  if (/(approved|success|completed|complete|paid|verified|received)/.test(t)) return '✅';
   return 'ℹ️';
 }
+const MARK_TEXT = {
+  '✅': 'টাকা এসেছে, Approved (এখনো ব্যবহার হয়নি)',
+  '🔁': 'টাকা এসেছিল, কিন্তু আগেই ব্যবহার (Used) হয়ে গেছে',
+  '⏳': 'টাকা এসেছে, কিন্তু রিভিউ বাকি (Awaiting review)',
+  '❌': 'বাতিল / সমস্যা আছে',
+  'ℹ️': 'পাওয়া গেছে',
+};
 
 /**
  * Look up one TrxID. Returns
@@ -296,10 +387,11 @@ export async function lookup(trxRaw) {
       const home = loginRes || (await http(`${BASE}/dashboard`));
       if (looksLikeLogin(home.html)) throw Object.assign(new Error('session'), { relogin: true });
       lists.push(...discoverLists(home.html, home.url));
-      lists.push(...['/store-data', '/store_data', '/storedata', '/store/data', '/stored-data', '/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));
+      lists.push(...['/admin/stored-data', '/admin/stored_data', '/stored-data', '/store-data', '/store_data', '/storedata', '/store/data', '/stored-data', '/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));
       lists = [...new Set(lists)].slice(0, 12);
 
       const tried = [];
+      const ajaxNotes = [];
       for (const list of lists) {
         if (!list.includes('{trx}')) {
           const page = await http(list).catch(() => null);
@@ -312,6 +404,11 @@ export async function lookup(trxRaw) {
           if (viaForm && viaForm.res.status < 400) {
             m = extractMatch(viaForm.res.html, trx);
             if (m) { lastListPage = list; return { ok: true, found: true, url: viaForm.url, ...m, mark: guessStatus(m.cells.join(' ')) }; }
+          }
+          if (/stor|sms|data|transaction|payment/i.test(list)) {
+            const aj = await searchViaAjax(page, trx).catch((e) => ({ notFound: true, endpoints: [], tried: [e.message] }));
+            if (!aj.notFound) { lastListPage = list; return { ok: true, found: true, url: aj.url, headers: aj.headers, cells: aj.cells, mark: guessStatus(aj.cells.join(' ')) }; }
+            ajaxNotes.push(`${list.replace(BASE, '')}: API ${aj.endpoints.map((e) => e.replace(BASE, '')).join(', ') || 'নেই'} | চেষ্টা ${aj.tried.join(', ') || '-'}`);
           }
         }
         for (const url of withSearch(list, trx)) {
@@ -327,7 +424,7 @@ export async function lookup(trxRaw) {
           if (url.includes('{trx}') || list === SEARCH_URL) break;
         }
       }
-      const info = `হোম পেজ: ${home.url.replace(BASE, '') || '/'} "${titleOf(home.html)}"\nমেনুর লিংক:\n${allLinks(home.html, home.url).join('\n') || 'কোনো লিংক নেই (পেজ JavaScript দিয়ে বানানো)'}`;
+      const info = (ajaxNotes.length ? ajaxNotes.join('\n') + '\n' : '') + `হোম পেজ: ${home.url.replace(BASE, '') || '/'} "${titleOf(home.html)}"\nমেনুর লিংক:\n${allLinks(home.html, home.url).join('\n') || 'কোনো লিংক নেই (পেজ JavaScript দিয়ে বানানো)'}`;
       console.log('[paymently not found]\n' + info);
       return { ok: true, found: false, tried: [...new Set(tried)], diag: info };
     } catch (e) {
@@ -351,6 +448,7 @@ export function formatResult(trx, r, esc) {
   const lines = r.cells
     .map((c, i) => [r.headers[i] || '', c])
     .filter(([, c]) => c && c.length < 400)
+    .map(([h, c]) => [h.replace(/_/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()), c])
     .map(([h, c]) => (h ? `• <b>${esc(h)}:</b> ${esc(c)}` : `• ${esc(c)}`));
-  return `${head}\n${r.mark} <b>Paymently-তে পাওয়া গেছে</b>\n${lines.join('\n')}`;
+  return `${head}\n${r.mark} <b>${MARK_TEXT[r.mark] || 'পাওয়া গেছে'}</b>\n${lines.join('\n')}`;
 }

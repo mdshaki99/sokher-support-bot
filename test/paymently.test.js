@@ -40,6 +40,22 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (!authed) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
+  if (process.env.MODE === 'dt') {
+    if (u.pathname === '/dashboard') return res.end(`<a href="/">Paymently</a><a href="/admin/stored-data">Stored Data</a>`);
+    if (u.pathname === '/admin/stored-data') return res.end(`<meta name="csrf-token" content="cs1"><div class="tabs">Approved All</div><input type="search" placeholder="Search invoice or phone"><table id="t"><thead><tr><th>Gateway</th></tr></thead></table>
+      <script>let tab='approved';$('#t').DataTable({serverSide:true,ajax:{url:"/admin/stored-data/datatable",data:d=>{d.status=tab}}})</script>`);
+    if (u.pathname === '/admin/stored-data/datatable') {
+      const handle = (p) => {
+        const q = p.get('search[value]') || p.get('search') || '';
+        const rows = [{ id: 9, gateway: 'bKash', mobile_number: '01345049768', transaction_id: 'BKA1B2C3D4', amount: 'BDT 620.00', status: 'Used' }]
+          .filter((r) => p.get('status') === 'all' && q && r.transaction_id === q);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ draw: 1, recordsTotal: rows.length, data: rows }));
+      };
+      if (req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => handle(new URLSearchParams(b))); return; }
+      return handle(u.searchParams);
+    }
+  }
   if (u.pathname === '/dashboard') return res.end(process.env.MODE === 'ajax'
     ? `<nav><a href="/">Paymently</a><a href="/user/store-data">Store Data</a><a href="/logout">Logout</a></nav>`
     : `<nav><a href="/panel/sms-transactions">লেনদেন</a><a href="/logout">Logout</a></nav>`);
@@ -66,11 +82,10 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 let r = await pm.lookup('BKA1B2C3D4');
 assert(r.ok && r.found, JSON.stringify(r));
-if (process.env.MODE !== 'ajax') assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']); else assert.match(r.url, /store-data/);
-assert.equal(r.mark, '✅');
+if (!process.env.MODE) assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']); else if (process.env.MODE === 'ajax') assert.match(r.url, /store-data/);
+if (process.env.MODE !== 'dt') assert.equal(r.mark, '✅'); else assert.deepStrictEqual(r.headers, ['gateway', 'mobile_number', 'transaction_id', 'amount', 'status']);
 console.log(pm.formatResult('BKA1B2C3D4', r, esc));
-r = await pm.lookup('BKZZZZ9999');
-assert(r.found && r.mark === '⏳');
+if (process.env.MODE !== 'dt') { r = await pm.lookup('BKZZZZ9999'); assert(r.found && r.mark === '⏳'); }
 r = await pm.lookup('NOTHERE123');
 assert(r.ok && !r.found);
 console.log(pm.formatResult('NOTHERE123', r, esc));
