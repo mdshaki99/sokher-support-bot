@@ -48,8 +48,8 @@ export const editMessage = (messageId, text, buttons) =>
     reply_markup: { inline_keyboard: buttons || [] },
   });
 
-export const answerCallback = (id, text) =>
-  call('answerCallbackQuery', { callback_query_id: id, text, show_alert: false }).catch(() => {});
+export const answerCallback = (id, text, alert = false) =>
+  call('answerCallbackQuery', { callback_query_id: id, text, show_alert: Boolean(alert) }).catch(() => {});
 
 export async function startPolling(onUpdate) {
   await call('deleteWebhook', {}).catch(() => {});

@@ -67,6 +67,33 @@ async function getImage(id) {
 const chatUrl = (wa) => dashboardUrl().replace('/admin?', `/admin/c/${wa}?`);
 const waLink = (wa) => `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>`;
 
+// ---- TrxIDs the bot already paid out (balance added / order completed / marked solved) ----
+function usedTrx(trx) {
+  const k = String(trx || '').trim().toUpperCase();
+  return k ? (store.meta().usedTrx || {})[k] || null : null;
+}
+function markTrxUsed(trx, info) {
+  const k = String(trx || '').trim().toUpperCase();
+  if (!k) return;
+  const meta = store.meta();
+  meta.usedTrx ||= {};
+  if (!meta.usedTrx[k] || info.what !== 'resolved') meta.usedTrx[k] = { at: Date.now(), ...info };
+  store.save();
+}
+const usedLine = (u) => `${u.what === 'balance' ? `💰 ${u.amount ? `${u.amount} টাকা ` : ''}ব্যালেন্সে যোগ করা হয়েছে` : u.what === 'order' ? `✅ অর্ডার #${u.orderId} কমপ্লিট করা হয়েছে` : '✅ সমাধান দেওয়া হয়েছে'} · ${u.ref || ''} · ${fmtTime(u.at)}${u.by ? ` · ${u.by}` : ''}`;
+
+// When a report is closed: take the buttons off every auto-check / suggestion message
+async function closeAutoMsgs(ref, note) {
+  const t = store.getTicket(ref);
+  if (!t?.autoMsgs?.length) return;
+  for (const m of t.autoMsgs) {
+    if (m.closed) continue;
+    await tg.editMessage(m.id, `${m.text}\n\n🔒 <b>${tg.esc(note)}</b>`, []).catch(() => {});
+    m.closed = true;
+  }
+  store.save();
+}
+
 function reportText(t) {
   const v = (x) => (x === undefined || x === null || x === '' ? '' : x);
   const row = (icon, label, val, code = false) => (v(val) ? `${icon} ${label}: ${code ? `<code>${tg.esc(val)}</code>` : `<b>${tg.esc(val)}</b>`}` : '');
@@ -132,6 +159,8 @@ async function ticketAction(ref, action, who) {
   try { sent = await notifyCustomer(t, CUSTOMER_MSG[action](t), STATUS[t.status]); } catch (e) { console.error('[notify]', e.message); }
   if (sent && action === 'done') askRating(t).catch(() => {});
   if (t.tgMainId) await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
+  if (action !== 'info') await closeAutoMsgs(ref, `${STATUS[NEW_STATUS[action]]} · ${who}`);
+  if (action === 'done') markTrxUsed(t.suggest?.trx || t.trx_id, { what: 'resolved', ref, by: who, wa: t.wa });
   return { ok: true, sent, msg: sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি' };
 }
 
@@ -226,7 +255,11 @@ function toolHandlers(convo) {
       if (dup) return { error: 'এই TrxID দিয়ে আগেই রিপোর্ট পাঠানো আছে এবং টিম দেখছে। নতুন করে পাঠাবে না, কাস্টমারকে অপেক্ষা করতে বলো।' };
 
       const others = store.ticketsWhere((x) => x.wa !== convo.wa && x.trx_id && input.trx_id && x.trx_id.toUpperCase() === String(input.trx_id).toUpperCase());
-      const fraud = others.length ? `🚨 একই TrxID আগে অন্য নম্বর থেকেও রিপোর্ট হয়েছে: ${others.map((x) => `${x.ref} (+${x.wa})`).join(', ')}` : '';
+      const paid = usedTrx(input.trx_id);
+      const fraud = [
+        others.length ? `🚨 একই TrxID আগে অন্য নম্বর থেকেও রিপোর্ট হয়েছে: ${others.map((x) => `${x.ref} (+${x.wa})`).join(', ')}` : '',
+        paid ? `🔁 এই TrxID দিয়ে আগেই টাকা দেওয়া হয়েছে: ${usedLine(paid)}` : '',
+      ].filter(Boolean).join('\n');
       const t = store.newTicket({
         wa: convo.wa,
         name: convo.name,
@@ -763,6 +796,10 @@ async function balanceApply(p, who) {
     const meta = store.meta(); meta.balanceLog = [...(meta.balanceLog || []), log].slice(-1000); store.save();
     console.log('[balance]', JSON.stringify(log));
     if (r.ok && p.ticketRef) {
+      const t0 = store.getTicket(p.ticketRef);
+      const added0 = Math.round((r.after - r.before) * 100) / 100;
+      if (t0 && added0 > 0) markTrxUsed(t0.suggest?.trx || t0.trx_id, { what: 'balance', amount: added0, ref: t0.ref, by: who, wa: t0.wa });
+      await closeAutoMsgs(p.ticketRef, `${added0} টাকা যোগ করা হয়েছে · ${who}`);
       const t = store.getTicket(p.ticketRef);
       if (t && !['done', 'rejected'].includes(t.status)) {
         const added = Math.round((r.after - r.before) * 100) / 100;
@@ -787,6 +824,12 @@ async function balanceApply(p, who) {
 
 // Preview a balance change (nothing saved) → { ok, text, p }
 async function balancePreview(term, mode, amount, ticketRef) {
+  if (ticketRef && mode !== 'sub') {
+    const t = store.getTicket(ticketRef);
+    if (t && !['open', 'need_info'].includes(t.status)) return { ok: false, text: `⛔ রিপোর্ট ${ticketRef} আগেই বন্ধ (${STATUS[t.status]}) — এর জন্য আবার টাকা যোগ করা যাবে না।` };
+    const u = t && usedTrx(t.suggest?.trx || t.trx_id);
+    if (u) return { ok: false, text: `⛔ এই TrxID দিয়ে আগেই টাকা দেওয়া হয়েছে: ${tg.esc(usedLine(u))}` };
+  }
   const users = await site.findUsers(term);
   if (!users.length) return { ok: false, text: `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি।` };
   if (users.length > 1) return { ok: false, text: `⚠️ ${users.length} জন ইউজার মিলেছে — নিরাপত্তার জন্য কিছু করা হবে না। Gmail দিয়ে চেষ্টা করুন।` };
@@ -983,6 +1026,11 @@ function siteShort(r) {
 const numOf = (x) => Number(String(x ?? '').replace(/[^\d.]/g, '')) || 0;
 function suggestFor(t, f = {}) {
   const claimed = numOf(t.amount);
+  const u = usedTrx(f.trx || t.trx_id);
+  if (u) {
+    const same = u.ref === t.ref;
+    return { kind: 'usedbot', title: same ? '✅ এই রিপোর্টের কাজ আগেই করা হয়েছে' : `🔁 এই TrxID দিয়ে আগেই টাকা দেওয়া হয়েছে (${u.ref || ''})`, why: `${usedLine(u)}। আবার টাকা যোগ বা অর্ডার কমপ্লিট করবেন না।${same ? '' : ' একই TrxID আবার ব্যবহারের চেষ্টা — মেলেনি দিন।'}`, actions: same ? ['done', 'checkbal'] : ['reject', 'info', 'block'] };
+  }
   if (t.fraud) return { kind: 'fraud', title: '🚨 সাবধান — একই TrxID অন্য নম্বর থেকেও এসেছে', why: 'টাকা যোগ করার আগে দুই কাস্টমারের স্ক্রিনশট মিলিয়ে দেখুন। সন্দেহ হলে "মেলেনি" দিন।', actions: ['info', 'reject', 'block'] };
   const s = f.site;
   const o = s?.order;
@@ -1068,7 +1116,7 @@ async function autoInfoCheck(t, texts, imageIds) {
 
 async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   const chTxt = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '❔ পেমেন্টের ধরন বোঝা যায়নি' }[ch] || '';
-  const sg = suggestFor(store.getTicket(t.ref) || t, facts);
+  const sg = suggestFor(store.getTicket(t.ref) || t, { ...facts, trx: t.trx_id });
   const sgSave = sg ? { ...sg, trx: t.trx_id, at: Date.now() } : null;
   if (t._extra) {
     const cur = store.getTicket(t.ref) || t;
@@ -1078,9 +1126,16 @@ async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
   if (!parts.length && !sg) return;
   const sgBlock = sg ? `💡 <b>সাজেশন: ${tg.esc(sg.title)}</b>\n${tg.esc(sg.why)}` : '';
-  const m = await tg.sendMessage(fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts, sgBlock),
-    { replyTo: fresh.tgMainId, buttons: sg ? suggestButtons(fresh, sg) : undefined });
-  if (m?.message_id) store.mapTg(m.message_id, t.wa);
+  const cardText = fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts, sgBlock);
+  const open = ['open', 'need_info'].includes(fresh.status);
+  // older suggestion cards of this report lose their buttons — only the newest one can be used
+  if (open) await closeAutoMsgs(t.ref, 'পুরনো চেক — নিচের নতুন চেক দেখুন');
+  const m = await tg.sendMessage(cardText, { replyTo: fresh.tgMainId, buttons: sg && open ? suggestButtons(fresh, sg) : undefined });
+  if (m?.message_id) {
+    store.mapTg(m.message_id, t.wa);
+    const cur = store.getTicket(t.ref);
+    if (cur) { cur.autoMsgs = [...(cur.autoMsgs || []), { id: m.message_id, text: cardText }].slice(-10); store.save(); }
+  }
 }
 
 // Complete an order from a suggestion; closes the report and tells the customer
@@ -1088,6 +1143,9 @@ async function completeOrderFor(ref, id, who) {
   const r = await site.setOrderStatus(id, 'completed');
   let note = '';
   if (r.ok && ref) {
+    const t0 = store.getTicket(ref);
+    if (t0) markTrxUsed(t0.suggest?.trx || t0.trx_id, { what: 'order', orderId: id, ref, by: who, wa: t0.wa });
+    await closeAutoMsgs(ref, `অর্ডার #${id} কমপ্লিট · ${who}`);
     const t = store.getTicket(ref);
     if (t && ['open', 'need_info'].includes(t.status)) note = (await ticketAction(ref, 'done', who)).msg;
   }
@@ -1097,6 +1155,10 @@ async function completeOrderFor(ref, id, who) {
 }
 
 function trxHistoryText(trx) {
+  const u = usedTrx(trx);
+  return (u ? `<b>🔁 বট দিয়ে আগেই টাকা দেওয়া হয়েছে</b>\n${tg.esc(usedLine(u))}\n${fmt.LINE}\n` : '') + trxHistoryText0(trx);
+}
+function trxHistoryText0(trx) {
   const key = trx.toUpperCase();
   const list = store.ticketsWhere((t) => String(t.trx_id || '').toUpperCase() === key).sort((a, b) => a.createdAt - b.createdAt);
   if (!list.length) return '<b>📂 হোয়াটসঅ্যাপ রিপোর্ট</b>\nএই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
@@ -1294,8 +1356,13 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const t = store.getTicket(ref);
       if (!t?.support_pin) return tg.answerCallback(q.id, 'রিপোর্টে সাপোর্ট পিন নেই');
-      await tg.answerCallback(q.id, '💰 ইউজার খুঁজছি…');
       const amt = Number(action) || 0;
+      if (amt > 0) {
+        if (!['open', 'need_info'].includes(t.status)) { closeAutoMsgs(ref, `রিপোর্ট আগেই বন্ধ (${STATUS[t.status]})`); return tg.answerCallback(q.id, '⛔ রিপোর্ট আগেই বন্ধ — আবার টাকা যোগ করা যাবে না', true); }
+        const u = usedTrx(t.suggest?.trx || t.trx_id);
+        if (u) return tg.answerCallback(q.id, `⛔ এই TrxID দিয়ে আগেই টাকা দেওয়া হয়েছে (${u.ref || ''})। দরকার হলে মেনুর 💰 ব্যালেন্স দিয়ে নিজে করুন।`, true);
+      }
+      await tg.answerCallback(q.id, '💰 ইউজার খুঁজছি…');
       return amt > 0 ? balanceStart(`${t.support_pin} +${amt}`, t.tgMainId, { ticketRef: t.ref }) : balanceLookup(t.support_pin, { ticketRef: t.ref });
     }
     if (kind === 'c') {
@@ -1344,6 +1411,7 @@ async function onTelegramUpdate(u) {
       const id = String(action || '').replace(/\D/g, '');
       if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
       const t = store.getTicket(ref);
+      if (t && !['open', 'need_info'].includes(t.status)) { closeAutoMsgs(ref, `রিপোর্ট আগেই বন্ধ (${STATUS[t.status]})`); return tg.answerCallback(q.id, '⛔ রিপোর্ট আগেই বন্ধ', true); }
       if (kind === 'oc') {
         await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
         const cur = await orderText(id).catch((e) => `⚠️ ${tg.esc(e.message)}`);
@@ -1381,7 +1449,8 @@ ${fmt.LINE}
     if (kind !== 't') return tg.answerCallback(q.id);
     if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
     const r = await ticketAction(ref, action, adminName(q.from));
-    return tg.answerCallback(q.id, r.msg);
+    if (!r.ok) { const t = store.getTicket(ref); if (t && !['open', 'need_info'].includes(t.status)) closeAutoMsgs(ref, STATUS[t.status]); }
+    return tg.answerCallback(q.id, r.msg, !r.ok);
   }
 
   const msg = u.message || u.channel_post;
@@ -1545,6 +1614,15 @@ ${fmt.LINE}
   if (/^\/blocked\b/.test(text)) {
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
+  }
+  const pmA = text.match(/^\/pmactions(?:@\w+)?\s*(\S*)/);
+  if (pmA) {
+    const wait = await tg.sendMessage('🔎 Paymently-তে "Used" করার উপায় খুঁজছি (শুধু দেখছি, কিছু বদলাচ্ছি না)…');
+    try {
+      const out = await paymently.actionsDebug(pmA[1]);
+      await tg.editMessage(wait.message_id, '✅ পাওয়া তথ্য নিচে — পুরোটা কপি করে আমাকে (Claude-কে) পাঠান।').catch(() => {});
+      return sendChunks('<b>Paymently actions:</b>', out);
+    } catch (e) { return tg.editMessage(wait.message_id, `⚠️ ${tg.esc(e.message)}`).catch(() => {}); }
   }
   if (/^\/backup\b/.test(text)) {
     try { await sendBackup('💾 ব্যাকআপ (হাতে চাওয়া)'); } catch (e) { return tg.sendMessage(`⚠️ ব্যাকআপ যায়নি: ${tg.esc(e.message)}`); }

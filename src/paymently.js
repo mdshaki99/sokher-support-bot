@@ -730,3 +730,37 @@ export function summary(r, ticket = {}) {
 
 // Log in ahead of time so the first check is fast
 export const warmup = () => (configured() ? ensureLogin().catch((e) => console.error('[paymently warmup]', e.message)) : null);
+
+// ---- Discovery only (reads, changes nothing): how does the panel mark a TrxID as Used? ----
+export async function actionsDebug(trxRaw) {
+  const trx = String(trxRaw || '').trim();
+  if (!configured()) return 'Paymently সেট করা নেই';
+  await ensureLogin();
+  const mask = (x) => String(x).replace(/[a-f0-9]{20,}/gi, '•••').replace(/\s+/g, ' ');
+  const out = [];
+  const page = await loadRoot(rootName || 'sms-data', {}).catch((e) => ({ html: '', err: e.message }));
+  let html = page.html || '';
+  // external scripts too
+  const srcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => new URL(m[1], BASE + '/').href).filter((u) => u.startsWith(BASE)).slice(0, 8);
+  for (const u of srcs) { const r = await http(u).catch(() => null); if (r?.html) html += `\n/*${u.replace(BASE, '')}*/\n` + r.html; }
+  html += '\n' + lastJs;
+  const acts = [...new Set([...html.matchAll(/action['"]?\s*[:=,]\s*['"]([\w-]{3,})['"]/g)].map((m) => m[1]))];
+  out.push(`ACTIONS: ${acts.join(', ') || '-'}`);
+  for (const a of acts.filter((x) => x !== 'sms-data-list' && /status|used|update|approve|edit|change|mark|sms/i.test(x)).slice(0, 6)) {
+    const i = html.indexOf(a);
+    out.push(`▶ ${a}: ${mask(html.slice(Math.max(0, i - 500), i + 500))}`);
+  }
+  for (const m of [...html.matchAll(/function\s+(\w*(?:status|used|update|approve|change|mark)\w*)\s*\(/gi)].slice(0, 5)) {
+    out.push(`ƒ ${m[1]}: ${mask(html.slice(m.index, m.index + 700))}`);
+  }
+  for (const m of [...html.matchAll(/<select[^>]*(?:status)[^>]*>[\s\S]{0,600}?<\/select>/gi)].slice(0, 3)) out.push(`SELECT: ${mask(m[0])}`);
+  if (trx && recipe) {
+    const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v])).toString();
+    const r = await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } }).catch(() => null);
+    try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
+    const raw = (r?.html || '').replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const i = raw.toLowerCase().indexOf(trx.toLowerCase());
+    out.push(`ROW: ${mask(i >= 0 ? raw.slice(Math.max(0, i - 1500), i + 1500) : raw.slice(0, 1500))}`);
+  }
+  return out.join('\n\n');
+}

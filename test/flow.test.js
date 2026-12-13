@@ -395,6 +395,12 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.equal(suggestFor({ ...T, fraud: 'x' }, { money: { amount: 155 } }).kind, 'fraud');
   assert.equal(suggestFor({ ...T, support_pin: '' }, { money: { amount: 155 } }).kind, 'info');
   assert.equal(suggestFor(T, {}), null);
+  // TrxID already paid by the bot → never again
+  store.meta().usedTrx = { ABC12345: { at: Date.now(), what: 'balance', amount: 10, ref: 'R1', by: 'x' } };
+  sg = suggestFor(T, { money: { amount: 10, via: 'EPS' } });
+  assert.equal(sg.kind, 'usedbot'); assert.ok(sg.actions.includes('reject')); assert.ok(!sg.actions.includes('balance'));
+  assert.equal(suggestFor({ ...T, ref: 'R1' }, { money: { amount: 10 } }).actions[0], 'done');
+  store.meta().usedTrx = {};
   console.log('✔ suggestions');
 }
 
