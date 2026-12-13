@@ -183,11 +183,24 @@ export async function explore(path = '') {
 
 // ---------------- Angular app API (merchant.eps.com.bd) ----------------
 async function appJs(page) {
-  const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => new URL(m[1], page.url).href);
+  const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => new URL(m[1], page.url).href)
+    .filter((x) => !/polyfill/i.test(x));
   let js = '';
-  for (const src of scripts.filter((x) => /main|chunk|app/i.test(x)).slice(0, 4)) {
+  const seen = new Set();
+  const load = async (src) => {
+    if (seen.has(src) || seen.size > 40) return;
+    seen.add(src);
     const r = await http(src).catch(() => null);
-    if (r?.html) js += r.html + '\n';
+    if (!r?.html) return;
+    js += r.html + '\n';
+    // lazy-loaded chunks (import("./chunk-XXXX.js"))
+    for (const m of r.html.matchAll(/["'`]\.?\/?((?:chunk|main|common)-[\w-]+\.js)["'`]/g)) await load(new URL(m[1], origin() + '/').href);
+  };
+  for (const src of scripts) await load(src);
+  // runtime config files some Angular apps use
+  for (const f of ['assets/config.json', 'assets/appsettings.json', 'assets/env.js', 'config.json', 'env.js', 'assets/environment.json']) {
+    const r = await http(`${origin()}/${f}`).catch(() => null);
+    if (r?.html && r.status < 400 && !/<!DOCTYPE/i.test(r.html)) js += `\n/*${f}*/` + r.html;
   }
   return js;
 }
@@ -210,7 +223,8 @@ async function apiCaptcha(page) {
   const fromJs = [...new Set([...js.matchAll(/["'`](https?:\/\/[^"'`\s$]{6,100}?\/(?:api\/?)?)["'`]/g)].map((m) => m[1]))]
     .filter((u) => !/fileserver|custommersupport|pg\.eps|emi\.eps|w3\.org|schemas|example|qrserver|frankfurter/i.test(u));
   // the app's environment block / http wrapper may name the API base
-  const envUrls = [...js.matchAll(/(?:production|apiUrl|baseUrl|BaseUrl|apiBase|ApiUrl|serverUrl|base_url)\s*[:=]\s*["'`]([^"'`]{8,120})["'`]/g)].map((m) => m[1]).filter((u) => /^https?:/.test(u));
+  const envUrls2 = [...js.matchAll(/https?:\/\/[\w.-]+(?::\d+)?\/(?:[\w-]+\/){0,3}/g)].map((m) => m[0]).filter((u) => /api|merchant|gateway|service/i.test(u) && !/custommersupport|fileserver|schemas|w3\.org/i.test(u));
+  const envUrls = [...envUrls2, ...[...js.matchAll(/(?:production|apiUrl|baseUrl|BaseUrl|apiBase|ApiUrl|serverUrl|base_url)\s*[:=]\s*["'`]([^"'`]{8,120})["'`]/g)].map((m) => m[1]).filter((u) => /^https?:/.test(u))];
   const gw = ['api/', 'api/v1/', 'merchant/', 'merchantapi/', 'v1/', 'gateway/', 'merchant/api/'].map((x) => `https://eps.com.bd/${x}`);
   const bases = [...new Set([process.env.EPS_API_BASE, ...envUrls, ...fromJs, ...gw, `${origin()}/api/`, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
   const tried = [];
@@ -224,8 +238,9 @@ async function apiCaptcha(page) {
       return { question: `${c.a} + ${c.b} = ?`, image: null, diag: `API: ${base}` };
     }
   }
+  const httpBase = [...new Set([...js.matchAll(/\.(?:get|post|put)\(\s*(?:`\$\{)?([\w.$]+)\}?\s*\+?/g)].map((m) => m[1]).filter((x) => /url|base|api|host/i.test(x)))].slice(0, 6);
   const near = (re, a = 450) => { const m = js.match(re); return m ? js.slice(m.index, m.index + a).replace(/\s+/g, ' ') : '-'; };
-  throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nWRAP-Login: ${near(/Login\(\w+,\w+(?:,\w+)?\)\{/)}\nWRAP-Get: ${near(/[^.\w]Get\(\w+(?:,\w+)?\)\{/)}\nENV: ${near(/production\s*:/, 500)}\nBASE-VAR: ${near(/(?:apiUrl|baseUrl|BaseUrl|ApiUrl|apiBase)\s*[:=]/, 300)}` });
+  throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nWRAP-Login: ${near(/Login\(\w+,\w+(?:,\w+)?\)\{/)}\nWRAP-Get: ${near(/[^.\w]Get\(\w+(?:,\w+)?\)\{/)}\nENV: ${near(/production\s*:/, 500)}\nBASE-VAR: ${near(/(?:apiUrl|baseUrl|BaseUrl|ApiUrl|apiBase)\s*[:=]/, 300)}\nHTTP-BASE: ${httpBase.join(', ') || '-'}\nকোড: ${Math.round(js.length / 1024)}KB, ফাইল ${js.split('\n').length}` });
 }
 
 async function apiLogin(p, answer) {
