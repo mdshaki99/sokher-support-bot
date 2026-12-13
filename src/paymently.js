@@ -202,14 +202,49 @@ function discoverLists(html, from) {
     const href = m[1];
     const label = strip(m[2]).toLowerCase();
     if (/logout|javascript:|mailto:/i.test(href)) continue;
-    if (/transaction|payment|deposit|history|report|sms|trx|লেনদেন/i.test(href + ' ' + label)) {
+    if (/store|transaction|payment|deposit|history|report|sms|trx|লেনদেন/i.test(href + ' ' + label)) {
       try {
         const u = new URL(href, from);
         if (u.origin === new URL(BASE).origin && u.pathname.length > 1) out.push(u.origin + u.pathname);
       } catch {}
     }
   }
-  return [...new Set(out)];
+  const uniq = [...new Set(out)];
+  // "Store Data" first
+  return uniq.sort((a, b) => (/store/i.test(b) ? 1 : 0) - (/store/i.test(a) ? 1 : 0));
+}
+
+// Use the page's own search box (GET or POST form) to search the TrxID
+async function searchWithForm(page, trx) {
+  const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
+  for (const f of forms) {
+    if (/type\s*=\s*["']?password/i.test(f)) continue;
+    const inputs = f.match(/<input[^>]*>/gi) || [];
+    const box = inputs.find((t) => /type\s*=\s*["']?search/i.test(t)) ||
+      inputs.find((t) => /(search|trx|keyword|query|\bq\b)/i.test((attr(t, 'name') || '') + ' ' + (attr(t, 'placeholder') || '')));
+    if (!box || !attr(box, 'name')) continue;
+    const tag = f.match(/<form[^>]*>/i)[0];
+    const action = new URL(attr(tag, 'action') || page.url, page.url).href;
+    const method = (attr(tag, 'method') || 'get').toLowerCase();
+    const params = new URLSearchParams();
+    for (const t of inputs) {
+      const n = attr(t, 'name');
+      if (!n) continue;
+      const type = (attr(t, 'type') || 'text').toLowerCase();
+      if (type === 'hidden') params.set(n, attr(t, 'value') || '');
+    }
+    for (const sel of f.match(/<select[\s\S]*?<\/select>/gi) || []) {
+      const n = attr(sel.match(/<select[^>]*>/i)[0], 'name');
+      const opt = sel.match(/<option[^>]*selected[^>]*>/i)?.[0] || sel.match(/<option[^>]*>/i)?.[0];
+      if (n && opt) params.set(n, attr(opt, 'value') || '');
+    }
+    params.set(attr(box, 'name'), trx);
+    const res = method === 'post'
+      ? await http(action, { method: 'POST', body: params.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: page.url } })
+      : await http(`${action.split('?')[0]}?${params}`);
+    return { url: method === 'post' ? action : `${action.split('?')[0]}?${params}`, res };
+  }
+  return null;
 }
 
 function withSearch(url, trx) {
@@ -261,11 +296,24 @@ export async function lookup(trxRaw) {
       const home = loginRes || (await http(`${BASE}/dashboard`));
       if (looksLikeLogin(home.html)) throw Object.assign(new Error('session'), { relogin: true });
       lists.push(...discoverLists(home.html, home.url));
-      lists.push(...['/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));
-      lists = [...new Set(lists)].slice(0, 8);
+      lists.push(...['/store-data', '/store_data', '/storedata', '/store/data', '/stored-data', '/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));
+      lists = [...new Set(lists)].slice(0, 12);
 
       const tried = [];
       for (const list of lists) {
+        if (!list.includes('{trx}')) {
+          const page = await http(list).catch(() => null);
+          if (!page || page.status >= 400) continue;
+          if (looksLikeLogin(page.html)) throw Object.assign(new Error('session'), { relogin: true });
+          tried.push(list);
+          let m = extractMatch(page.html, trx);
+          if (m) { lastListPage = list; return { ok: true, found: true, url: list, ...m, mark: guessStatus(m.cells.join(' ')) }; }
+          const viaForm = await searchWithForm(page, trx).catch(() => null);
+          if (viaForm && viaForm.res.status < 400) {
+            m = extractMatch(viaForm.res.html, trx);
+            if (m) { lastListPage = list; return { ok: true, found: true, url: viaForm.url, ...m, mark: guessStatus(m.cells.join(' ')) }; }
+          }
+        }
         for (const url of withSearch(list, trx)) {
           const res = await http(url).catch(() => null);
           if (!res || res.status >= 400) break; // page doesn't exist → next list

@@ -40,7 +40,15 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (!authed) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
-  if (u.pathname === '/dashboard') return res.end(`<nav><a href="/panel/sms-transactions">লেনদেন</a><a href="/logout">Logout</a></nav>`);
+  if (u.pathname === '/dashboard') return res.end(process.env.MODE === 'ajax'
+    ? `<nav><a href="/">Paymently</a><a href="/user/store-data">Store Data</a><a href="/logout">Logout</a></nav>`
+    : `<nav><a href="/panel/sms-transactions">লেনদেন</a><a href="/logout">Logout</a></nav>`);
+  if (u.pathname === '/user/store-data') {
+    const send = (q) => res.end(`<form method="post" action="/user/store-data"><input type="hidden" name="csrf" value="z"><input name="trx" placeholder="Search TrxID"><button>Search</button></form>` +
+      (q ? `<table><thead><tr><th>TrxID</th><th>Amount</th><th>Status</th></tr></thead><tr><td>${q === 'BKA1B2C3D4' ? 'BKA1B2C3D4</td><td>590.00</td><td>Completed' : q === 'BKZZZZ9999' ? 'BKZZZZ9999</td><td>100</td><td>Pending' : 'No data</td><td></td><td>'}</td></tr></table>` : '<p>Search to view</p>'));
+    if (req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => send(new URLSearchParams(b).get('csrf') === 'z' ? new URLSearchParams(b).get('trx') : '')); return; }
+    return send('');
+  }
   if (u.pathname === '/panel/sms-transactions') {
     const q = u.searchParams.get('search') || '';
     const rows = [['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed'], ['BKZZZZ9999', '100.00', '01822222222', 'bKash', 'Pending']]
@@ -58,7 +66,7 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 let r = await pm.lookup('BKA1B2C3D4');
 assert(r.ok && r.found, JSON.stringify(r));
-assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']);
+if (process.env.MODE !== 'ajax') assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']); else assert.match(r.url, /store-data/);
 assert.equal(r.mark, '✅');
 console.log(pm.formatResult('BKA1B2C3D4', r, esc));
 r = await pm.lookup('BKZZZZ9999');
