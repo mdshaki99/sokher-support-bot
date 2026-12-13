@@ -478,6 +478,8 @@ const BIG_CHANGE = 5000;
 const tk = (n) => `${Number(n).toFixed(2)} টাকা`;
 
 async function balanceStart(arg, chatMsgId) {
+  const only = String(arg || '').trim().match(/^(\S+)$/);
+  if (only) return balanceLookup(only[1]);
   const m = String(arg || '').trim().match(/^(\S+)\s+([+-]?\d+(?:\.\d{1,2})?)$/);
   if (!m) return tg.sendMessage('লিখুন এভাবে:\n<code>151203 500</code> → ব্যালেন্স ঠিক ৫০০ করবে\n<code>151203 +500</code> → ৫০০ যোগ করবে\n<code>151203 -100</code> → ১০০ কমাবে\n(পিনের জায়গায় Gmail দিলেও হবে)', { replyTo: chatMsgId });
   if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
@@ -506,12 +508,60 @@ async function balanceStart(arg, chatMsgId) {
   }
 }
 
+// Step 1 (buttons flow): PIN/Gmail → show the user → ➕ / ➖ / ✏️
+async function balanceLookup(term) {
+  if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
+  const wait = await tg.sendMessage(`🔎 <code>${tg.esc(term)}</code> — ওয়েবসাইটে ইউজার খুঁজছি…`);
+  const edit = (t, b) => tg.editMessage(wait.message_id, t, b).catch(() => tg.sendMessage(t, { buttons: b }));
+  try {
+    const users = await site.findUsers(term);
+    if (!users.length) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি। পিন/Gmail মিলিয়ে আবার 💰 চাপুন।`));
+    if (users.length > 1) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `⚠️ ${users.length} জন ইউজার মিলেছে — নিরাপত্তার জন্য কিছু করা হবে না। Gmail দিয়ে চেষ্টা করুন।`));
+    await edit(`👤 ইউজার পেয়েছি, এখনকার ব্যালেন্স দেখছি…`);
+    const u = await site.userInfo(users[0].id);
+    const key = Math.random().toString(36).slice(2, 10);
+    balancePending.set(key, { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, phone: u.phone, url: u.url, old: u.balance, at: Date.now(), step: 0 });
+    return edit(fmt.card('💰 <b>ব্যালেন্স</b>',
+      ['👤 ইউজার', fmt.fields([['User', u.name], ['Email', u.email], ['Support pin', users[0].pin], ['Phone', u.phone]])],
+      `🏦 এখনকার ব্যালেন্স: <b>${tk(u.balance)}</b>\n\nকী করবেন?`),
+      [[{ text: '➕ যোগ করুন', callback_data: `b:${key}:add`, style: 'success' }, { text: '➖ কমান', callback_data: `b:${key}:sub`, style: 'danger' }],
+       [{ text: '✏️ নির্দিষ্ট অঙ্ক সেট', callback_data: `b:${key}:set`, style: 'primary' }, { text: '❌ বাতিল', callback_data: `b:${key}:no` }]]);
+  } catch (e) {
+    return edit(`⚠️ ইউজার দেখা যায়নি: ${tg.esc(e.message)}`);
+  }
+}
+
+// Step 2: amount typed → preview with ✅ / ❌
+async function balanceAmount(key, mode, raw) {
+  const p = balancePending.get(key);
+  if (!p || Date.now() - p.at > 10 * MIN) { balancePending.delete(key); return tg.sendMessage('⌛ মেয়াদ শেষ। আবার 💰 ব্যালেন্স চাপুন।', { keyboard: menuKeyboard }); }
+  const n = Number(String(raw).replace(/[^\d.]/g, ''));
+  if (!Number.isFinite(n) || !/\d/.test(raw)) return tg.sendMessage('⚠️ শুধু টাকার অঙ্ক লিখুন, যেমন <code>500</code>');
+  const next = Math.round((mode === 'add' ? p.old + n : mode === 'sub' ? p.old - n : n) * 100) / 100;
+  if (next < 0) return tg.sendMessage(`❌ ব্যালেন্স মাইনাস হয়ে যাচ্ছে (${tk(next)})। কিছু করা হয়নি।`, { keyboard: menuKeyboard });
+  Object.assign(p, { next, mode, at: Date.now(), step: 1 });
+  const diff = next - p.old;
+  return tg.sendMessage(fmt.card('💰 <b>নিশ্চিত করুন</b>',
+    ['👤 ইউজার', fmt.fields([['User', p.name], ['Email', p.email], ['Support pin', p.pin]])],
+    ['টাকা', `🏦 এখন: <b>${tk(p.old)}</b>\n🔄 হবে: <b>${tk(next)}</b>\n${diff >= 0 ? '➕' : '➖'} ${mode === 'set' ? 'পার্থক্য' : mode === 'add' ? 'যোগ' : 'কমবে'}: <b>${tk(Math.abs(diff))}</b>`],
+    '⚠️ ✅ চাপলেই ওয়েবসাইটে সেভ হবে।'),
+    { buttons: [[{ text: '✅ হ্যাঁ, সেভ করো', callback_data: `b:${key}:yes`, style: 'success' }, { text: '❌ বাতিল', callback_data: `b:${key}:no`, style: 'danger' }],
+      [{ text: '🌐 প্যানেলে দেখুন', url: p.url }]] });
+}
+
 async function balanceConfirm(q, key, action) {
   const p = balancePending.get(key);
   const msgId = q.message?.message_id;
   const editMsg = (t, b) => tg.editMessage(msgId, t, b).catch(() => tg.sendMessage(t, { buttons: b }));
   if (!p || Date.now() - p.at > 10 * MIN) { balancePending.delete(key); await tg.answerCallback(q.id, 'মেয়াদ শেষ'); return editMsg('⌛ এই অনুরোধের মেয়াদ শেষ। আবার /balance দিন।'); }
+  if (['add', 'sub', 'set'].includes(action)) {
+    adminState.set(q.message?.chat?.id || config.tg.chatId, { step: 'balance_amt', key, mode: action, at: Date.now() });
+    await tg.answerCallback(q.id);
+    const ask = action === 'add' ? '➕ কত টাকা <b>যোগ</b> করবেন?' : action === 'sub' ? '➖ কত টাকা <b>কমাবেন</b>?' : '✏️ ব্যালেন্স <b>ঠিক কত</b> করবেন?';
+    return tg.sendMessage(`${ask}\n👤 ${tg.esc(p.name)} · এখন ${tk(p.old)}\n\nশুধু অঙ্ক লিখুন, যেমন <code>500</code>`, { keyboard: cancelKeyboard });
+  }
   if (action === 'no') { balancePending.delete(key); await tg.answerCallback(q.id, 'বাতিল'); return editMsg(`❌ বাতিল করা হয়েছে — ${tg.esc(p.name)}-এর ব্যালেন্সে কিছু বদলানো হয়নি।`); }
+  if (p.step === 0 || p.next === undefined) { await tg.answerCallback(q.id, 'আগে যোগ/কমান/সেট বেছে নিন'); return; }
   if (Math.abs(p.next - p.old) > BIG_CHANGE && p.step === 1) {
     p.step = 2;
     await tg.answerCallback(q.id, 'বড় অঙ্ক — আরেকবার নিশ্চিত করুন');
@@ -520,7 +570,7 @@ async function balanceConfirm(q, key, action) {
   }
   balancePending.delete(key); // one press only
   await tg.answerCallback(q.id, '💾 সেভ করছি…');
-  await editMsg(`💾 ${tg.esc(p.name)}-এর ব্যালেন্স সেভ করছি…`);
+  await editMsg(`💾 ${tg.esc(p.name)}-এর ব্যালেন্স ${tk(p.old)} → ${tk(p.next)} করছি…\n⏳ ওয়েবসাইটে সেভ করছি, তারপর আবার পড়ে মিলিয়ে দেখব…`);
   const who = q.from?.username ? '@' + q.from.username : q.from?.first_name || 'admin';
   try {
     const r = await site.setBalance(p.userId, p.next, p.old);
@@ -805,6 +855,10 @@ async function onTelegramUpdate(u) {
       const added = await kb.add(kb.splitText(text));
       return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
     }
+    if (st.step === 'balance_amt') {
+      adminState.delete(msg.chat.id);
+      return balanceAmount(st.key, st.mode, text);
+    }
     if (st.step === 'balance') {
       adminState.delete(msg.chat.id);
       return balanceStart(text, msg.message_id);
@@ -844,7 +898,7 @@ async function onTelegramUpdate(u) {
   }
   if (text === MENU.balance) {
     adminState.set(msg.chat.id, { step: 'balance', at: Date.now() });
-    return tg.sendMessage('💰 সাপোর্ট পিন (বা Gmail) আর টাকা লিখুন:\n<code>151203 500</code> → ব্যালেন্স ঠিক ৫০০ হবে\n<code>151203 +500</code> → ৫০০ যোগ হবে\n<code>151203 -100</code> → ১০০ কমবে\n\nআগে ইউজার আর হিসাব দেখাবে, ✅ চাপলে তবেই সেভ হবে।', { keyboard: menuKeyboard });
+    return tg.sendMessage('💰 কাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখে পাঠান।\n\nবট ইউজার আর ব্যালেন্স দেখাবে, তারপর ➕ যোগ / ➖ কমান / ✏️ সেট বাটন দেবে। ✅ না চাপলে কিছুই বদলাবে না।\n<i>(দ্রুত: <code>151203 +500</code> লিখলেও হবে)</i>', { keyboard: cancelKeyboard });
   }
   if (text === MENU.learnFile) {
     adminState.set(msg.chat.id, { step: 'learn_file', at: Date.now() });

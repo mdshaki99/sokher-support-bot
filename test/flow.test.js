@@ -232,9 +232,11 @@ console.log('✔ training (/learn, learn button, /forget)');
 }
 {
   await onTelegramUpdate({ message: { message_id: 9400, chat: { id: -100500 }, from: { id: 1 }, text: '💰 ব্যালেন্স' } });
-  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /151203 500/);
-  await onTelegramUpdate({ message: { message_id: 9401, chat: { id: -100500 }, from: { id: 1 }, text: 'abc' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /সাপোর্ট পিন/);
+  await onTelegramUpdate({ message: { message_id: 9401, chat: { id: -100500 }, from: { id: 1 }, text: 'abc def ghi' } });
   assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /লিখুন এভাবে/);
+  await onTelegramUpdate({ message: { message_id: 9402, chat: { id: -100500 }, from: { id: 1 }, text: '/balance 151203' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /SITE_EMAIL/);
   await onTelegramUpdate({ callback_query: { id: 'cb9', from: { id: 1 }, data: 'b:nokey:yes', message: { message_id: 1 } } });
   assert.match(calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text, /মেয়াদ শেষ/, 'unknown confirm does nothing');
   console.log('✔ balance command (safe paths)');
