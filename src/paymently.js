@@ -183,6 +183,18 @@ async function ensureLogin(force = false) {
   return loginPromise;
 }
 
+function allLinks(html, from) {
+  const out = [];
+  for (const m of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    try {
+      const u = new URL(m[1], from);
+      if (u.origin !== new URL(BASE).origin || /logout/i.test(u.pathname)) continue;
+      out.push(`${strip(m[2]).slice(0, 25) || '?'} → ${u.pathname}${u.search}`);
+    } catch {}
+  }
+  return [...new Set(out)].slice(0, 40);
+}
+
 // Find links on the panel that look like transaction / payment lists
 function discoverLists(html, from) {
   const out = [];
@@ -193,7 +205,7 @@ function discoverLists(html, from) {
     if (/transaction|payment|deposit|history|report|sms|trx|লেনদেন/i.test(href + ' ' + label)) {
       try {
         const u = new URL(href, from);
-        if (u.origin === new URL(BASE).origin) out.push(u.origin + u.pathname);
+        if (u.origin === new URL(BASE).origin && u.pathname.length > 1) out.push(u.origin + u.pathname);
       } catch {}
     }
   }
@@ -267,7 +279,9 @@ export async function lookup(trxRaw) {
           if (url.includes('{trx}') || list === SEARCH_URL) break;
         }
       }
-      return { ok: true, found: false, tried: [...new Set(tried)] };
+      const info = `হোম পেজ: ${home.url.replace(BASE, '') || '/'} "${titleOf(home.html)}"\nমেনুর লিংক:\n${allLinks(home.html, home.url).join('\n') || 'কোনো লিংক নেই (পেজ JavaScript দিয়ে বানানো)'}`;
+      console.log('[paymently not found]\n' + info);
+      return { ok: true, found: false, tried: [...new Set(tried)], diag: info };
     } catch (e) {
       if (e.relogin && attempt === 0) continue;
       console.error('[paymently]', e.message);
@@ -283,7 +297,8 @@ export function formatResult(trx, r, esc) {
   if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.slice(0, 1500))}</pre>` : '');
   if (!r.found) {
     return `${head}\n❌ <b>Paymently-তে এই TrxID পাওয়া যায়নি</b>` +
-      (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '');
+      (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '') +
+      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.slice(0, 2500))}</pre>` : '');
   }
   const lines = r.cells
     .map((c, i) => [r.headers[i] || '', c])
