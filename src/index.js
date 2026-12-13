@@ -631,19 +631,24 @@ async function epsSearchText(trx) {
     phone ? `📞 নম্বর: <code>${tg.esc(phone)}</code>` : '',
     when ? `🕒 সময়: ${tg.esc(String(when).replace('T', ' ').slice(0, 19))}` : '',
   ].filter(Boolean).join('\n');
-  // EPS's own (big) IDs → look them up on the website
-  const ids = f.filter(([k, v]) => /transaction(id|code)|merchanttransactionid|paymentreferance/i.test(k) && String(v).length >= 8 && String(v).toUpperCase() !== trx.toUpperCase()).map(([, v]) => String(v));
-  let web = '';
-  if (site.configured() && ids.length) {
-    for (const id of [...new Set(ids)].slice(0, 3)) {
-      const dep = await site.depositByTrx(id).catch(() => []);
-      const tx = dep.length ? [] : await site.transactionByTrx(id).catch(() => []);
-      const hit = dep[0] || tx[0];
-      if (hit) { web = [`🌐 ওয়েবসাইট (ডিপোজিট)`, `${fmt.fields(Object.entries(hit).filter(([k]) => !/remark|transaction.?id|stale|reconciliation/i.test(k)))}\n<i>অর্ডার দেখতে 📦 অর্ডার ভিউতে <code>${tg.esc(id)}</code> দিন</i>`]; break; }
-    }
-    if (!web) web = ['🌐 ওয়েবসাইট', `❓ EPS আইডি (${ids.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) দিয়ে ওয়েবসাইটে ডিপোজিট পাইনি।`];
-  }
+  const web = await websiteForEps(f, trx);
   return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web || '') };
+}
+
+// EPS IDs → website: deposit (user, amount, PAID/UNPAID) and the order made with it
+async function websiteForEps(fields, trx) {
+  if (!site.configured()) return '';
+  const ids = [...new Set(fields.filter(([k, v]) => /transaction(id|code)|merchanttransactionid|paymentreferance/i.test(k) && String(v).length >= 8 && !/^[0-9a-f-]{36}$/i.test(String(v)) && String(v).toUpperCase() !== trx.toUpperCase()).map(([, v]) => String(v)))];
+  for (const id of ids.slice(0, 3)) {
+    const r = await site.orderByTrx(id).catch(() => null);
+    if (!r || r.how === 'none') continue;
+    const pay = r.transaction || r.deposit;
+    const payLines = pay ? fmt.fields(Object.entries(pay).filter(([k]) => /^user$|amount|status|payment.?method/i.test(k))) : '';
+    const o = r.order;
+    const orderLines = o ? `🧾 অর্ডার <b>#${tg.esc(o.id)}</b> · ${fmt.status(o.status || r.row?.Status)}${o.amount ? ` · ${tg.esc(o.amount)}` : ''}${/amount/.test(r.how) ? '\n<i>(একই ইউজারের সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : ''}` : '❓ এর সাথে কোনো অর্ডার পাইনি';
+    return `<b>🌐 ওয়েবসাইট</b> · <code>${tg.esc(id)}</code>\n${payLines}\n${orderLines}`;
+  }
+  return ids.length ? `<b>🌐 ওয়েবসাইট</b>\n❓ EPS আইডি (${ids.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) দিয়ে ওয়েবসাইটে কিছু পাইনি` : '';
 }
 
 // Short EPS section for other cards (only if EPS is already logged in — never asks for a captcha)
@@ -653,7 +658,8 @@ async function epsShort(trx) {
     const r = await eps.partnerSearch(trx);
     if (!r.found) return '<b>🏦 EPS</b>\n❌ EPS-এ এই TrxID নেই';
     const get = (re) => r.fields.find(([k]) => re.test(k))?.[1];
-    return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>`;
+    const web = await websiteForEps(r.fields, trx);
+    return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>${web ? `\n${fmt.LINE}\n${web}` : ''}`;
   } catch { return ''; }
 }
 

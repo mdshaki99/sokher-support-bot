@@ -703,10 +703,10 @@ async function lookupNow(trxRaw) {
 import * as fmt from './format.js';
 export function formatResult(trx, r, esc, inCard = false) {
   const head = inCard ? '<b>🏦 Paymently</b>' : `🏦 <b>Paymently চেক</b> · <code>${esc(trx)}</code>\n${fmt.LINE}`;
-  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
+  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag && !inCard ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
   if (!r.found) {
     return `${head}\n❌ <b>এই TrxID নেই</b> — টাকা আসেনি বা TrxID ভুল` +
-      (r.diag ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
+      (r.diag && !inCard ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
   }
   const pairs = r.cells.map((c, i) => [r.headers[i] || '', c]).filter(([h, c]) => c && c.length < 200 && !/transaction.?id|updated/i.test(h));
   return `${head}\n${r.mark} <b>${MARK_TEXT[r.mark] || 'পাওয়া গেছে'}</b>\n${fmt.fields(pairs)}`;
