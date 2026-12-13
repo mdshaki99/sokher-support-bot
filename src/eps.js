@@ -209,7 +209,10 @@ async function apiCaptcha(page) {
   // candidate API bases: from the app code, plus the usual ones
   const fromJs = [...new Set([...js.matchAll(/["'`](https?:\/\/[^"'`\s$]{6,100}?\/(?:api\/?)?)["'`]/g)].map((m) => m[1]))]
     .filter((u) => !/fileserver|custommersupport|pg\.eps|emi\.eps|w3\.org|schemas|example|qrserver|frankfurter/i.test(u));
-  const bases = [...new Set([process.env.EPS_API_BASE, ...fromJs, `${origin()}/api/`, `${origin()}/`, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/', 'https://api.eps.com.bd/api/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
+  // the app's environment block / http wrapper may name the API base
+  const envUrls = [...js.matchAll(/(?:production|apiUrl|baseUrl|BaseUrl|apiBase|ApiUrl|serverUrl|base_url)\s*[:=]\s*["'`]([^"'`]{8,120})["'`]/g)].map((m) => m[1]).filter((u) => /^https?:/.test(u));
+  const gw = ['api/', 'api/v1/', 'merchant/', 'merchantapi/', 'v1/', 'gateway/', 'merchant/api/'].map((x) => `https://eps.com.bd/${x}`);
+  const bases = [...new Set([process.env.EPS_API_BASE, ...envUrls, ...fromJs, ...gw, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
   const tried = [];
   for (const base of bases) {
     const r = await jsonReq(base + 'Auth/captcha').catch((e) => ({ status: 0, text: e.message }));
@@ -221,7 +224,8 @@ async function apiCaptcha(page) {
       return { question: `${c.a} + ${c.b} = ?`, image: null, diag: `API: ${base}` };
     }
   }
-  throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nhttp-wrapper: ${(js.match(/Get\(\w+(?:,\w+)?\)\{[^}]{0,220}/) || [''])[0]}` });
+  const near = (re, a = 450) => { const m = js.match(re); return m ? js.slice(m.index, m.index + a).replace(/\s+/g, ' ') : '-'; };
+  throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nWRAP-Login: ${near(/Login\(\w+,\w+(?:,\w+)?\)\{/)}\nWRAP-Get: ${near(/[^.\w]Get\(\w+(?:,\w+)?\)\{/)}\nENV: ${near(/production\s*:/, 500)}\nBASE-VAR: ${near(/(?:apiUrl|baseUrl|BaseUrl|ApiUrl|apiBase)\s*[:=]/, 300)}` });
 }
 
 async function apiLogin(p, answer) {
