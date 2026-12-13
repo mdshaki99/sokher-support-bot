@@ -18,6 +18,7 @@ globalThis.fetch = async (url, opts = {}) => {
   url = String(url);
   const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
   if (url.includes('graph.facebook.com')) {
+    if (url.endsWith('/media')) { calls.media = (calls.media || 0) + 1; return json({ id: 'VID123' }); }
     if (url.endsWith('/messages')) { calls.wa.push(JSON.parse(opts.body)); return json({ messages: [{ id: 'wamid.out' }] }); }
     if (url.includes('/MEDIA1')) return json({ url: 'https://lookaside.fbsbx.com/img1', mime_type: 'image/jpeg' });
   }
@@ -63,6 +64,27 @@ aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking:
 await handleParts(WA, [{ text: 'bhai trx id error dicche' }]);
 assert.match(calls.wa.at(-1).text.body, /সাপোর্ট পিন/);
 console.log('✔ AI asks for details');
+
+// 2b) "support pin ki?" → the how-to video goes out
+{
+  const WAv = '8801700000077';
+  store.getConvo(WAv).lastInbound = Date.now();
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'v1', name: 'send_pin_video', input: {} }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ভিডিওটা দেখুন — প্রোফাইলে ক্লিক করলেই Support PIN পাবেন।' }] },
+  );
+  await handleParts(WAv, [{ text: 'support pin ki? buji na' }]);
+  const vids = calls.wa.filter((m) => m.type === 'video' && m.to === WAv);
+  assert.equal(vids.length, 1); assert.equal(vids[0].video.id, 'VID123'); assert.equal(calls.media, 1);
+  assert.match(calls.wa.at(-1).text.body, /ভিডিওটা দেখুন/);
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'v2', name: 'send_pin_video', input: {} }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ভিডিওটা দেখুন।' }] },
+  );
+  await handleParts(WAv, [{ text: 'pin koi pabo' }]);
+  assert.equal(calls.media, 1, 'video uploaded only once (cached id)');
+  console.log('✔ support PIN video');
+}
 
 // 3) Customer has no screenshot → report is still sent
 {

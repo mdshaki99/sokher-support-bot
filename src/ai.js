@@ -47,6 +47,11 @@ const tools = [
     },
   },
   {
+    name: 'send_pin_video',
+    description: 'Send the short how-to video that shows where to find the Support PIN on the website. Call it whenever the customer asks what the support PIN is, where/how to get it, or says they do not understand it / cannot find it. After calling, write only one short line.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
     name: 'need_human',
     description:
       'Hand the chat over to a human support agent. Use when: the customer clearly asks for a human/admin, is very angry, the problem is not about payment/order (e.g. hacked account, complaint, business deal), or you could not understand the problem after 2 tries. After calling, tell the customer in one short line that a team member will reply soon.',
@@ -74,7 +79,7 @@ function systemPrompt(convo, extra = '') {
 - UID টপ-আপ সাধারণত ১ মিনিটের মধ্যে অটো কমপ্লিট হয়। সার্ভিস ২৪ ঘণ্টা চালু।
 - "Looking" মানে অর্ডারটি অ্যাডমিন হাতে চেক করছে।
 - FREE FIRE LIKE প্যাকেজে লাইক ৩০ দিন ধরে আসে, সাথে সাথে না আসা সমস্যা নয়।
-- প্রতিটি কাস্টমারের ওয়েবসাইট অ্যাকাউন্টে একটি "সাপোর্ট পিন" থাকে। কোথায় পাবে: sokhertopup.com-এ লগইন করে উপরে প্রোফাইলে (নিজের নাম/ছবিতে) ক্লিক করলে Support PIN দেখা যায়। কেউ জিজ্ঞেস করলে এটা সহজ করে বলে দেবে — এটা অফ-টপিক না।
+- প্রতিটি কাস্টমারের ওয়েবসাইট অ্যাকাউন্টে একটি "সাপোর্ট পিন" থাকে। কোথায় পাবে: sokhertopup.com-এ লগইন করে উপরে প্রোফাইলে (নিজের নাম/ছবিতে) ক্লিক করলে Support PIN দেখা যায়। কেউ সাপোর্ট পিন কী/কোথায়/কীভাবে পাবে জিজ্ঞেস করলে বা বুঝতে না পারলে send_pin_video টুল কল করবে (ভিডিও চলে যাবে), সাথে এক লাইনে বলবে "ভিডিওটা দেখুন — প্রোফাইলে ক্লিক করলেই Support PIN পাবেন"। এটা অফ-টপিক না।
 - মানুষ সাপোর্ট টিম: ${s.supportHours}।
 
 তোমার কাজ:

@@ -57,3 +57,18 @@ export function verifySignature(rawBody, header) {
   const b = Buffer.from(header);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+
+// Upload a file to WhatsApp once; returns a media id usable for ~30 days
+export async function uploadMedia(buffer, mime, filename) {
+  const fd = new FormData();
+  fd.append('messaging_product', 'whatsapp');
+  fd.append('type', mime);
+  fd.append('file', new Blob([buffer], { type: mime }), filename);
+  const r = await fetch(`${base()}/${config.wa.phoneNumberId}/media`, { method: 'POST', headers: auth(), body: fd });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.id) throw new Error(`WhatsApp media upload ${r.status}: ${JSON.stringify(j.error || j)}`);
+  return j.id;
+}
+
+export const sendVideo = (to, mediaId, caption = '') =>
+  post({ to, type: 'video', video: { id: mediaId, ...(caption ? { caption: String(caption).slice(0, 1000) } : {}) } });

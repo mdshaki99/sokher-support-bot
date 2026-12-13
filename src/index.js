@@ -210,6 +210,15 @@ function toolHandlers(convo) {
       return { ok: true, message: 'রিপোর্ট অ্যাডমিনের কাছে পাঠানো হয়েছে।' };
     },
 
+    async send_pin_video() {
+      try {
+        await sendPinVideo(convo.wa);
+        return { ok: true, message: 'ভিডিও পাঠানো হয়েছে। এখন শুধু এক লাইনে বলো ভিডিওটা দেখতে।' };
+      } catch (e) {
+        console.error('[pin video]', e.message);
+        return { ok: false, message: 'ভিডিও পাঠানো যায়নি — লিখে বুঝিয়ে দাও: sokhertopup.com-এ লগইন করে প্রোফাইলে ক্লিক করলে Support PIN দেখা যায়।' };
+      }
+    },
     async need_human(input) {
       const already = isLive(convo);
       setLive(convo, true);
@@ -423,6 +432,27 @@ function lastCustomerText(convo) {
     if (t && t !== '(ছবি পাঠিয়েছি)') return t;
   }
   return '';
+}
+
+// ---------- Support PIN how-to video ----------
+const PIN_VIDEO = new URL('../assets/support-pin.mp4', import.meta.url);
+async function sendPinVideo(waId) {
+  const meta = store.meta();
+  // WhatsApp keeps uploaded media ~30 days → re-upload every 25 days
+  if (!meta.pinVideo || Date.now() - meta.pinVideo.at > 25 * 24 * HOUR) {
+    const fs = await import('node:fs/promises');
+    const buf = await fs.readFile(PIN_VIDEO);
+    meta.pinVideo = { id: await wa.uploadMedia(buf, 'video/mp4', 'support-pin.mp4'), at: Date.now() };
+    store.save();
+  }
+  try {
+    await wa.sendVideo(waId, meta.pinVideo.id, '🔑 Support PIN কোথায় পাবেন — এই ভিডিওটা দেখুন');
+  } catch (e) {
+    meta.pinVideo = null; // id expired? upload again once
+    store.save();
+    throw e;
+  }
+  store.logMsg(waId, 'bot', '🎬 (Support PIN ভিডিও পাঠানো হয়েছে)');
 }
 
 // ---------- Training from an uploaded file ----------
