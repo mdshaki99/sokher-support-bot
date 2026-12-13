@@ -166,6 +166,7 @@ async function checkAlert() {
 function toolHandlers(convo) {
   return {
     async send_to_admin(input) {
+      if (convo._infoMode) return { ok: true, message: `তথ্যটা রিপোর্ট ${convo._infoMode}-এর সাথে টিমের কাছে পাঠানো হয়েছে, নতুন রিপোর্ট লাগবে না।` };
       // Screenshot is optional: the bot checks the TrxID in Paymently anyway
       const hourAgo = Date.now() - HOUR;
       convo.ticketTimes = convo.ticketTimes.filter((x) => x > hourAgo);
@@ -329,7 +330,8 @@ async function handleParts(waId, parts) {
     return;
   }
 
-  // Admin asked for more info → forward straight to Telegram under that report.
+  // Admin asked for more info → forward straight to Telegram under that report (and the AI still answers).
+  let infoMode = null;
   const waiting = convo.awaitingInfoFor && store.getTicket(convo.awaitingInfoFor);
   if (waiting && waiting.status === 'need_info') {
     const m = await tg.sendMessage(fmt.card(`📩 <b>নতুন তথ্য · ${waiting.ref}</b>`,
@@ -344,12 +346,9 @@ async function handleParts(waId, parts) {
       waiting.tgMessageIds.push(p.message_id);
     }
     store.save();
-    if (Date.now() - (convo.lastAck || 0) > 2 * MIN) {
-      convo.lastAck = Date.now();
-      await sendAs(waId, 'ধন্যবাদ! আপনার তথ্য সাপোর্ট টিমের কাছে পাঠানো হয়েছে। তারা চেক করে জানাবে। ⏳');
-    }
     autoInfoCheck(waiting, texts, imageIds).catch((e) => console.error('[info check]', e.message));
-    return;
+    // still answer the customer (questions like "support pin কোথায়?") — but no new report
+    infoMode = waiting.ref;
   }
 
   // Normal AI conversation
@@ -377,7 +376,11 @@ async function handleParts(waId, parts) {
     const extra = recent.length
       ? `এই কাস্টমারের আগের রিপোর্টের বর্তমান অবস্থা (এটাই সঠিক, আগের কথার চেয়ে এটাকে গুরুত্ব দেবে):\n${recent.join('\n')}`
       : '';
-    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), extra].filter(Boolean).join('\n\n'));
+    const infoNote = infoMode
+      ? `এই মুহূর্তে কাস্টমারের রিপোর্ট ${infoMode}-এ সাপোর্ট টিম আরও তথ্য চেয়েছে। কাস্টমার যা লিখছে/ছবি দিচ্ছে তা সরাসরি টিমের কাছে চলে যাচ্ছে। নতুন রিপোর্ট বানাবে না (send_to_admin কল করবে না)। কাস্টমার প্রশ্ন করলে ছোট করে উত্তর দেবে; তথ্য বা ছবি দিলে এক লাইনে বলবে "পেয়েছি, টিমের কাছে পাঠানো হয়েছে"।`
+      : '';
+    convo._infoMode = infoMode;
+    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), extra, infoNote].filter(Boolean).join('\n\n')).finally(() => { convo._infoMode = null; });
     if (out.offTopic) {
       // 1st off-topic message: one short warning. After that: stay silent until a real problem comes.
       convo.offTopic = (convo.offTopic || 0) + 1;

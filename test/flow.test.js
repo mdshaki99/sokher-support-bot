@@ -122,10 +122,13 @@ console.log('✔ duplicate blocked');
 await onTelegramUpdate({ callback_query: { id: 'cb1', from: { id: 1, first_name: 'Admin' }, data: `t:${t.ref}:info` } });
 assert.equal(store.getTicket(t.ref).status, 'need_info');
 assert.match(calls.wa.at(-1).text.body, /আরও কিছু তথ্য/);
-const aiLeft = aiScript.length;
-await handleParts(WA, [{ text: 'ei nen notun screenshot' }]);
-assert.equal(aiScript.length, aiLeft, 'AI not called while waiting for info');
-assert.ok(calls.tg.some((c) => c.method === 'sendMessage' && /নতুন তথ্য/.test(c.body.text)));
+aiScript.push({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'পেয়েছি, টিমের কাছে পাঠানো হয়েছে।' }] });
+await handleParts(WA, [{ text: 'support pin koi pabo?' }]);
+assert.ok(calls.tg.some((c) => c.method === 'sendMessage' && /নতুন তথ্য/.test(c.body.text)), 'forwarded to the report');
+assert.match(calls.ai.at(-1).system, /আরও তথ্য চেয়েছে/, 'AI told it is in info mode');
+assert.match(calls.ai.at(-1).system, /প্রোফাইলে/, 'AI knows where the support PIN is');
+assert.equal(calls.wa.at(-1).text.body, 'পেয়েছি, টিমের কাছে পাঠানো হয়েছে।', 'customer still gets an answer');
+assert.equal(store.ticketsWhere((x) => x.wa === WA).length, 1, 'no new report');
 console.log('✔ more-info flow');
 
 // 7) Admin replies to report message → customer gets it
