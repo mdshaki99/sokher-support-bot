@@ -176,11 +176,27 @@ function tableSummary(html, rows = 3) {
   return `স্ট্যাটাস অপশন: ${opts.join(' / ') || '-'}\nকলাম: ${heads.join(', ')}\nসারি:\n${body.join('\n') || '-'}\nরো-অ্যাকশন: ${actions.join(', ') || '-'}\nবাল্ক: ${bulk.join(', ') || '-'}\nফিল্টার: ${filters.join(', ') || '-'}`;
 }
 
+// Form fields on an edit page (Livewire wire:model="data.xxx"), with current values from the snapshot
+function formFields(html) {
+  const models = [...new Set([...html.matchAll(/wire:model(?:\.[\w.]+)?=["'](data\.[\w.]+)["']/g)].map((m) => m[1]))];
+  let data = {};
+  for (const c of components(html)) {
+    try { const d = JSON.parse(c.snapshot).data?.data; if (Array.isArray(d) && d[0] && typeof d[0] === 'object') { data = d[0]; break; } } catch {}
+  }
+  return models.map((m) => {
+    const key = m.replace(/^data\./, '');
+    if (/pass|token|secret|remember/i.test(key)) return `${m}(গোপন)`;
+    const v = data[key];
+    return `${m}=${v === null || v === undefined ? '' : typeof v === 'object' ? '[..]' : String(v).slice(0, 40)}`;
+  }).join(', ');
+}
+
 function pageSummary(html) {
   const actions = [...new Set([...html.matchAll(/mountAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
   const labels = [...html.matchAll(/<button[^>]*wire:click=["'][^"']*mountAction\(\s*'([^']+)'[^>]*>([\s\S]*?)<\/button>/gi)].map((m) => `${m[1]}="${strip(m[2])}"`);
   const main = html.match(/<main[\s\S]*?<\/main>/i)?.[0] || html;
-  return `অ্যাকশন বাটন: ${[...new Set(labels)].join(', ') || actions.join(', ') || '-'}\nলেখা: ${strip(main).slice(0, 900)}`;
+  const ff = formFields(html);
+  return `অ্যাকশন বাটন: ${[...new Set(labels)].join(', ') || actions.join(', ') || '-'}${ff ? `\nফর্মের ঘর: ${ff}` : ''}\nলেখা: ${strip(main).slice(0, 700)}`;
 }
 
 // /site → what the bot sees (for building the next steps)
@@ -198,6 +214,15 @@ export async function explore(path = '') {
       out += `\n\n▶ ${target} (${p.status}, "${titleOf(p.html)}")\n${/<table/i.test(p.html) ? tableSummary(p.html, 2) + '\n' : ''}${pageSummary(p.html)}`;
       return p;
     };
+    if (path === 'users' || /^users\s/.test(path)) {
+      // /site users [search] → users list (+search) and the first user's edit page
+      const term = path.replace(/^users\s*/, '');
+      const list = await http(`${BASE}${PANEL}/users${term ? `?${q({ tableSearch: term })}` : ''}`);
+      out += `\n\n▶ ${PANEL}/users${term ? ` (সার্চ: ${term})` : ''}\n${tableSummary(list.html, 3)}`;
+      const link = [...list.html.matchAll(new RegExp(`(${PANEL}/users/\\d+(?:/edit)?)`, 'g'))][0]?.[1];
+      if (link) await show(link);
+      return hide(out);
+    }
     if (path) { await show(path); return hide(out); }
     // orders list → one order's page → deposits list
     const list = await http(`${BASE}${PANEL}/orders`);
