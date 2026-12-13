@@ -294,7 +294,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const hid = `${hidden(key)}<input type="hidden" name="back" value="${esc(backTo)}">`;
     const act = (a, label, cls, ask) => `<form method="post" action="/admin/r/${esc(t.ref)}" onsubmit="return confirm('${ask}')">${hid}<input type="hidden" name="a" value="${a}"><button class="${cls}">${label}</button></form>`;
     const B = {
-      balance: t.support_pin ? `<a class="sbtn" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(sg.amount || '')}&ref=${t.ref}`)}#balance">💰 ${sg.amount ? `${esc(sg.amount)} টাকা ` : ''}ব্যালেন্সে যোগ করুন</a>` : '',
+      balance: t.support_pin ? `<a class="sbtn" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(sg.amount || '')}&ref=${t.ref}&trx=${encodeURIComponent(sg.trx || t.trx_id || '')}`)}#balance">💰 ${sg.amount ? `${esc(sg.amount)} টাকা ` : ''}ব্যালেন্সে যোগ করুন</a>` : '',
       order: sg.orderId ? `<form method="post" action="/admin/tools/order-status">${hidden(key)}<input type="hidden" name="id" value="${esc(sg.orderId)}"><input type="hidden" name="status" value="completed"><input type="hidden" name="ref" value="${esc(t.ref)}"><button class="sbtn">✅ অর্ডার #${esc(sg.orderId)} কমপ্লিট করুন</button></form>` : '',
       done: act('done', '✅ সমাধান — কাস্টমারকে জানান', 'sbtn', 'কাস্টমারকে জানানো হবে যে সমাধান হয়েছে। নিশ্চিত?'),
       info: act('info', '❓ কাস্টমারের কাছে তথ্য চান', 'sbtn blue', 'কাস্টমারের কাছে আরও তথ্য চাওয়া হবে। নিশ্চিত?'),
@@ -340,7 +340,7 @@ ${isOpen ? `<div class="sec"><h4>সিদ্ধান্ত</h4><div class="act
 ${trx ? tb(`/admin/tools/trx${qs(key, `&trx=${trx}`)}`, '🔎 পেমেন্ট চেক') : ''}
 ${trx ? tb(`/admin/tools/eps${qs(key, `&trx=${trx}`)}`, '🏦 EPS চেক') : ''}
 ${trx ? tb(`/admin/tools/order${qs(key, `&q=${trx}`)}`, '📦 অর্ডার দেখুন') : ''}
-${t.support_pin ? tb(`/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${amt}&ref=${t.ref}`)}#balance`, amt ? `💰 ${esc(amt)} টাকা যোগ` : '💰 ব্যালেন্স') : ''}
+${t.support_pin ? tb(`/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${amt}&ref=${t.ref}&trx=${encodeURIComponent(t.suggest?.trx || t.trx_id || '')}`)}#balance`, amt ? `💰 ${esc(amt)} টাকা যোগ` : '💰 ব্যালেন্স') : ''}
 ${withChat ? tb(`/admin/c/${esc(t.wa)}${qs(key)}`, '💬 চ্যাট') : ''}
 ${trx && isOpen ? `<form method="post" action="/admin/r/${esc(t.ref)}/recheck">${hidden(key)}<input type="hidden" name="back" value="${esc(backTo)}"><button class="tbtn">🔄 আবার চেক</button></form>` : ''}
 ${tb(`https://wa.me/${esc(t.wa)}`, '📱 WhatsApp')}
@@ -397,6 +397,7 @@ ${list.map((t) => reportCard(t, key)).join('') || `<p class="note">${q ? 'কি
 <div class="box"><h3>📦 অর্ডার ভিউ</h3><form action="/admin/tools/order">${hidden(key)}<input name="q" placeholder="TrxID বা অর্ডার নম্বর" required><button>দেখুন</button></form>
 <a class="btn light" href="/admin/tools/queue${qs(key)}">⏳ অর্ডার কিউ (Looking/Critical)</a></div>
 <div class="box" id="balance"><h3>💰 ব্যালেন্স যোগ / কমান / সেট</h3><form method="post" action="/admin/tools/balance">${hidden(key)}<input type="hidden" name="ref" value="${esc(req.query.ref || '')}">
+<input name="trx" placeholder="কোন TrxID-র টাকা? (দিলে Paymently-তে Used হবে)" value="${esc(req.query.trx || '')}">
 <input name="term" placeholder="সাপোর্ট পিন বা Gmail" value="${esc(req.query.pin || '')}" required>
 <div class="row"><select name="mode"><option value="add">➕ যোগ</option><option value="sub">➖ কমান</option><option value="set">✏️ ঠিক এত করুন</option></select><input name="amount" inputmode="decimal" placeholder="টাকা" value="${esc(req.query.amount || '')}" required></div>
 <button>আগে দেখান (এখনো সেভ হবে না)</button></form></div>
@@ -436,7 +437,8 @@ ${blockedList.map(([w, b]) => `<div style="font-size:14px">• +${esc(w)} · ${e
   app.post('/admin/tools/balance', form, guard, async (req, res) => {
     const key = K(req);
     try {
-      const pv = await d.balancePreview(String(req.body.term || '').trim(), req.body.mode, req.body.amount, req.body.ref || undefined);
+      const trxIn = String(req.body.trx || '').trim().replace(/[^A-Za-z0-9-]/g, '').slice(0, 40);
+      const pv = await d.balancePreview(String(req.body.term || '').trim(), req.body.mode, req.body.amount, req.body.ref || undefined, trxIn || undefined);
       if (!pv.ok) return res.send(shell('ব্যালেন্স', 'tools', key, `<div class="result">${tgHtml(pv.text)}</div>${back(key)}`));
       const label = `💰 ${pv.p.name} (${pv.p.email}): ${pv.p.old.toFixed(2)} → ${pv.p.next.toFixed(2)} টাকা`;
       const token = await needCode('balance', pv.p, label);

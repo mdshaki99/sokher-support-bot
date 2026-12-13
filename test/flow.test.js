@@ -373,7 +373,7 @@ console.log('✔ training (/learn, learn button, /forget)');
   const T = { ref: 'R9', support_pin: '784460', amount: '155', trx_id: 'ABC12345' };
   let sg = suggestFor(T, { money: { amount: 155, via: 'Paymently' } });
   assert.equal(sg.kind, 'balance'); assert.equal(sg.amount, 155);
-  assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'a:R9:155');
+  assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'a:R9:155:');
   sg = suggestFor(T, { money: { amount: 100, via: 'Paymently' } });
   assert.equal(sg.amount, 100); assert.match(sg.why, /বলেছে 155/);
   // payment already on the website (no order) → never suggest adding it again
