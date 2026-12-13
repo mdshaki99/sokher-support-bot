@@ -759,7 +759,7 @@ async function balanceConfirm(q, key, action) {
 async function balanceApply(p, who) {
   try {
     const r = await site.setBalance(p.userId, p.next, p.old);
-    const log = { at: Date.now(), by: who, userId: p.userId, email: p.email, pin: p.pin, before: r.before, after: r.after, requested: p.next, ok: r.ok };
+    const log = { at: Date.now(), by: who, ref: p.ticketRef || null, trx: (p.ticketRef && store.getTicket(p.ticketRef)?.trx_id) || null, userId: p.userId, email: p.email, pin: p.pin, before: r.before, after: r.after, requested: p.next, ok: r.ok };
     const meta = store.meta(); meta.balanceLog = [...(meta.balanceLog || []), log].slice(-1000); store.save();
     console.log('[balance]', JSON.stringify(log));
     if (r.ok && p.ticketRef) {
@@ -1000,12 +1000,24 @@ function suggestFor(t, f = {}) {
     return { kind: 'done', title: '✅ টাকা আগেই ব্যালেন্সে যোগ হয়েছে (ডিপোজিট PAID)', why: 'কাস্টমারকে ওয়ালেট ব্যালেন্স দেখতে বলে রিপোর্ট বন্ধ করুন।', actions: ['done'] };
   }
   if (f.used && !f.money && !s) return { kind: 'used', title: '🔁 এই TrxID আগেই ব্যবহার হয়ে গেছে', why: 'ওয়েবসাইটে এর কোনো অর্ডার/ডিপোজিট মেলেনি। কাস্টমারের কাছে সঠিক TrxID চান, নইলে "মেলেনি" দিন।', actions: ['info', 'reject'] };
-  if (f.money || s?.transaction) {
-    const amount = f.money?.amount || numOf(Object.entries(s?.transaction || {}).find(([k]) => /amount/i.test(k))?.[1]) || claimed;
+  // already added by hand from the bot for this report / TrxID → never suggest it twice
+  const trxU = String(t.trx_id || '').toUpperCase();
+  const added = (store.meta().balanceLog || []).find((l) => l.ok && ((t.ref && l.ref === t.ref) || (trxU && String(l.trx || '').toUpperCase() === trxU)));
+  if (added) return { kind: 'done', title: `✅ এই রিপোর্টের টাকা আগেই যোগ করা হয়েছে (${added.after?.toFixed?.(2) ?? ''} টাকা এখন)`, why: `${added.by || ''} ${fmtTime(added.at)}-এ যোগ করেছেন। আবার যোগ করবেন না — কাস্টমারকে জানিয়ে দিন।`, actions: ['done', 'checkbal'] };
+  // the payment is already recorded on the website (Transactions) → the site has the money; don't add again
+  if (s?.transaction) {
+    const st = String(Object.entries(s.transaction).find(([k]) => /status/i.test(k))?.[1] || '');
+    const amt = numOf(Object.entries(s.transaction).find(([k]) => /amount/i.test(k))?.[1]) || f.money?.amount || claimed;
+    if (!/fail|pending|unpaid|cancel|reject/i.test(st)) {
+      return { kind: 'done', title: `✅ ওয়েবসাইটে ${amt ? `${amt} টাকার ` : ''}পেমেন্ট জমা হয়ে গেছে`, why: 'টাকা ওয়েবসাইটে ঢুকে গেছে, কিন্তু এর সাথে কোনো অর্ডার পাইনি — সম্ভবত ব্যালেন্সে আছে। আবার যোগ করবেন না। ব্যালেন্স দেখে নিন, তারপর কাস্টমারকে অর্ডার করতে বলুন।', actions: ['checkbal', 'done', 'info'] };
+    }
+  }
+  if (f.money) {
+    const amount = f.money.amount || claimed;
     const diff = claimed && amount && Math.abs(claimed - amount) >= 1 ? ` ⚠️ কাস্টমার বলেছে ${claimed} টাকা, এসেছে ${amount} টাকা — যত এসেছে তত যোগ করুন।` : '';
-    const title = s?.transaction ? '💳 ওয়েবসাইটে পেমেন্ট এসেছে, কিন্তু অর্ডার হয়নি' : `💰 টাকা এসেছে (${f.money.via}), ওয়েবসাইটে যোগ হয়নি`;
+    const title = `💰 টাকা এসেছে (${f.money.via}), ওয়েবসাইটে কোথাও জমা হয়নি`;
     if (!t.support_pin) return { kind: 'info', title, why: `সাপোর্ট পিন নেই — কাস্টমারের কাছে পিন চান, তারপর ${amount || ''} টাকা যোগ করুন।${diff}`, actions: ['info'] };
-    return { kind: 'balance', amount, title, why: `${amount ? `${amount} টাকা` : 'টাকা'} কাস্টমারের ব্যালেন্সে যোগ করুন — রিপোর্ট নিজে বন্ধ হবে আর কাস্টমার জানবে।${diff}`, actions: ['balance'] };
+    return { kind: 'balance', amount, title, why: `${amount ? `${amount} টাকা` : 'টাকা'} কাস্টমারের ব্যালেন্সে যোগ করুন — রিপোর্ট নিজে বন্ধ হবে আর কাস্টমার জানবে।${diff}`, actions: ['balance', 'checkbal'] };
   }
   if (f.epsPending) return { kind: 'eps', title: '🔐 EPS চেক বাকি', why: 'EPS-এ লগইন করে চেক করুন — তারপর নতুন সাজেশন আসবে।', actions: ['eps'] };
   if (f.notFound) return { kind: 'notfound', title: '❌ কোথাও টাকা পাওয়া যায়নি', why: 'কাস্টমারের কাছে সঠিক TrxID / পরিষ্কার স্ক্রিনশট চান। ভুয়া মনে হলে "মেলেনি" দিন।', actions: ['info', 'reject'] };
@@ -1022,8 +1034,15 @@ function suggestButtons(t, sg) {
     reject: { text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' },
     eps: { text: '🏦 EPS চেক করুন', callback_data: `e:${t.ref}`, style: 'success' },
     block: { text: '🚫 ব্লক', callback_data: `x:${t.ref}:ask`, style: 'danger' },
+    checkbal: t.support_pin ? { text: '👤 কাস্টমারের ব্যালেন্স দেখুন', callback_data: `a:${t.ref}:0` } : null,
   };
-  return sg.actions.map((a) => b[a]).filter(Boolean).map((x) => [x]);
+  const rows = sg.actions.map((a) => b[a]).filter(Boolean).map((x) => [x]);
+  // the other choices are always there too
+  const small = { done: '✅ সমাধান', info: '❓ তথ্য চাই', reject: '❌ মেলেনি' };
+  const rest = Object.keys(small).filter((a) => !sg.actions.includes(a)).map((a) => ({ text: small[a], callback_data: `t:${t.ref}:${a}` }));
+  if (rest.length) rows.push(rest);
+  rows.push([{ text: '🔄 আবার চেক করুন', callback_data: `r:${t.ref}` }]);
+  return rows;
 }
 
 // New info on a report (after ❓ আরও তথ্য): find TrxIDs in the text/screenshot and check them by itself
@@ -1312,6 +1331,13 @@ async function onTelegramUpdate(u) {
     if (kind === 'b') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       return balanceConfirm(q, ref, q.data.split(':')[2]);
+    }
+    if (kind === 'r') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t?.trx_id) return tg.answerCallback(q.id, 'রিপোর্টে TrxID নেই');
+      await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
+      return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
     }
     if (kind === 'oc' || kind === 'oy') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -1818,6 +1844,16 @@ mountDashboard(app, {
   orderText: (id) => orderText(id),
   queueCard: async () => (await queueText()).text,
   balancePreview, balanceApply,
+  async userCard(term) {
+    const users = await site.findUsers(term);
+    if (!users.length) return `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি।`;
+    if (users.length > 1) return `⚠️ ${users.length} জন ইউজার মিলেছে। Gmail দিয়ে চেষ্টা করুন।`;
+    const u = await site.userInfo(users[0].id);
+    const logs = (store.meta().balanceLog || []).filter((l) => String(l.userId) === String(u.id) && l.ok).slice(-5).reverse();
+    return fmt.card('👤 <b>কাস্টমার</b>', fmt.fields([['User', u.name], ['Email', u.email], ['Support pin', users[0].pin], ['Phone', u.phone]]),
+      `🏦 এখনকার ব্যালেন্স: <b>${tk(u.balance)}</b>`,
+      logs.length ? `<b>🕒 বট দিয়ে শেষ ব্যালেন্স বদল</b>\n${logs.map((l) => `• ${fmtTime(l.at)} · ${tk(l.before)} → <b>${tk(l.after)}</b> · ${tg.esc(l.by || '')}${l.ref ? ` · ${l.ref}` : ''}`).join('\n')}` : '');
+  },
   async recheck(ref) {
     const t = store.getTicket(ref);
     if (!t?.trx_id) return { ok: false, msg: 'রিপোর্টে TrxID নেই' };

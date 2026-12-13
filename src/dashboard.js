@@ -105,7 +105,7 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
 .sg-h{font-size:15.5px;font-weight:700;margin:3px 0 4px}.sg-w{font-size:13.5px;color:#3b4a54;line-height:1.5}
 .sg-a{display:flex;flex-direction:column;gap:6px;margin-top:10px}.sg-a form{margin:0}
 .sbtn{display:flex;align-items:center;justify-content:center;width:100%;height:46px;border-radius:12px;background:#0b6e4f;color:#fff;text-decoration:none;font-size:15px;font-weight:600;border:0;padding:0 10px;font-family:inherit}
-.sbtn.blue{background:#1d5fb8}.sbtn.red{background:#c0392b}
+.sbtn.blue{background:#1d5fb8}.sbtn.light2{background:#fff;color:#0b6e4f;border:1.5px solid #0b6e4f}.sbtn.red{background:#c0392b}
 .tbtn.tred{background:#fdeeee;color:#b42318}
 .search input{width:100%;padding:11px 14px;border:1px solid #d1d7db;border-radius:22px;font-size:15px;margin-bottom:8px;font-family:inherit}
 .fchips{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px}.fchip{white-space:nowrap;text-decoration:none;font-size:13.5px;padding:7px 12px;border-radius:16px;background:#fff;color:#3b4a54;border:1px solid #e3e7ea}
@@ -300,6 +300,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
       info: act('info', '❓ কাস্টমারের কাছে তথ্য চান', 'sbtn blue', 'কাস্টমারের কাছে আরও তথ্য চাওয়া হবে। নিশ্চিত?'),
       reject: act('reject', '❌ মেলেনি', 'sbtn red', 'কাস্টমারকে জানানো হবে যে মেলেনি। নিশ্চিত?'),
       eps: `<form method="post" action="/admin/r/${esc(t.ref)}/recheck">${hid}<button class="sbtn">🏦 EPS চেক করুন</button></form>`,
+      checkbal: t.support_pin ? `<a class="sbtn light2" href="/admin/tools/user${qs(key, `&term=${encodeURIComponent(t.support_pin)}`)}">👤 কাস্টমারের ব্যালেন্স দেখুন</a>` : '',
       block: `<form method="post" action="/admin/c/${esc(t.wa)}/block" onsubmit="return confirm('এই নম্বর ব্লক করবেন?')">${hid}<button class="sbtn red">🚫 ব্লক</button></form>`,
     };
     return `<div class="sg sg-${esc(sg.kind)}"><div class="sg-t">💡 সাজেশন</div><div class="sg-h">${esc(sg.title)}</div><div class="sg-w">${esc(sg.why)}</div><div class="sg-a">${(sg.actions || []).map((a) => B[a] || '').join('')}</div></div>`;
@@ -415,6 +416,7 @@ ${blockedList.map(([w, b]) => `<div style="font-size:14px">• +${esc(w)} · ${e
   };
   app.get('/admin/tools/trx', guard, (req, res) => longJob(res, K(req), 'পেমেন্ট চেক', () => d.trxCard(String(req.query.trx || '').trim())));
   app.get('/admin/tools/order', guard, (req, res) => longJob(res, K(req), 'অর্ডার ভিউ', () => d.orderViewCard(String(req.query.q || '').trim())));
+  app.get('/admin/tools/user', guard, (req, res) => longJob(res, K(req), 'কাস্টমারের ব্যালেন্স', () => d.userCard(String(req.query.term || '').trim())));
   app.get('/admin/tools/queue', guard, (req, res) => longJob(res, K(req), 'অর্ডার কিউ', () => d.queueCard()));
   app.get('/admin/tools/eps', guard, (req, res) => longJob(res, K(req), 'EPS চেক', () => d.epsCard(String(req.query.trx || '').trim())));
 

@@ -376,6 +376,14 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'a:R9:155');
   sg = suggestFor(T, { money: { amount: 100, via: 'Paymently' } });
   assert.equal(sg.amount, 100); assert.match(sg.why, /বলেছে 155/);
+  // payment already on the website (no order) → never suggest adding it again
+  sg = suggestFor(T, { money: { amount: 10, via: 'EPS' }, site: { how: 'transaction-only', transaction: { User: 'X', Amount: '10.00', 'Payment Method': 'EPS Gateway' }, order: null } });
+  assert.equal(sg.kind, 'done'); assert.ok(!sg.actions.includes('balance'));
+  assert.ok(suggestButtons(T, sg).flat().some((b) => b.callback_data === 't:R9:reject'));
+  // already added once for this report → done
+  store.meta().balanceLog = [...(store.meta().balanceLog || []), { ok: true, ref: 'R9', trx: 'ABC12345', after: 165, by: 'test', at: Date.now() }];
+  assert.equal(suggestFor(T, { money: { amount: 155, via: 'Paymently' } }).kind, 'done');
+  store.meta().balanceLog = store.meta().balanceLog.filter((l) => l.ref !== 'R9');
   sg = suggestFor(T, { money: { amount: 155 }, site: { how: 'transaction', transaction: { Amount: '155' }, order: { id: '61705', status: 'Looking' } } });
   assert.equal(sg.kind, 'order'); assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'oc:R9:61705');
   assert.equal(suggestFor(T, { site: { how: 'transaction', order: { id: '1', status: 'Completed' } } }).kind, 'done');
