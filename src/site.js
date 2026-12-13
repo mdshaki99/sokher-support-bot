@@ -255,6 +255,8 @@ function rows(html) {
     const id = link || cells.find((c) => /^\d{3,}$/.test(c));
     if (id) row._id = id;
     if (link) row._orderLink = link;
+    const rec = tr.match(new RegExp(`${PANEL}/([\\w-]+)/(\\d+)(?:/edit)?["'?]`));
+    if (rec) { row._resource = rec[1]; row._recId = rec[2]; }
     out.push(row);
   }
   return out;
@@ -366,4 +368,53 @@ export async function orderByTrx(trx) {
   const same = list.find((o) => Math.abs(num(o.Amount) - num(d.Amount)) < 1);
   const pick = same || null;
   return { how: same ? 'amount' : 'deposit-only', deposit: d, depositCount: deps.length, order: pick?._id ? await order(pick._id) : null, row: pick };
+}
+
+
+// ---------------- Users & balance (owner confirms every change in Telegram) ----------------
+const num2 = (x) => parseFloat(String(x ?? '').replace(/[^\d.-]/g, ''));
+
+// Find exactly one user by support PIN or email
+export async function findUsers(term) {
+  const t = String(term).trim();
+  const r = await get(`${PANEL}/users?${q({ tableSearch: t })}`);
+  const isEmail = /@/.test(t);
+  return rows(r.html).filter((u) => {
+    const pin = String(u['Support pin'] || u['Support Pin'] || '').trim();
+    const email = String(u.Email || '').trim().toLowerCase();
+    return isEmail ? email === t.toLowerCase() : pin === t;
+  }).map((u) => ({ id: u._recId, name: u.Name, email: u.Email, pin: u['Support pin'] || u['Support Pin'], role: u.Role }));
+}
+
+async function editPage(id) {
+  const r = await get(`${PANEL}/users/${encodeURIComponent(id)}/edit`);
+  const comp = components(r.html).find((c) => /edit-user|user-resource/i.test(c.name)) ||
+    components(r.html).find((c) => { try { return 'balance' in (JSON.parse(c.snapshot).data?.data?.[0] || {}); } catch { return false; } });
+  if (!comp) throw new Error('ইউজারের এডিট ফর্ম পাওয়া যায়নি');
+  const data = JSON.parse(comp.snapshot).data?.data?.[0] || {};
+  if (!('balance' in data)) throw new Error('ফর্মে Balance ঘর নেই');
+  return { html: r.html, comp, data };
+}
+
+export async function userInfo(id) {
+  const { data } = await editPage(id);
+  return { id, name: data.name, email: data.email, phone: data.phone, role: data.role, balance: num2(data.balance), url: `${BASE}${PANEL}/users/${id}/edit` };
+}
+
+// Set balance to an exact value, then read it back from the site to prove it
+export async function setBalance(id, value, expectOld) {
+  const v = Math.round(Number(value) * 100) / 100;
+  if (!Number.isFinite(v) || v < 0) throw new Error('টাকার পরিমাণ ঠিক না');
+  const page = await editPage(id);
+  const before = num2(page.data.balance);
+  if (expectOld !== undefined && Math.abs(before - expectOld) >= 0.01) {
+    throw Object.assign(new Error(`এর মধ্যে ব্যালেন্স বদলে গেছে (এখন ${before.toFixed(2)})। আবার চেষ্টা করুন।`), { changed: true });
+  }
+  const { json, res } = await livewireCall(page.html, page.comp, { 'data.balance': v.toFixed(2) }, [{ path: '', method: 'save', params: [] }]);
+  if (res.status >= 400) throw new Error(`সেভ হয়নি (HTTP ${res.status})`);
+  let errors = {};
+  try { errors = JSON.parse(json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
+  if (Object.keys(errors).length) throw new Error('ওয়েবসাইট সেভ নেয়নি: ' + JSON.stringify(errors).slice(0, 200));
+  const after = await userInfo(id); // fresh read from the site
+  return { before, after: after.balance, ok: Math.abs(after.balance - v) < 0.01, user: after };
 }

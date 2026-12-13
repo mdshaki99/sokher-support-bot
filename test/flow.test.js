@@ -230,6 +230,15 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.match(final, /2টা নতুন তথ্য/); assert.match(final, /পরীক্ষা/); assert.match(final, /Monthly ৭৩০ টাকা/);
   console.log('✔ training from a file');
 }
+{
+  await onTelegramUpdate({ message: { message_id: 9400, chat: { id: -100500 }, from: { id: 1 }, text: '💰 ব্যালেন্স' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /151203 500/);
+  await onTelegramUpdate({ message: { message_id: 9401, chat: { id: -100500 }, from: { id: 1 }, text: 'abc' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /লিখুন এভাবে/);
+  await onTelegramUpdate({ callback_query: { id: 'cb9', from: { id: 1 }, data: 'b:nokey:yes', message: { message_id: 1 } } });
+  assert.match(calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text, /মেয়াদ শেষ/, 'unknown confirm does nothing');
+  console.log('✔ balance command (safe paths)');
+}
 
 // 9e) Dashboard
 {

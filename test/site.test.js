@@ -2,6 +2,7 @@
 import http from 'node:http';
 import assert from 'node:assert';
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+let BAL = '50.00';
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const authed = (req.headers.cookie || '').includes('laravel_session=ok');
@@ -22,6 +23,11 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/livewire/update' && req.method === 'POST') {
     let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
       const j = JSON.parse(b); const up = j.components[0].updates;
+      if (j.components[0].calls[0].method === 'save') {
+        if (j._token === 'tok' && /laravel_session=ok/.test(req.headers.cookie || '') && up['data.balance']) BAL = up['data.balance'];
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { errors: {} } }), effects: {} }] }));
+      }
       const ok = j._token === 'tok' && up['data.email'] === 'a@b.c' && up['data.password'] === 'pw' && j.components[0].calls[0].method === 'authenticate';
       if (ok) res.setHeader('Set-Cookie', 'laravel_session=ok; path=/');
       res.setHeader('Content-Type', 'application/json');
@@ -30,8 +36,8 @@ const server = http.createServer((req, res) => {
   }
   if (!authed) { res.statusCode = 302; res.setHeader('Location', '/admin/login'); return res.end(); }
   if (u.pathname === '/admin') return res.end(`<title>Dashboard</title><a href="/admin/orders">Orders</a><a href="/admin/deposits">Deposits</a><form action="/admin/logout"></form>`);
-  if (u.pathname === '/admin/users') return res.end(`logout<table><thead><tr><th>Name</th><th>Email</th><th>Balance</th></tr></thead><tbody><tr><td><a href="/admin/users/77/edit">Rafi</a></td><td>r@x.com</td><td>50.00</td></tr></tbody></table>`);
-  if (u.pathname === '/admin/users/77/edit') { const snap = JSON.stringify({ data: { data: [{ name: 'Rafi', email: 'r@x.com', balance: '50.00', password: null }, { s: 'arr' }] }, memo: { name: 'app.filament.resources.user-resource.pages.edit-user' } }); return res.end(`logout<div wire:snapshot="${esc(snap)}" wire:id="u1"><main><input wire:model="data.name"><input wire:model.live="data.balance"><input wire:model="data.password"></main></div>`); }
+  if (u.pathname === '/admin/users') { const t = u.searchParams.get('tableSearch') || ''; const all = [['77', 'Rafi', 'r@x.com', '151203'], ['78', 'Rafi2', 'r2@x.com', '151204']]; const list = all.filter((x) => !t || x.join(' ').includes(t)); return res.end(`logout<table><thead><tr><th>Name</th><th>Email</th><th>Support pin</th><th>Balance</th></tr></thead><tbody>${list.map((x) => `<tr><td>${x[1]}</td><td>${x[2]}</td><td>${x[3]}</td><td>${BAL}</td><td><a href="/admin/users/${x[0]}/edit">Edit</a></td></tr>`).join('')}</tbody></table>`); }
+  if (u.pathname === '/admin/users/77/edit') { const snap = JSON.stringify({ data: { data: [{ name: 'Rafi', email: 'r@x.com', phone: '017', balance: BAL, password: null }, { s: 'arr' }] }, memo: { name: 'app.filament.resources.user-resource.pages.edit-user' } }); return res.end(`<meta name="csrf-token" content="tok">logout<div wire:snapshot="${esc(snap)}" wire:id="u1"><main><input wire:model="data.name"><input wire:model.live="data.balance"><input wire:model="data.password"></main></div>`); }
   if (u.pathname === '/admin/transactions') { const q = u.searchParams.get('tableSearch'); return res.end(`logout<table><thead><tr><th>User</th><th>Amount</th><th>Transaction ID</th><th>Payment Method</th><th>Remarks</th></tr></thead><tbody>${q === 'DLC0QY5OU6' ? '<tr><td>Rafi</td><td>1550.00</td><td>DLC0QY5OU6</td><td>Bkash Personal</td><td>Product is being purchased using the Bkash Personal, Order ID: 991</td></tr>' : ''}</tbody></table>`); }
   if (u.pathname === '/admin/deposits') { const q = u.searchParams.get('tableSearch'); return res.end(`logout<table><thead><tr><th>User</th><th>Amount</th><th>Payment Method</th><th>Transaction ID</th><th>Status</th></tr></thead><tbody>${q === 'DLD4R6C054' ? '<tr><td>TOHA FF</td><td>620.00</td><td>Bkash Personal</td><td>DLD4R6C054</td><td>PAID</td></tr>' : ''}</tbody></table>`); }
   if (u.pathname === '/admin/orders/991/edit') return res.end(`logout<div wire:snapshot="previousUrl=/admin/orders?tableSearch=DLD4R6C054"></div><main><h1>Edit Order</h1>Order Details Order ID 991 Status LOOKING BY ADMIN Amount BDT 115.00 Order Date Dec 13, 2026 07:26:25 AM Amount Status <table><tr><td>Player ID</td><td>123456789</td></tr></table></main>`);
@@ -58,6 +64,12 @@ if (!process.env.MODE) {
   const o = await site.order('991'); assert.match(o.status, /LOOKING/); assert.match(o.amount, /115/); assert.deepStrictEqual(o.fields[0], ['Player ID', '123456789']);
   const tb = await site.orderByTrx('DLC0QY5OU6'); assert.equal(tb.how, 'transaction'); assert.equal(tb.order.id, '991'); assert.equal(tb.transaction.User, 'Rafi');
   const us = await site.explore('users'); assert.match(us, /data\.balance=50\.00/); assert.match(us, /data\.password\(গোপন\)/);
+  const fu = await site.findUsers('151203'); assert.equal(fu.length, 1); assert.equal(fu[0].id, '77');
+  assert.equal((await site.findUsers('r@x.com'))[0].id, '77');
+  assert.equal((await site.findUsers('15120')).length, 0, 'partial pin never matches');
+  const sb = await site.setBalance('77', 550, 50); assert.ok(sb.ok); assert.equal(sb.before, 50); assert.equal(sb.after, 550);
+  await assert.rejects(site.setBalance('77', 10, 50), /বদলে গেছে/); assert.equal(BAL, '550.00', 'no save when balance changed meanwhile');
+  console.log('balance', sb.before, '→', sb.after);
   const ob = await site.orderByTrx('DLD4R6C054'); assert.equal(ob.deposit.User, 'TOHA FF');
   assert.equal(ob.order.id, '991'); assert.equal(ob.how, 'amount'); console.log(ob.how, ob.order.id);
 }
