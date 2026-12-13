@@ -255,6 +255,36 @@ function appHash(js, data) {
   return { value: hex ? mac.toString('hex') : mac.toString('base64'), info: `HMAC-SHA${bits} ${hex ? 'hex' : 'base64'}` };
 }
 
+function hmac(js, data, key) {
+  const at = js.indexOf('generateHash(');
+  const code = at >= 0 ? js.slice(at, at + 1200) : '';
+  const bits = code.match(/SHA-?(1|256|384|512)/i)?.[1] || '512';
+  const hex = /padStart\(2|toString\(16\)/.test(code) && !/btoa\(/.test(code);
+  const mac = crypto.createHmac(`sha${bits}`, key || 'HashSecretKeygoeshere').update(String(data)).digest();
+  return hex ? mac.toString('hex') : mac.toString('base64');
+}
+
+// What does the app hash before calling this API? → ordered candidates for x-hash
+function hashCandidates(js, path, body) {
+  const at = js.indexOf(path);
+  const before = at > 0 ? js.slice(Math.max(0, at - 4000), at) : '';
+  const calls = [...before.matchAll(/generateHash\(([^;]{0,200}?)\)/g)];
+  const last = calls.at(-1)?.[1] || '';
+  const key = last.match(/["'`]([^"'`]{6,})["'`]\s*$/)?.[1] || js.match(/generateHash\([^,()]+,\s*["'`]([^"'`]+)["'`]\)/)?.[1] || 'HashSecretKeygoeshere';
+  const u = api.user || {};
+  const list = [];
+  const add = (label, data) => { if (data !== undefined && data !== null && data !== '' && !list.some((x) => x.data === String(data))) list.push({ label, data: String(data) }); };
+  if (/merchantId/i.test(last)) add('merchantId', u.merchantId);
+  if (/userName|UserName/.test(last)) add('userName', u.userName || USER);
+  if (/userId/i.test(last)) add('userId', u.userId);
+  if (/JSON\.stringify/.test(last)) add('body', JSON.stringify(body));
+  if (/partnerTransactionId/.test(last)) add('partnerTransactionId', body.partnerTransactionId);
+  if (!last.trim() || /^\s*,/.test(last)) add('Default Payload', 'Default Payload');
+  add('merchantId', u.merchantId); add('userName', u.userName || USER); add('userId', u.userId);
+  add('Default Payload', 'Default Payload'); add('body', JSON.stringify(body)); add('partnerTransactionId', body.partnerTransactionId);
+  return { key, last, list: list.map((c) => ({ ...c, value: hmac(js, c.data, key) })) };
+}
+
 async function apiLogin(p, answer) {
   const hash = appHash(api.js || '', USER);
   const body = { id: USER, userName: USER, password: PASS, name: USER, email: USER, phoneNumber: '', role: 'SystemMerchant', captchaAnswer: Number(String(answer).trim()), captchaToken: p.token };
@@ -366,9 +396,15 @@ export async function partnerSearch(trx) {
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
   const url = api.base + rec.path;
   let r;
-  // Read-only search: if EPS says a field has the wrong type, fix it and ask again (max 8 times)
-  for (let i = 0; i < 8; i++) {
-    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': api.hash || '' } });
+  const hc = hashCandidates(api.js || '', rec.path, body);
+  let hi = 0;
+  api.searchHash = api.searchHash ?? null; // remember which one worked
+  const hashNow = () => api.searchHash || hc.list[hi]?.value || api.hash || '';
+  // Read-only search: fix field types / try the next x-hash candidate on EPS errors
+  for (let i = 0; i < 14; i++) {
+    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() } });
+    if (r.status === 401 && /invalid hash/i.test(r.text) && !api.searchHash && hi < hc.list.length - 1) { hi++; continue; }
+    if (r.status < 400 && !api.searchHash && hc.list[hi]) api.searchHash = /body|partner/.test(hc.list[hi].label) ? null : hc.list[hi].value;
     if (r.status !== 400 || !r.json?.errors) break;
     let fixed = false;
     for (const [path, msgs] of Object.entries(r.json.errors)) {
@@ -386,7 +422,7 @@ export async function partnerSearch(trx) {
     const gh = js.indexOf('getHeaders(');
     const defs = [...js.matchAll(/getHeaders\([\w$=", ]*\)\s*\{/g)].map((m) => js.slice(m.index, m.index + 600).replace(/\s+/g, ' '));
     const callAt = js.indexOf('"' + rec.path + '"');
-    const diag = softHide(`API: POST ${rec.path} → ${r.status}\nউত্তর: ${String(r.text).slice(0, 300)}\nGETHEADERS … ${defs.join('\n---\n') || js.slice(gh, gh + 500)}\nCALL … ${callAt > 0 ? js.slice(callAt - 500, callAt + 200).replace(/\s+/g, ' ') : '-'}\nলগইনের উত্তরের ঘর: ${Object.keys(api.user || {}).join(', ')}`);
+    const diag = softHide(`API: POST ${rec.path} → ${r.status}\nউত্তর: ${String(r.text).slice(0, 300)}\nচেষ্টা করা x-hash: ${hc.list.map((c) => c.label).join(', ')}\nHASH-CALL … ${hc.last || '-'}\nSEARCH-CODE … ${(() => { const a = (api.js || '').indexOf(rec.path); return a > 0 ? (api.js || '').slice(a - 700, a + 100).replace(/\s+/g, ' ') : '-'; })()}\nGETHEADERS … ${defs.join('\n---\n') || js.slice(gh, gh + 500)}\nCALL … ${callAt > 0 ? js.slice(callAt - 500, callAt + 200).replace(/\s+/g, ' ') : '-'}\nলগইনের উত্তরের ঘর: ${Object.keys(api.user || {}).join(', ')}`);
     // Just logged in → it's not an expired session; don't loop on captchas
     if (Date.now() - (api.loginAt || 0) < 5 * 60e3) return { found: false, diag, authError: true };
     api.jwt = null; loggedIn = false;
