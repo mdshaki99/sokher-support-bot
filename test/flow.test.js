@@ -230,6 +230,29 @@ console.log('✔ training (/learn, learn button, /forget)');
   console.log('✔ dashboard');
 }
 
+// 9f) Menu buttons
+{
+  const send = (text, id) => onTelegramUpdate({ message: { message_id: id, chat: { id: -100500 }, from: { id: 1 }, text } });
+  await send('/menu', 9300);
+  const menuMsg = calls.tg.filter((c) => c.method === 'sendMessage').at(-1);
+  assert.ok(menuMsg.body.reply_markup.keyboard.flat().some((b) => b.text === '📋 খোলা রিপোর্ট' && b.style === 'primary'));
+  await send('📈 আজকের হিসাব', 9301);
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /মোট রিপোর্ট/);
+  await send('➕ নতুন কিছু শেখান', 9302);
+  await send('Level up pass 24 ghontay ase', 9303);
+  const kbm2 = await import('../src/knowledge.js');
+  assert.ok(kbm2.list().some((k) => /Level up pass 24/.test(k.text)));
+  store.getConvo('8801755555555').lastInbound = Date.now();
+  await send('✉️ কাস্টমারকে মেসেজ', 9304);
+  await send('01755555555', 9305);
+  const before = calls.wa.length;
+  await send('apnar order done', 9306);
+  assert.equal(calls.wa.length, before + 1); assert.equal(calls.wa.at(-1).to, '8801755555555');
+  await send('💬 লাইভ চ্যাট', 9307);
+  assert.match(JSON.stringify(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body), /বটকে ফেরত দিন/);
+  console.log('✔ menu buttons');
+}
+
 // 10) /open command
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);

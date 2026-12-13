@@ -18,7 +18,7 @@ export async function call(method, body) {
 export const esc = (s) =>
   String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export const sendMessage = (text, { replyTo, buttons, chatId } = {}) =>
+export const sendMessage = (text, { replyTo, buttons, chatId, keyboard } = {}) =>
   call('sendMessage', {
     chat_id: chatId || config.tg.chatId,
     text,
@@ -26,6 +26,7 @@ export const sendMessage = (text, { replyTo, buttons, chatId } = {}) =>
     disable_web_page_preview: true,
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
     ...(buttons ? { reply_markup: { inline_keyboard: buttons } } : {}),
+    ...(keyboard ? { reply_markup: keyboard } : {}),
   });
 
 export function sendPhoto(buffer, mime, caption, replyTo) {

@@ -80,10 +80,10 @@ function reportButtons(t) {
   const rows = [];
   if (t.status === 'open' || t.status === 'need_info') {
     rows.push([
-      { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done` },
-      { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info` },
+      { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done`, style: 'success' },
+      { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info`, style: 'primary' },
     ]);
-    rows.push([{ text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject` }]);
+    rows.push([{ text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' }]);
   }
   rows.push([
     { text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) },
@@ -143,7 +143,7 @@ function setLive(convo, on) {
   store.save();
 }
 const liveButtons = (waId) => [
-  [{ text: '🤖 বটকে ফেরত দিন', callback_data: `h:${waId}:bot` }],
+  [{ text: '🤖 বটকে ফেরত দিন', callback_data: `h:${waId}:bot`, style: 'primary' }],
   [
     { text: '📊 পুরো কথোপকথন', url: chatUrl(waId) },
     { text: '💬 হোয়াটসঅ্যাপ', url: `https://wa.me/${waId}` },
@@ -425,6 +425,46 @@ function lastCustomerText(convo) {
   return '';
 }
 
+// ---------- Telegram menu (coloured reply keyboard) ----------
+const MENU = {
+  open: '📋 খোলা রিপোর্ট',
+  dash: '📊 ড্যাশবোর্ড',
+  stats: '📈 আজকের হিসাব',
+  msg: '✉️ কাস্টমারকে মেসেজ',
+  rules: '📚 শেখানো তথ্য',
+  learn: '➕ নতুন কিছু শেখান',
+  live: '💬 লাইভ চ্যাট',
+  help: '❓ সাহায্য',
+  cancel: '❌ বাতিল',
+};
+const menuKeyboard = {
+  keyboard: [
+    [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
+    [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
+    [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
+    [{ text: MENU.live, style: 'primary' }, { text: MENU.help, style: 'danger' }],
+  ],
+  resize_keyboard: true,
+  is_persistent: true,
+  input_field_placeholder: 'মেনু থেকে বেছে নিন…',
+};
+const cancelKeyboard = { keyboard: [[{ text: MENU.cancel, style: 'danger' }]], resize_keyboard: true };
+const adminState = new Map(); // chatId -> { step, wa, at }
+
+const BOT_COMMANDS = [
+  { command: 'menu', description: 'মেনু দেখাও' },
+  { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
+  { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
+  { command: 'stats', description: 'গত ২৪ ঘণ্টার হিসাব' },
+  { command: 'learn', description: 'বটকে নতুন কিছু শেখান' },
+  { command: 'rules', description: 'শেখানো সব তথ্য' },
+  { command: 'forget', description: 'শেখানো তথ্য মুছুন (নম্বর দিন)' },
+  { command: 'msg', description: 'কাস্টমারকে মেসেজ: /msg নম্বর লেখা' },
+  { command: 'live', description: 'বট চুপ, আপনি কথা বলবেন: /live নম্বর' },
+  { command: 'bot', description: 'বট আবার চালু: /bot নম্বর' },
+  { command: 'help', description: 'সাহায্য' },
+];
+
 async function onTelegramUpdate(u) {
   // Button presses
   if (u.callback_query) {
@@ -469,8 +509,10 @@ async function onTelegramUpdate(u) {
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
 
   // A .txt/.md file with caption /learn → learn its contents
-  if (msg.document && /^\/learn\b/.test(msg.caption || '')) {
+  if (msg.document && (/^\/learn\b/.test(msg.caption || '') || adminState.get(msg.chat.id)?.step === 'learn')) {
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    adminState.delete(msg.chat.id);
+
     try {
       const content = await kb.readTelegramFile(msg.document.file_id);
       const added = await kb.add(kb.splitText(content));
@@ -480,13 +522,66 @@ async function onTelegramUpdate(u) {
     }
   }
   if (!msg.text) return;
-  const text = msg.text.trim();
+  let text = msg.text.trim();
 
   // /id works anywhere – helps during setup to find the chat ID
+  if (/^\/(start|menu)\b/.test(text) && inOurChat && (!msg.from || isAdmin(msg.from))) {
+    adminState.delete(msg.chat.id);
+    return tg.sendMessage('👋 <b>Sokhertopup সাপোর্ট বট</b>\nনিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard });
+  }
   if (/^\/(id|start)\b/.test(text)) {
     return tg.sendMessage(`এই চ্যাটের ID: <code>${msg.chat.id}</code>${msg.from ? `\nআপনার ইউজার ID: <code>${msg.from.id}</code>` : ''}`, { chatId: msg.chat.id });
   }
   if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+
+  // ----- menu buttons & step-by-step inputs -----
+  if (text === MENU.cancel) {
+    adminState.delete(msg.chat.id);
+    return tg.sendMessage('বাতিল করা হয়েছে।', { keyboard: menuKeyboard });
+  }
+  const st = adminState.get(msg.chat.id);
+  const isMenuLabel = Object.values(MENU).includes(text);
+  if (st && !isMenuLabel && !text.startsWith('/') && Date.now() - st.at < 15 * MIN) {
+    if (st.step === 'learn') {
+      adminState.delete(msg.chat.id);
+      const added = await kb.add(kb.splitText(text));
+      return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
+    }
+    if (st.step === 'msg_num') {
+      const waId = normWa(text);
+      if (waId.length < 12) return tg.sendMessage('নম্বরটা ঠিক মনে হচ্ছে না। আবার লিখুন, যেমন: <code>01712345678</code>', { keyboard: cancelKeyboard });
+      const c = store.getConvo(waId);
+      adminState.set(msg.chat.id, { step: 'msg_text', wa: waId, at: Date.now() });
+      return tg.sendMessage(`✍️ <b>${tg.esc(c.name || '')}</b> (+${waId})-কে কী লিখবেন? লিখে পাঠান।`, { keyboard: cancelKeyboard });
+    }
+    if (st.step === 'msg_text') {
+      adminState.delete(msg.chat.id);
+      let ok = false;
+      try { ok = await sendToCustomer(st.wa, text); } catch (e) { console.error('[menu msg]', e.message); }
+      if (ok) setLive(store.getConvo(st.wa), true);
+      await tg.sendMessage(ok ? `✔️ +${st.wa}-কে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে।` : '⚠️ পাঠানো যায়নি: এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।', { keyboard: menuKeyboard });
+      if (ok) return tg.sendMessage('পরের কাজ:', { buttons: liveButtons(st.wa) });
+      return;
+    }
+  }
+  if (text === MENU.learn) {
+    adminState.set(msg.chat.id, { step: 'learn', at: Date.now() });
+    return tg.sendMessage('📚 বটকে কী শেখাতে চান, লিখে পাঠান।\n\nউদাহরণ: <i>Weekly প্যাকেজ ১৫৬ টাকা, ১ মিনিটে আসে।</i>\n\nঅনেক বড় তথ্য হলে .txt ফাইল পাঠান, ক্যাপশনে লিখুন /learn', { keyboard: cancelKeyboard });
+  }
+  if (text === MENU.msg) {
+    adminState.set(msg.chat.id, { step: 'msg_num', at: Date.now() });
+    return tg.sendMessage('📱 কাস্টমারের হোয়াটসঅ্যাপ নম্বর লিখুন (যেমন <code>01712345678</code>)', { keyboard: cancelKeyboard });
+  }
+  if (text === MENU.live) {
+    const live = store.allConvos().filter(isLive);
+    if (!live.length) return tg.sendMessage('🤖 এখন সব কাস্টমারকে বট উত্তর দিচ্ছে। কেউ লাইভ চ্যাটে নেই।', { keyboard: menuKeyboard });
+    return tg.sendMessage(
+      `💬 <b>এখন আপনি কথা বলছেন: ${live.length} জন</b>\n(এদের বট উত্তর দিচ্ছে না)`,
+      { buttons: live.slice(0, 20).map((c) => [{ text: `🤖 ${c.name || '+' + c.wa} — বটকে ফেরত দিন`, callback_data: `h:${c.wa}:bot`, style: 'primary' }]) }
+    );
+  }
+  const MENU_CMD = { [MENU.open]: '/open', [MENU.dash]: '/dashboard', [MENU.stats]: '/stats', [MENU.rules]: '/rules', [MENU.help]: '/help' };
+  if (MENU_CMD[text]) text = MENU_CMD[text];
 
   if (/^\/open\b/.test(text)) {
     const open = store.ticketsWhere((t) => t.status === 'open' || t.status === 'need_info').sort((a, b) => a.createdAt - b.createdAt);
@@ -554,7 +649,8 @@ async function onTelegramUpdate(u) {
       'কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
         '/dashboard – সব কথোপকথন দেখার লিংক\n/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
         '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
-        'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।'
+        'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।',
+      { keyboard: menuKeyboard }
     );
   }
 
@@ -576,7 +672,7 @@ async function onTelegramUpdate(u) {
       const key = String(msg.message_id);
       pendingLearn.set(key, { q: lastCustomerText(convo), a: text });
       if (pendingLearn.size > 200) pendingLearn.delete(pendingLearn.keys().next().value);
-      buttons = [[{ text: '✅ শিখে নাও', callback_data: `k:${key}:save` }], ...liveButtons(waId)];
+      buttons = [[{ text: '✅ শিখে নাও', callback_data: `k:${key}:save`, style: 'success' }], ...liveButtons(waId)];
     }
     return tg.sendMessage(
       ok
@@ -725,7 +821,8 @@ if (process.env.NODE_ENV !== 'test') {
     setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 8000);
   });
   kb.load().finally(() => tg.startPolling(onTelegramUpdate));
-  tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। /help লিখে কমান্ড দেখুন।').catch((e) => console.error('[telegram]', e.message));
+  tg.call('setMyCommands', { commands: BOT_COMMANDS }).catch((e) => console.error('[commands]', e.message));
+  tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। নিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard }).catch((e) => console.error('[telegram]', e.message));
 }
 
 export { onTelegramUpdate, handleParts, onWhatsAppMessage };
