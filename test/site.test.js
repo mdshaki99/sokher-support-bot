@@ -30,6 +30,9 @@ const server = http.createServer((req, res) => {
   }
   if (!authed) { res.statusCode = 302; res.setHeader('Location', '/admin/login'); return res.end(); }
   if (u.pathname === '/admin') return res.end(`<title>Dashboard</title><a href="/admin/orders">Orders</a><a href="/admin/deposits">Deposits</a><form action="/admin/logout"></form>`);
+  if (u.pathname === '/admin/deposits') { const q = u.searchParams.get('tableSearch'); return res.end(`logout<table><thead><tr><th>User</th><th>Amount</th><th>Payment Method</th><th>Transaction ID</th><th>Status</th></tr></thead><tbody>${q === 'DLD4R6C054' ? '<tr><td>TOHA FF</td><td>620.00</td><td>Bkash Personal</td><td>DLD4R6C054</td><td>PAID</td></tr>' : ''}</tbody></table>`); }
+  if (u.pathname === '/admin/orders/991/edit') return res.end(`logout<main><h1>Edit Order</h1>Order Details Order ID 991 Status LOOKING BY ADMIN Amount BDT 115.00 Order Date Dec 13, 2026 07:26:25 AM Amount Status <table><tr><td>Player ID</td><td>123456789</td></tr></table></main>`);
+  if (u.pathname === '/admin/orders' && (u.searchParams.get('tableSearch') || u.searchParams.get('tableFilters[status][value]'))) return res.end(`logout<table><thead><tr><th>ID</th><th>User</th><th>Amount</th><th>Status</th></tr></thead><tbody><tr><td><a href="/admin/orders/991/edit">991</a></td><td>TOHA FF</td><td>115.00</td><td>LOOKING BY ADMIN</td></tr></tbody></table>`);
   if (u.pathname === '/admin/orders') return res.end(`<title>Orders</title>logout<table><thead><tr><th>ID</th><th>Status</th></tr></thead><tbody><tr><td>991</td><td>Looking</td><td><button wire:click="mountTableAction('complete', '991')">Complete</button><button wire:click="mountTableAction('cancelAndRefund', '991')">x</button></td></tr></tbody></table>`);
   res.statusCode = 404; res.end();
 });
@@ -43,5 +46,12 @@ assert.match(out, /✓ ঢুকেছে/);
 if (process.env.MODE === 'site') { assert.match(out, /Admin Panel" বাটন → \/control-room/); assert.match(out, /5 \| Looking/); }
 else { assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/); }
 assert.ok(!out.includes('pw'));
+if (!process.env.MODE) {
+  const d = await site.depositByTrx('DLD4R6C054'); assert.equal(d[0].User, 'TOHA FF');
+  const os = await site.orders({ search: 'TOHA FF' }); assert.equal(os[0]._id, '991');
+  const lk = await site.orders({ status: 'looking' }); assert.equal(lk.length, 1);
+  const o = await site.order('991'); assert.match(o.status, /LOOKING/); assert.match(o.amount, /115/); assert.deepStrictEqual(o.fields[0], ['Player ID', '123456789']);
+  console.log(o);
+}
 server.close();
 console.log('site টেস্ট পাস ✅');

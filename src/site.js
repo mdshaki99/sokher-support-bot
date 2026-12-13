@@ -209,3 +209,75 @@ export async function explore(path = '') {
     return hide(`⚠️ ${e.message}\n${(e.diag || diag).join('\n')}`);
   }
 }
+
+// ---------------- Read-only lookups used by the Telegram buttons ----------------
+function rows(html) {
+  const table = html.match(/<table[\s\S]*?<\/table>/i)?.[0];
+  if (!table) return [];
+  const heads = (table.match(/<thead[\s\S]*?<\/thead>/i)?.[0].match(/<th[\s\S]*?<\/th>/gi) || []).map(strip);
+  const out = [];
+  for (const tr of table.match(/<tbody[\s\S]*?<\/tbody>/i)?.[0].match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+    const cells = (tr.match(/<td[\s\S]*?<\/td>/gi) || []).map(strip);
+    if (cells.length < 2) continue;
+    const row = {};
+    heads.forEach((h, i) => { if (h && !/select\/deselect/i.test(h)) row[h] = cells[i] || ''; });
+    // extra cells without heading (e.g. actions) are ignored
+    const id = tr.match(new RegExp(`${PANEL}/orders/(\\d+)`))?.[1] || cells.find((c) => /^\d{3,}$/.test(c));
+    if (id) row._id = id;
+    out.push(row);
+  }
+  return out;
+}
+
+async function get(path) {
+  await ensure();
+  let r = await http(BASE + path);
+  if (isLogin(r.html, r.url)) { loggedInAt = 0; await ensure(); r = await http(BASE + path); }
+  if (r.status >= 400) throw new Error(`${path} → ${r.status}`);
+  return r;
+}
+
+const q = (obj) => new URLSearchParams(obj).toString();
+
+// Deposit by TrxID (Deposits table search)
+export async function depositByTrx(trx) {
+  const r = await get(`${PANEL}/deposits?${q({ tableSearch: trx })}`);
+  return rows(r.html).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
+}
+
+// Orders list, optionally by status and/or search text
+export async function orders({ status = '', search = '' } = {}) {
+  const params = {};
+  if (status) params['tableFilters[status][value]'] = status;
+  if (search) params.tableSearch = search;
+  const r = await get(`${PANEL}/orders?${q(params)}`);
+  let list = rows(r.html);
+  if (status) list = list.filter((x) => !x.Status || x.Status.toLowerCase().includes(status.split('-')[0]));
+  return list;
+}
+
+// One order's details from its edit page
+export async function order(id) {
+  const r = await get(`${PANEL}/orders/${encodeURIComponent(id)}/edit`);
+  const main = strip(r.html.match(/<main[\s\S]*?<\/main>/i)?.[0] || r.html);
+  const pick = (label, until) => main.match(new RegExp(`${label}\\s+(.+?)\\s+(?:${until})`))?.[1]?.trim() || '';
+  const info = {
+    id,
+    status: pick('Status', 'Amount'),
+    amount: pick('Amount', 'Order Date'),
+    date: pick('Order Date', 'Amount|Status|Auto Voucher|Account Info'),
+  };
+  // "Account Info" / "Provider Info" name-value tables
+  const kv = [];
+  for (const t of r.html.match(/<table[\s\S]*?<\/table>/gi) || []) {
+    for (const tr of t.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+      const c = (tr.match(/<td[\s\S]*?<\/td>/gi) || []).map(strip);
+      if (c.length >= 2 && c[0] && c[1]) kv.push([c[0], c[1]]);
+    }
+  }
+  info.fields = kv.slice(0, 12);
+  info.url = `${BASE}${PANEL}/orders/${id}/edit`;
+  return info;
+}
+
+export const panelUrl = (path = '') => `${BASE}${PANEL}${path}`;

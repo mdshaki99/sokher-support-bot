@@ -454,14 +454,54 @@ function trxHistoryText(trx) {
   return `📂 <b>বটের রিপোর্টে: ${list.length} বার</b>${list.length > 1 ? ' ⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n')}`;
 }
 
+const ORDER_STATUS = { looking: '👀 Looking By Admin', critical: '🚨 Critical', pending: '⏳ Pending', hold: '✋ Hold', processing: '⚙️ Processing', 'auto-processing': '🤖 Auto Processing' };
+const fmtOrder = (o) => `• <b>#${tg.esc(o._id || o.ID)}</b> ${tg.esc(o.User || '')} · ${tg.esc(o.Variation || o.Product || '')} · ${tg.esc(o.Amount || '')} · <i>${tg.esc(o.Status || '')}</i>`;
+
+// TrxID → deposit on the website → that user's latest orders
+async function siteTrxText(trx) {
+  if (!site.configured()) return '';
+  try {
+    const deps = await site.depositByTrx(trx);
+    if (!deps.length) return '🌐 <b>ওয়েবসাইট:</b> এই TrxID দিয়ে কোনো ডিপোজিট নেই।';
+    const d = deps[0];
+    let out = `🌐 <b>ওয়েবসাইটের ডিপোজিট</b>\n• ইউজার: <b>${tg.esc(d.User)}</b>\n• ${tg.esc(d.Amount)} টাকা · ${tg.esc(d['Payment Method'] || '')}\n• স্ট্যাটাস: <b>${tg.esc(d.Status)}</b>${d['Manual review'] && d['Manual review'] !== 'No' ? ` · রিভিউ: ${tg.esc(d['Manual review'])}` : ''}`;
+    if (deps.length > 1) out += `\n⚠️ একই TrxID দিয়ে ${deps.length}টা ডিপোজিট!`;
+    if (d.User) {
+      const os = (await site.orders({ search: d.User }).catch(() => [])).slice(0, 5);
+      out += os.length ? `\n\n📦 <b>${tg.esc(d.User)}-এর সাম্প্রতিক অর্ডার</b>\n${os.map(fmtOrder).join('\n')}` : `\n📦 এই ইউজারের কোনো অর্ডার পাওয়া যায়নি।`;
+    }
+    return out;
+  } catch (e) {
+    return `🌐 ওয়েবসাইট চেক করা যায়নি: ${tg.esc(e.message)}`;
+  }
+}
+
+async function queueText() {
+  const counts = [];
+  let looking = [];
+  for (const st of ['looking', 'critical', 'pending', 'hold', 'processing']) {
+    const list = await site.orders({ status: st }).catch(() => null);
+    if (!list) { counts.push(`${ORDER_STATUS[st]}: ?`); continue; }
+    counts.push(`${ORDER_STATUS[st]}: <b>${list.length}${list.length >= 10 ? '+' : ''}</b>`);
+    if (st === 'looking' || st === 'critical') looking = looking.concat(list);
+  }
+  return { text: `📊 <b>অর্ডার কিউ</b>\n${counts.join('\n')}${looking.length ? `\n\n<b>নজর দরকার:</b>\n${looking.slice(0, 15).map(fmtOrder).join('\n')}` : '\n\n🎉 Looking বা Critical-এ কোনো অর্ডার নেই।'}`, list: looking.slice(0, 15) };
+}
+
+async function orderText(id) {
+  const o = await site.order(id);
+  const f = o.fields.map(([k, v]) => `• ${tg.esc(k)}: <code>${tg.esc(v)}</code>`).join('\n');
+  return `📦 <b>অর্ডার #${tg.esc(o.id)}</b>\n• স্ট্যাটাস: <b>${tg.esc(o.status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || '?')}\n• সময়: ${tg.esc(o.date || '?')}${f ? `\n\n<b>তথ্য</b>\n${f}` : ''}`;
+}
+
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
     return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
-  const r = await paymently.lookup(trx);
-  const text = `${paymently.formatResult(trx, r, tg.esc)}\n\n${trxHistoryText(trx)}`;
+  const [r, web] = await Promise.all([paymently.lookup(trx), siteTrxText(trx)]);
+  const text = `${paymently.formatResult(trx, r, tg.esc)}\n\n${web}${web ? '\n\n' : ''}${trxHistoryText(trx)}`;
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
     if (edited) return;
@@ -479,12 +519,15 @@ const MENU = {
   learn: '➕ নতুন কিছু শেখান',
   live: '💬 লাইভ চ্যাট',
   check: '🔎 TrxID চেক',
+  queue: '⏳ অর্ডার কিউ',
+  order: '📦 অর্ডার দেখুন',
   help: '❓ সাহায্য',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
   keyboard: [
     [{ text: MENU.check, style: 'success' }],
+    [{ text: MENU.queue, style: 'primary' }, { text: MENU.order, style: 'primary' }],
     [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
@@ -500,6 +543,8 @@ const adminState = new Map(); // chatId -> { step, wa, at }
 const BOT_COMMANDS = [
   { command: 'menu', description: 'মেনু দেখাও' },
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
+  { command: 'queue', description: 'Looking/Pending অর্ডারের অবস্থা' },
+  { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
   { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
   { command: 'stats', description: 'গত ২৪ ঘণ্টার হিসাব' },
@@ -529,6 +574,13 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       setLive(store.getConvo(ref), action !== 'bot');
       return tg.answerCallback(q.id, action === 'bot' ? '🤖 বট আবার উত্তর দেবে' : '💬 লাইভ চ্যাট চালু');
+    }
+    if (kind === 'o') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      await tg.answerCallback(q.id, '📦 দেখছি…');
+      try {
+        return tg.sendMessage(await orderText(ref), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${ref}/edit`) }]] });
+      } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(ref)} দেখা যায়নি: ${tg.esc(e.message)}`); }
     }
     if (kind === 'p') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -601,7 +653,10 @@ async function onTelegramUpdate(u) {
       const added = await kb.add(kb.splitText(text));
       return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
     }
-    if (st.step === 'check') {
+    if (st.step === 'order') {
+      adminState.delete(msg.chat.id);
+      text = `/order ${text}`;
+    } else if (st.step === 'check') {
       adminState.delete(msg.chat.id);
       await checkTrx(text);
       return tg.sendMessage('আরেকটা চেক করতে আবার 🔎 চাপুন।', { keyboard: menuKeyboard });
@@ -623,6 +678,11 @@ async function onTelegramUpdate(u) {
       return;
     }
   }
+  if (text === MENU.order) {
+    adminState.set(msg.chat.id, { step: 'order', at: Date.now() });
+    return tg.sendMessage('📦 অর্ডার আইডি লিখুন (যেমন <code>61705</code>)', { keyboard: cancelKeyboard });
+  }
+  if (text === MENU.queue) text = '/queue';
   if (text === MENU.check) {
     adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
     return tg.sendMessage('🔎 TrxID লিখে পাঠান। Paymently আর বটের রিপোর্ট দুই জায়গায় খুঁজে জানাব।', { keyboard: cancelKeyboard });
@@ -646,6 +706,23 @@ async function onTelegramUpdate(u) {
   const MENU_CMD = { [MENU.open]: '/open', [MENU.dash]: '/dashboard', [MENU.stats]: '/stats', [MENU.rules]: '/rules', [MENU.help]: '/help' };
   if (MENU_CMD[text]) text = MENU_CMD[text];
 
+  if (/^\/queue\b/.test(text)) {
+    if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
+    const wait = await tg.sendMessage('⏳ অর্ডার কিউ দেখছি…', { keyboard: menuKeyboard });
+    try {
+      const { text: qt, list } = await queueText();
+      const btns = list.slice(0, 10).map((o) => [{ text: `📦 #${o._id || o.ID} ${String(o.User || '').slice(0, 18)}`, callback_data: `o:${o._id || o.ID}` }]);
+      await tg.editMessage(wait.message_id, qt, btns);
+    } catch (e) { await tg.editMessage(wait.message_id, `⚠️ কিউ দেখা যায়নি: ${tg.esc(e.message)}`).catch(() => {}); }
+    return;
+  }
+  const orderM = text.match(/^\/order(?:@\w+)?\s*#?(\d*)/);
+  if (orderM) {
+    if (!orderM[1]) { adminState.set(msg.chat.id, { step: 'order', at: Date.now() }); return tg.sendMessage('📦 অর্ডার আইডি লিখুন', { keyboard: cancelKeyboard }); }
+    try {
+      return tg.sendMessage(await orderText(orderM[1]), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${orderM[1]}/edit`) }]] });
+    } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(orderM[1])} দেখা যায়নি: ${tg.esc(e.message)}`, { keyboard: menuKeyboard }); }
+  }
   const siteM = text.match(/^\/site(?:@\w+)?\s*(\S*)/);
   if (siteM) {
     const wait = await tg.sendMessage('🌐 ওয়েবসাইটের অ্যাডমিন প্যানেল দেখছি…');
