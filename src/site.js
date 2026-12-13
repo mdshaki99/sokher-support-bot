@@ -226,8 +226,10 @@ function rows(html) {
     const row = {};
     heads.forEach((h, i) => { if (h && !/select\/deselect/i.test(h)) row[h] = cells[i] || ''; });
     // extra cells without heading (e.g. actions) are ignored
-    const id = tr.match(new RegExp(`${PANEL}/orders/(\\d+)`))?.[1] || cells.find((c) => /^\d{3,}$/.test(c));
+    const link = tr.match(new RegExp(`${PANEL}/orders/(\\d+)`))?.[1];
+    const id = link || cells.find((c) => /^\d{3,}$/.test(c));
     if (id) row._id = id;
+    if (link) row._orderLink = link;
     out.push(row);
   }
   return out;
@@ -295,8 +297,33 @@ async function depositInfo(trx) {
   return { deposit: deps[0] || null, depositCount: deps.length };
 }
 
+// Transactions page: direct bKash/Nagad payments for orders (TrxID lives here, not in Deposits)
+export async function transactionByTrx(trx) {
+  const r = await get(`${PANEL}/transactions?${q({ tableSearch: trx })}`);
+  const list = rows(r.html).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
+  return list;
+}
+
 export async function orderByTrx(trx) {
   const up = trx.toUpperCase();
+  // 0) Transactions page
+  const txs = await transactionByTrx(trx).catch(() => []);
+  if (txs.length) {
+    const t = txs[0];
+    const orderCol = Object.entries(t).find(([k, v]) => /order/i.test(k) && /\d{3,}/.test(v))?.[1]?.match(/\d{3,}/)?.[0];
+    const oid = t._orderLink || orderCol;
+    if (oid) return { how: 'transaction', transaction: t, txCount: txs.length, order: await order(oid), row: null };
+    // no order link: same user + same amount
+    const userKey = Object.keys(t).find((k) => /user|customer/i.test(k));
+    const amtKey = Object.keys(t).find((k) => /amount/i.test(k));
+    const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
+    if (userKey && t[userKey]) {
+      const list = await orders({ search: t[userKey] }).catch(() => []);
+      const same = list.find((o) => amtKey && Math.abs(num(o.Amount) - num(t[amtKey])) < 1);
+      if (same?._id) return { how: 'transaction-amount', transaction: t, txCount: txs.length, order: await order(same._id), row: same };
+    }
+    return { how: 'transaction-only', transaction: t, txCount: txs.length, order: null, row: null };
+  }
   const cands = (await orders({ search: trx }).catch(() => [])).slice(0, 4);
   for (const c of cands) {
     if (!c._id) continue;

@@ -30,6 +30,7 @@ const server = http.createServer((req, res) => {
   }
   if (!authed) { res.statusCode = 302; res.setHeader('Location', '/admin/login'); return res.end(); }
   if (u.pathname === '/admin') return res.end(`<title>Dashboard</title><a href="/admin/orders">Orders</a><a href="/admin/deposits">Deposits</a><form action="/admin/logout"></form>`);
+  if (u.pathname === '/admin/transactions') { const q = u.searchParams.get('tableSearch'); return res.end(`logout<table><thead><tr><th>User</th><th>Amount</th><th>Transaction ID</th><th>Method</th></tr></thead><tbody>${q === 'DLC0QY5OU6' ? '<tr><td>Rafi</td><td>1550.00</td><td>DLC0QY5OU6</td><td>Bkash Personal</td><td><a href="/admin/orders/991/edit">Order</a></td></tr>' : ''}</tbody></table>`); }
   if (u.pathname === '/admin/deposits') { const q = u.searchParams.get('tableSearch'); return res.end(`logout<table><thead><tr><th>User</th><th>Amount</th><th>Payment Method</th><th>Transaction ID</th><th>Status</th></tr></thead><tbody>${q === 'DLD4R6C054' ? '<tr><td>TOHA FF</td><td>620.00</td><td>Bkash Personal</td><td>DLD4R6C054</td><td>PAID</td></tr>' : ''}</tbody></table>`); }
   if (u.pathname === '/admin/orders/991/edit') return res.end(`logout<div wire:snapshot="previousUrl=/admin/orders?tableSearch=DLD4R6C054"></div><main><h1>Edit Order</h1>Order Details Order ID 991 Status LOOKING BY ADMIN Amount BDT 115.00 Order Date Dec 13, 2026 07:26:25 AM Amount Status <table><tr><td>Player ID</td><td>123456789</td></tr></table></main>`);
   if (u.pathname === '/admin/orders' && (u.searchParams.get('tableSearch') || u.searchParams.get('tableFilters[status][value]'))) return res.end(`logout<table><thead><tr><th>ID</th><th>User</th><th>Amount</th><th>Status</th></tr></thead><tbody><tr><td><a href="/admin/orders/991/edit">991</a></td><td>TOHA FF</td><td>620.00</td><td>LOOKING BY ADMIN</td></tr></tbody></table>`);
@@ -53,6 +54,7 @@ if (!process.env.MODE) {
   const par = await Promise.all(['looking', 'pending', 'critical'].map((st) => site.orders({ status: st })));
   assert.equal(par.length, 3);
   const o = await site.order('991'); assert.match(o.status, /LOOKING/); assert.match(o.amount, /115/); assert.deepStrictEqual(o.fields[0], ['Player ID', '123456789']);
+  const tb = await site.orderByTrx('DLC0QY5OU6'); assert.equal(tb.how, 'transaction'); assert.equal(tb.order.id, '991'); assert.equal(tb.transaction.User, 'Rafi');
   const ob = await site.orderByTrx('DLD4R6C054'); assert.equal(ob.deposit.User, 'TOHA FF');
   assert.equal(ob.order.id, '991'); assert.equal(ob.how, 'amount'); console.log(ob.how, ob.order.id);
 }

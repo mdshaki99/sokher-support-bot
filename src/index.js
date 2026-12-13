@@ -462,7 +462,12 @@ async function siteTrxText(trx) {
   if (!site.configured()) return '';
   try {
     const deps = await site.depositByTrx(trx);
-    if (!deps.length) return '🌐 <b>ওয়েবসাইট:</b> এই TrxID দিয়ে কোনো ডিপোজিট নেই।';
+    if (!deps.length) {
+      const txs = await site.transactionByTrx(trx).catch(() => []);
+      if (!txs.length) return '🌐 <b>ওয়েবসাইট:</b> এই TrxID দিয়ে কোনো ডিপোজিট বা পেমেন্ট নেই।';
+      const t = txs[0];
+      return `🌐 <b>ওয়েবসাইটে সরাসরি পেমেন্ট</b>\n${Object.entries(t).filter(([k, v]) => !k.startsWith('_') && v).slice(0, 7).map(([k, v]) => `• ${tg.esc(k)}: <b>${tg.esc(v)}</b>`).join('\n')}${txs.length > 1 ? `\n⚠️ একই TrxID ${txs.length} বার ব্যবহার হয়েছে!` : ''}\n<i>অর্ডারের অবস্থা দেখতে 📦 অর্ডার ভিউ চাপুন</i>`;
+    }
     const d = deps[0];
     let out = `🌐 <b>ওয়েবসাইটের ডিপোজিট</b>\n• ইউজার: <b>${tg.esc(d.User)}</b>\n• ${tg.esc(d.Amount)} টাকা · ${tg.esc(d['Payment Method'] || '')}\n• স্ট্যাটাস: <b>${tg.esc(d.Status)}</b>${d['Manual review'] && d['Manual review'] !== 'No' ? ` · রিভিউ: ${tg.esc(d['Manual review'])}` : ''}`;
     if (deps.length > 1) out += `\n⚠️ একই TrxID দিয়ে ${deps.length}টা ডিপোজিট!`;
@@ -476,11 +481,14 @@ async function siteTrxText(trx) {
 async function orderByTrxText(trx) {
   const r = await site.orderByTrx(trx);
   if (r.how === 'none') return `📦 <code>${tg.esc(trx)}</code>\n❌ এই TrxID দিয়ে ওয়েবসাইটে কোনো ডিপোজিট বা অর্ডার পাওয়া যায়নি।`;
-  const dep = r.deposit ? `💰 ডিপোজিট: <b>${tg.esc(r.deposit.User)}</b> · ${tg.esc(r.deposit.Amount)} টাকা · ${tg.esc(r.deposit.Status)}${r.depositCount > 1 ? `\n⚠️ একই TrxID দিয়ে ${r.depositCount}টা ডিপোজিট!` : ''}\n` : '';
-  if (!r.order) return `📦 <code>${tg.esc(trx)}</code>\n${dep}❓ এই টাকার সমান কোনো অর্ডার পাওয়া যায়নি — হয়তো এখনো অর্ডার করেনি, বা ব্যালেন্স অন্যভাবে খরচ করেছে।`;
+  const tx = r.transaction
+    ? `💳 পেমেন্ট: ${Object.entries(r.transaction).filter(([k, v]) => !k.startsWith('_') && v && !/select\/deselect/i.test(k)).slice(0, 7).map(([k, v]) => `${tg.esc(k)}: <b>${tg.esc(v)}</b>`).join(' · ')}${r.txCount > 1 ? `\n⚠️ একই TrxID ${r.txCount} বার ব্যবহার হয়েছে!` : ''}\n`
+    : '';
+  const dep = tx || (r.deposit ? `💰 ডিপোজিট: <b>${tg.esc(r.deposit.User)}</b> · ${tg.esc(r.deposit.Amount)} টাকা · ${tg.esc(r.deposit.Status)}${r.depositCount > 1 ? `\n⚠️ একই TrxID দিয়ে ${r.depositCount}টা ডিপোজিট!` : ''}\n` : '');
+  if (!r.order) return `📦 <code>${tg.esc(trx)}</code>\n${dep}❓ এর সাথে যুক্ত অর্ডার খুঁজে পাইনি।`;
   const o = r.order;
   const f = o.fields.map(([k, v]) => `• ${tg.esc(k)}: <code>${tg.esc(v)}</code>`).join('\n');
-  const note = r.how === 'amount' ? '\n<i>(ডিপোজিটের সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : '';
+  const note = /amount/.test(r.how) ? '\n<i>(একই ইউজার, সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : '';
   return `📦 <code>${tg.esc(trx)}</code>\n${dep}\n🧾 <b>অর্ডার #${tg.esc(o.id)}</b>${note}\n• প্রোডাক্ট: ${tg.esc(r.row?.Variation || r.row?.Product || '')}\n• স্ট্যাটাস: <b>${tg.esc(o.status || r.row?.Status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || r.row?.Amount || '')}\n• সময়: ${tg.esc(o.date || '')}${f ? `\n${f}` : ''}`;
 }
 
