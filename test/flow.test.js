@@ -258,6 +258,19 @@ await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, fro
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);
 console.log('✔ /open');
 
+// 11) TrxID check button (Paymently not configured in tests → shows warning + our own history)
+{
+  const lastText = () => calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text;
+  await onTelegramUpdate({ message: { message_id: 7100, chat: { id: -100500 }, from: { id: 1 }, text: '🔎 TrxID চেক' } });
+  assert.match(lastText(), /TrxID লিখে পাঠান/);
+  await onTelegramUpdate({ message: { message_id: 7101, chat: { id: -100500 }, from: { id: 1 }, text: 'dlc4ptnyeo' } });
+  const res = calls.tg.filter((c) => c.method === 'sendMessage').at(-2).body.text;
+  assert.match(res, /Paymently চেক/); assert.match(res, /PAYMENTLY_USERNAME/); assert.match(res, /R1001/); assert.match(res, /4821/);
+  await onTelegramUpdate({ message: { message_id: 7102, chat: { id: -100500 }, from: { id: 1 }, text: '/check ZZZ99999' } });
+  assert.match(lastText(), /কেউ রিপোর্ট করেনি/);
+  console.log('✔ TrxID check');
+}
+
 store.flush();
 fs.rmSync('./data/test-db.json', { force: true });
 console.log('\nসব টেস্ট পাস ✅');

@@ -1,0 +1,54 @@
+// Fake Paymently panel: Laravel-style login with CSRF + session cookie, transaction table with ?search=
+import http from 'node:http';
+import assert from 'node:assert';
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const cookie = req.headers.cookie || '';
+  const authed = cookie.includes('sess=ok');
+  if (u.pathname === '/login' && req.method === 'GET') {
+    res.setHeader('Set-Cookie', ['XSRF-TOKEN=abc; path=/', 'sess=guest; path=/']);
+    return res.end(`<form method="POST" action="/login"><input type="hidden" name="_token" value="tok123">
+      <input type="text" name="login" placeholder="Email or Username"><input type="password" name="password">
+      <input type="checkbox" name="remember"><button>Sign in</button></form>`);
+  }
+  if (u.pathname === '/login' && req.method === 'POST') {
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      const p = new URLSearchParams(b);
+      const good = p.get('_token') === 'tok123' && p.get('login') === 'owner' && p.get('password') === 'pw' && cookie.includes('sess=guest');
+      res.statusCode = 302;
+      if (good) res.setHeader('Set-Cookie', 'sess=ok; path=/');
+      res.setHeader('Location', good ? '/dashboard' : '/login');
+      res.end();
+    });
+    return;
+  }
+  if (!authed) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
+  if (u.pathname === '/dashboard') return res.end(`<nav><a href="/panel/sms-transactions">লেনদেন</a><a href="/logout">Logout</a></nav>`);
+  if (u.pathname === '/panel/sms-transactions') {
+    const q = u.searchParams.get('search') || '';
+    const rows = [['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed'], ['BKZZZZ9999', '100.00', '01822222222', 'bKash', 'Pending']]
+      .filter((r) => !q || r[0].includes(q));
+    return res.end(`<table><thead><tr><th>TrxID</th><th>Amount</th><th>Sender</th><th>Method</th><th>Status</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td><span>${c}</span></td>`).join('')}</tr>`).join('')}</tbody></table>`);
+  }
+  res.statusCode = 404; res.end('nf');
+});
+await new Promise((r) => server.listen(0, r));
+process.env.PAYMENTLY_URL = `http://127.0.0.1:${server.address().port}`;
+process.env.PAYMENTLY_USERNAME = 'owner';
+process.env.PAYMENTLY_PASSWORD = 'pw';
+const pm = await import('../src/paymently.js');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+let r = await pm.lookup('BKA1B2C3D4');
+assert(r.ok && r.found, JSON.stringify(r));
+assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']);
+assert.equal(r.mark, '✅');
+console.log(pm.formatResult('BKA1B2C3D4', r, esc));
+r = await pm.lookup('BKZZZZ9999');
+assert(r.found && r.mark === '⏳');
+r = await pm.lookup('NOTHERE123');
+assert(r.ok && !r.found);
+console.log(pm.formatResult('NOTHERE123', r, esc));
+server.close();
+console.log('paymently টেস্ট পাস ✅');

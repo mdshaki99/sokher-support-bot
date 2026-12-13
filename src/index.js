@@ -6,6 +6,7 @@ import * as tg from './telegram.js';
 import { runTurn, CATEGORIES } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
+import * as paymently from './paymently.js';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
@@ -83,7 +84,10 @@ function reportButtons(t) {
       { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done`, style: 'success' },
       { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info`, style: 'primary' },
     ]);
-    rows.push([{ text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' }]);
+    rows.push([
+      { text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' },
+      { text: '🔎 Paymently চেক', callback_data: `p:${t.ref}`, style: 'primary' },
+    ]);
   }
   rows.push([
     { text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) },
@@ -425,6 +429,27 @@ function lastCustomerText(convo) {
   return '';
 }
 
+// ---------- TrxID check (Paymently + our own reports) ----------
+function trxHistoryText(trx) {
+  const key = trx.toUpperCase();
+  const list = store.ticketsWhere((t) => String(t.trx_id || '').toUpperCase() === key).sort((a, b) => a.createdAt - b.createdAt);
+  if (!list.length) return '📂 <b>বটের রিপোর্টে:</b> এই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
+  const lines = list.map((t) => {
+    const c = store.getConvo(t.wa);
+    return `• <b>${t.ref}</b> · ${fmtTime(t.createdAt)} · ${STATUS[t.status] || t.status}\n  👤 ${tg.esc(c.name || '')} ${waLink(t.wa)} · পিন <code>${tg.esc(t.support_pin || '-')}</code>${t.amount ? ` · ${tg.esc(String(t.amount))} টাকা` : ''}`;
+  });
+  return `📂 <b>বটের রিপোর্টে: ${list.length} বার</b>${list.length > 1 ? ' ⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n')}`;
+}
+
+async function checkTrx(raw, { replyTo } = {}) {
+  const trx = String(raw || '').trim().replace(/^#/, '');
+  if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
+    return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
+  }
+  const r = await paymently.lookup(trx);
+  return tg.sendMessage(`${paymently.formatResult(trx, r, tg.esc)}\n\n${trxHistoryText(trx)}`, { replyTo });
+}
+
 // ---------- Telegram menu (coloured reply keyboard) ----------
 const MENU = {
   open: '📋 খোলা রিপোর্ট',
@@ -434,11 +459,13 @@ const MENU = {
   rules: '📚 শেখানো তথ্য',
   learn: '➕ নতুন কিছু শেখান',
   live: '💬 লাইভ চ্যাট',
+  check: '🔎 TrxID চেক',
   help: '❓ সাহায্য',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
   keyboard: [
+    [{ text: MENU.check, style: 'success' }],
     [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
@@ -453,6 +480,7 @@ const adminState = new Map(); // chatId -> { step, wa, at }
 
 const BOT_COMMANDS = [
   { command: 'menu', description: 'মেনু দেখাও' },
+  { command: 'check', description: 'TrxID চেক: /check TrxID' },
   { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
   { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
   { command: 'stats', description: 'গত ২৪ ঘণ্টার হিসাব' },
@@ -482,6 +510,13 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       setLive(store.getConvo(ref), action !== 'bot');
       return tg.answerCallback(q.id, action === 'bot' ? '🤖 বট আবার উত্তর দেবে' : '💬 লাইভ চ্যাট চালু');
+    }
+    if (kind === 'p') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি');
+      await tg.answerCallback(q.id, '🔎 চেক করছি…');
+      return checkTrx(t.trx_id, { replyTo: t.tgMainId });
     }
     if (kind !== 't') return tg.answerCallback(q.id);
     if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -547,6 +582,11 @@ async function onTelegramUpdate(u) {
       const added = await kb.add(kb.splitText(text));
       return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
     }
+    if (st.step === 'check') {
+      adminState.delete(msg.chat.id);
+      await checkTrx(text);
+      return tg.sendMessage('আরেকটা চেক করতে আবার 🔎 চাপুন।', { keyboard: menuKeyboard });
+    }
     if (st.step === 'msg_num') {
       const waId = normWa(text);
       if (waId.length < 12) return tg.sendMessage('নম্বরটা ঠিক মনে হচ্ছে না। আবার লিখুন, যেমন: <code>01712345678</code>', { keyboard: cancelKeyboard });
@@ -563,6 +603,10 @@ async function onTelegramUpdate(u) {
       if (ok) return tg.sendMessage('পরের কাজ:', { buttons: liveButtons(st.wa) });
       return;
     }
+  }
+  if (text === MENU.check) {
+    adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
+    return tg.sendMessage('🔎 TrxID লিখে পাঠান। Paymently আর বটের রিপোর্ট দুই জায়গায় খুঁজে জানাব।', { keyboard: cancelKeyboard });
   }
   if (text === MENU.learn) {
     adminState.set(msg.chat.id, { step: 'learn', at: Date.now() });
@@ -583,6 +627,14 @@ async function onTelegramUpdate(u) {
   const MENU_CMD = { [MENU.open]: '/open', [MENU.dash]: '/dashboard', [MENU.stats]: '/stats', [MENU.rules]: '/rules', [MENU.help]: '/help' };
   if (MENU_CMD[text]) text = MENU_CMD[text];
 
+  const checkM = text.match(/^\/check(?:@\w+)?\s*(\S*)/);
+  if (checkM) {
+    if (!checkM[1]) {
+      adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
+      return tg.sendMessage('🔎 TrxID লিখে পাঠান।', { keyboard: cancelKeyboard });
+    }
+    return checkTrx(checkM[1], { replyTo: msg.message_id });
+  }
   if (/^\/open\b/.test(text)) {
     const open = store.ticketsWhere((t) => t.status === 'open' || t.status === 'need_info').sort((a, b) => a.createdAt - b.createdAt);
     if (!open.length) return tg.sendMessage('🎉 কোনো খোলা রিপোর্ট নেই।');
@@ -646,7 +698,7 @@ async function onTelegramUpdate(u) {
   if (/^\/stats\b/.test(text)) return tg.sendMessage(statsText(24 * HOUR, 'গত ২৪ ঘণ্টা'));
   if (/^\/help\b/.test(text)) {
     return tg.sendMessage(
-      'কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
+      'কমান্ড:\n/check TrxID – Paymently আর রিপোর্টে TrxID-র হিস্ট্রি\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
         '/dashboard – সব কথোপকথন দেখার লিংক\n/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
         '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
         'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।',
