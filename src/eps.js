@@ -330,14 +330,22 @@ function searchRecipe(js) {
 
 function fillValue(key, expr, trx) {
   if (key === 'partnerTransactionId') return trx;
-  if (/merchantId$/i.test(key)) return api.user?.merchantId ?? api.user?.user?.merchantId ?? api.user?.data?.merchantId ?? 0;
+  if (/^merchantId$/i.test(key)) return api.user?.merchantId ?? api.user?.user?.merchantId ?? api.user?.data?.merchantId ?? '';
   if (/fromDate|toDate/i.test(key)) return '0001-01-01T00:00:00';
-  if (/page(Number|No|Index)?$/i.test(key) || /^pageNumber|pageNo|pageIndex$/i.test(key)) return 1;
+  const e = expr.trim();
+  if (/^-?\d+(\.\d+)?$/.test(e)) return Number(e);                 // literal number
+  if (/^["'`]/.test(e)) return e.slice(1, -1);                       // literal string
+  if (/^!0$|^true$/.test(e)) return true;
+  if (/^!1$|^false$/.test(e)) return false;
+  if (/^(Number|parseInt|parseFloat)\(/.test(e)) {                   // the app converts to a number
+    if (/page(Number|No|Index)?$/i.test(key)) return 1;
+    if (/pageSize|rows|limit|take/i.test(key)) return 20;
+    return 0;
+  }
+  if (/page(Number|No|Index)$/i.test(key)) return 1;
   if (/pageSize|rows|limit|take/i.test(key)) return 20;
-  if (/Number\(|parseInt|Id$|Amount|isSearch|^is[A-Z]|eMIMonthId/.test(expr + key)) return /^is[A-Z]|isSearch/.test(key) ? 1 : 0;
-  if (/!0|true/.test(expr)) return true;
-  if (/!1|false/.test(expr)) return false;
-  return '';
+  if (key === 'isSearch') return 1;
+  return ''; // everything else is sent as text by the app
 }
 
 function findRow(node, re) {
@@ -356,7 +364,22 @@ export async function partnerSearch(trx) {
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
   const url = api.base + rec.path;
-  const r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': api.hash || '' } });
+  let r;
+  // Read-only search: if EPS says a field has the wrong type, fix it and ask again (max 8 times)
+  for (let i = 0; i < 8; i++) {
+    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': api.hash || '' } });
+    if (r.status !== 400 || !r.json?.errors) break;
+    let fixed = false;
+    for (const [path, msgs] of Object.entries(r.json.errors)) {
+      const key = path.replace(/^\$\./, '').split('.')[0];
+      const m = String(msgs).match(/System\.(\w+)/);
+      if (!(key in body) || !m) continue;
+      const t = m[1];
+      const want = /String/.test(t) ? String(body[key] === 0 ? '' : body[key]) : /Int|Decimal|Double|Long|Single/.test(t) ? (Number(body[key]) || 0) : /Boolean/.test(t) ? false : /DateTime/.test(t) ? '0001-01-01T00:00:00' : null;
+      if (want !== null && want !== body[key]) { body[key] = want; fixed = true; }
+    }
+    if (!fixed) break;
+  }
   if (r.status === 401) { api.jwt = null; loggedIn = false; throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true }); }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
