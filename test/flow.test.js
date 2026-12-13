@@ -149,7 +149,7 @@ await handleParts(WA, [{ text: 'support pin koi pabo?' }]);
 assert.ok(calls.tg.some((c) => c.method === 'sendMessage' && /নতুন তথ্য/.test(c.body.text)), 'forwarded to the report');
 assert.match(calls.ai.at(-1).system, /আরও তথ্য চেয়েছে/, 'AI told it is in info mode');
 assert.match(calls.ai.at(-1).system, /প্রোফাইলে/, 'AI knows where the support PIN is');
-assert.equal(calls.wa.at(-1).text.body, 'পেয়েছি, টিমের কাছে পাঠানো হয়েছে।', 'customer still gets an answer');
+assert.match(calls.wa.at(-1).text.body, /jachai kore dekhchi|যাচাই করে দেখছি/, 'customer still gets an answer (without "team")');
 assert.equal(store.ticketsWhere((x) => x.wa === WA).length, 1, 'no new report');
 console.log('✔ more-info flow');
 

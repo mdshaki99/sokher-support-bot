@@ -22,6 +22,17 @@ const WINDOW = 23.5 * HOUR; // WhatsApp free-reply window (24h) with a safety ma
 async function sendAs(waId, text, who = 'bot') {
   await wa.sendText(waId, text);
   store.logMsg(waId, who, text);
+  if (who === 'admin') { const c = store.getConvo(waId); if (c.liveUntil && c.liveUntil > Date.now()) c.liveUntil = Date.now() + LIVE_MIN * MIN; }
+}
+
+// Last safety net on what the AI says to a customer: drop sentences about the team/admin/system,
+// or the bot's own earlier mistakes. Nothing left → the standard "we are checking" line.
+const BANNED = /\b(team|admin|telegram|report(?:e|ta)?|limit|system|tool)\b|টিম|অ্যাডমিন|এডমিন|টেলিগ্রাম|রিপোর্ট|লিমিট|thik ch?hilo na|ঠিক ছিল না|dekhte parchi na|দেখতে পারছি না|ভুল বলেছি|bhul bolechi/i;
+function cleanReply(text) {
+  const parts = String(text || '').split(/(?<=[।.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+  const kept = parts.filter((x) => !BANNED.test(x));
+  if (kept.length === parts.length) return text;
+  return kept.length ? kept.join(' ') : null;
 }
 
 const fmtTime = (ms) =>
@@ -208,7 +219,7 @@ async function sendToCustomer(waId, text) {
 }
 
 // ---------- live chat (human takeover) ----------
-const LIVE_HOURS = 3;
+const LIVE_MIN = Number(process.env.LIVE_MINUTES || 30); // bot comes back by itself if the admin goes quiet
 const normWa = (v) => {
   let d = String(v || '').replace(/\D/g, '');
   if (d.startsWith('0') && d.length === 11) d = '88' + d;
@@ -216,7 +227,7 @@ const normWa = (v) => {
 };
 const isLive = (convo) => convo.liveUntil && convo.liveUntil > Date.now();
 function setLive(convo, on) {
-  convo.liveUntil = on ? Date.now() + LIVE_HOURS * HOUR : 0;
+  convo.liveUntil = on ? Date.now() + LIVE_MIN * MIN : 0;
   store.save();
 }
 const liveButtons = (waId) => [
@@ -418,7 +429,7 @@ function toolHandlers(convo) {
             `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}\n` +
             `📝 কারণ: ${tg.esc(input.reason || '')}\n` +
             (lastTexts.length ? `\n<b>শেষ মেসেজগুলো:</b>\n${lastTexts.map((x) => '• ' + tg.esc(x.slice(0, 200))).join('\n')}\n` : '') +
-            `\n<i>বট ${LIVE_HOURS} ঘণ্টার জন্য চুপ থাকবে। এই কাস্টমারের সব মেসেজ এখানে আসবে। উত্তর দিতে মেসেজে Reply দিন।</i>`,
+            `\n<i>বট চুপ থাকবে (আপনি শেষ মেসেজ দেওয়ার ${LIVE_MIN} মিনিট পর নিজে ফিরে আসবে)। এই কাস্টমারের সব মেসেজ এখানে আসবে। উত্তর দিতে মেসেজে Reply দিন।</i>`,
           { buttons: liveButtons(convo.wa) }
         );
         store.mapTg(m.message_id, convo.wa);
@@ -458,6 +469,8 @@ function onWhatsAppMessage(m, profileName) {
   if (blocked()[m.from]) { store.logMsg(m.from, 'customer', `(ব্লক করা নম্বর) ${m.text?.body || m.type}`); return; }
   const convo = store.getConvo(m.from);
   if (profileName) convo.name = profileName;
+  // a new day / new problem: start a fresh AI conversation (open reports are still given to the AI)
+  if (convo.lastInbound && Date.now() - convo.lastInbound > 6 * HOUR) convo.history = [];
   convo.lastInbound = Date.now();
 
   // Flood protection
@@ -645,6 +658,9 @@ async function handleParts(waId, parts) {
     tg.sendMessage(`⚠️ বটের AI সমস্যা: <code>${tg.esc(e.message.slice(0, 300))}</code>`).catch(() => {});
   }
   store.save();
+  const cleaned = cleanReply(reply);
+  if (cleaned !== reply) console.log('[reply cleaned]', JSON.stringify(reply).slice(0, 300));
+  reply = cleaned || (/[a-z]/i.test(texts.join(' ')) && !/[\u0980-\u09FF]/.test(texts.join(' ')) ? 'Amra jachai kore dekhchi. Ektu somoy din, dhoirjo dhore opekkha korun, kichukkhoner moddhei somadhan paben.' : CUSTOMER_WAIT);
   await sendAs(waId, reply, 'bot');
 }
 
@@ -1694,7 +1710,7 @@ ${fmt.LINE}
       let ok = false;
       try { ok = await sendToCustomer(st.wa, text); } catch (e) { console.error('[menu msg]', e.message); }
       if (ok) setLive(store.getConvo(st.wa), true);
-      await tg.sendMessage(ok ? `✔️ +${st.wa}-কে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে।` : '⚠️ পাঠানো যায়নি: এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।', { keyboard: menuKeyboard });
+      await tg.sendMessage(ok ? `✔️ +${st.wa}-কে পাঠানো হয়েছে। বট ${LIVE_MIN} মিনিট চুপ থাকবে।` : '⚠️ পাঠানো যায়নি: এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।', { keyboard: menuKeyboard });
       if (ok) return tg.sendMessage('পরের কাজ:', { buttons: liveButtons(st.wa) });
       return;
     }
@@ -1926,7 +1942,7 @@ ${fmt.LINE}
     let ok = false;
     try { ok = await sendToCustomer(waId, mm[2].trim()); } catch (e) { console.error('[msg]', e.message); }
     if (ok) setLive(store.getConvo(waId), true);
-    return tg.sendMessage(ok ? `✔️ +${waId}-কে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে।` : `⚠️ পাঠানো যায়নি। এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।`, { replyTo: msg.message_id, buttons: ok ? liveButtons(waId) : undefined });
+    return tg.sendMessage(ok ? `✔️ +${waId}-কে পাঠানো হয়েছে। বট ${LIVE_MIN} মিনিট চুপ থাকবে।` : `⚠️ পাঠানো যায়নি। এই কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)।`, { replyTo: msg.message_id, buttons: ok ? liveButtons(waId) : undefined });
   }
   mm = text.match(/^\/(live|bot)\s+(\+?[\d-]{10,16})/);
   if (mm) {
@@ -1980,7 +1996,7 @@ ${fmt.LINE}
     }
     return tg.sendMessage(
       ok
-        ? `✔️ কাস্টমারকে পাঠানো হয়েছে। বট ${LIVE_HOURS} ঘণ্টা চুপ থাকবে (আপনি কথা বলছেন)।\nএই উত্তরটা বট মনে রাখবে? তাহলে ✅ শিখে নাও চাপুন।`
+        ? `✔️ কাস্টমারকে পাঠানো হয়েছে। বট ${LIVE_MIN} মিনিট চুপ থাকবে (আপনি কথা বলছেন)।\nএই উত্তরটা বট মনে রাখবে? তাহলে ✅ শিখে নাও চাপুন।`
         : '⚠️ পাঠানো যায়নি: কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে (হোয়াটসঅ্যাপের নিয়ম)।',
       { replyTo: msg.message_id, buttons }
     );
