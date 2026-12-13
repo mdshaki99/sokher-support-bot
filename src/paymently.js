@@ -412,6 +412,30 @@ async function loadRoot(root, params) {
   return r;
 }
 
+// Exactly what the panel's Search button sends (from load_data_list in /admin/sms-data)
+async function smsDataList(html, trx) {
+  const csrfTag = html.match(/<input[^>]*name=["']csrf_token_default["'][^>]*>/i)?.[0];
+  if (csrfTag) jar.set('csrf_token', attr(csrfTag, 'value') || '');
+  // the "All" tab's data-type
+  const tabs = [...html.matchAll(/<[^>]*data-type=["']([^"']*)["'][^>]*>([\s\S]{0,80}?)</gi)].map((m) => [m[1], strip(m[2])]);
+  const allTab = tabs.find(([, t]) => /^all$/i.test(t))?.[0];
+  const tabValues = [...new Set([allTab, 'all', '', 'All'].filter((v) => v !== undefined))];
+  let info = '';
+  for (const tab of tabValues) {
+    recipe = {
+      url: BASE + '/admin/dashboard', type: 'POST', headers: [],
+      pairs: [['action', 'sms-data-list'], ['csrf_token', '{CSRF}'], ['search_input', '{TRX}'], ['show_limit', '20'], ['tabType', tab],
+        ['page', '1'], ['filter_status', ''], ['filter_start', ''], ['filter_end', ''], ['show_unfiltered', '0']],
+    };
+    const r = await viaRecipe(trx);
+    info = `tabType="${tab}" (ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}) → ${r.raw}`;
+    if (r.found) return { match: r.m };
+    if (r.ok && (tab === allTab || r.count > 0)) return { answered: true, info }; // valid answer from the All tab → TrxID really isn't there
+  }
+  recipe = null;
+  return { info };
+}
+
 async function viaRecipe(trx) {
   if (!recipe) return null;
   const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v])).toString();
@@ -422,8 +446,10 @@ async function viaRecipe(trx) {
   try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
   const m = rowFromJson(r.html, trx) || (r.html.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(r.html.replace(/\\"/g, '"').replace(/\\\//g, '/'), trx) : null);
   if (m && !m.headers?.length) m.headers = recipe.headers;
-  // recipe answered normally but no row → TrxID really not there
-  return { found: Boolean(m), m, url: recipe.url };
+  let ok = false, count = -1;
+  try { const j = JSON.parse(r.html); ok = String(j.status) === 'true'; count = Array.isArray(j.response) ? j.response.length : -1; } catch {}
+  const raw = `${r.status} ${strip(r.html).replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 160)}`;
+  return { found: Boolean(m), m, url: recipe.url, ok, count, raw };
 }
 
 async function searchViaRoot(trx) {
@@ -457,6 +483,11 @@ async function searchViaRoot(trx) {
   // The Search button calls load_data_list(1): read that function and call its AJAX the same way
   const fnAt = base.html.search(/function\s+load_data_list\s*\(/);
   const fn = fnAt >= 0 ? base.html.slice(fnAt, fnAt + 3000) : '';
+  if (/sms-data-list/.test(fn)) {
+    const exact = await smsDataList(base.html, trx).catch((e) => ({ err: e.message }));
+    if (exact?.match) return { ...exact.match, url: BASE + '/admin/sms-data' };
+    if (exact?.answered) return { notFound: true, answered: true, note: exact.info };
+  }
   if (fn) {
     const r2 = await callDataList(fn, base.html, trx).catch((e) => ({ err: e.message }));
     if (r2?.match) return { ...r2.match, url: r2.url };
@@ -603,13 +634,13 @@ export async function lookup(trxRaw) {
       if (recipe) {
         const fr = await viaRecipe(trx);
         if (fr?.found) return { ok: true, found: true, url: fr.url, headers: fr.m.headers, cells: fr.m.cells, mark: guessStatus(fr.m.cells.join(' ')) };
-        if (fr) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+        if (fr?.ok) return { ok: true, found: false, tried: ['Stored Data (All)'] };
       }
       const tried = [];
       const ajaxNotes = [];
       const viaRoot = await searchViaRoot(trx).catch((e) => ({ notFound: true, note: e.message }));
       if (!viaRoot.notFound) return { ok: true, found: true, url: viaRoot.url, headers: viaRoot.headers, cells: viaRoot.cells, mark: guessStatus(viaRoot.cells.join(' ')) };
-      if (recipe) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+      if (recipe || viaRoot.answered) return { ok: true, found: false, tried: ['Stored Data (All)'] };
       ajaxNotes.push('▶ root: ' + viaRoot.note);
       // the panel loads pages via POST / — old page guessing only wastes time then
       if (rootName) return { ok: true, found: false, tried: ['sms-data'], diag: ajaxNotes.join('\n') };

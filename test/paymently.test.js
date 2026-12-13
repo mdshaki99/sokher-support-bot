@@ -13,13 +13,19 @@ const server = http.createServer((req, res) => {
     if (u.pathname === '/assets/js/app.js') return res.end(`$.post('/author', data, r => { document.cookie='session_token='+r.session_token; location=r.target })`);
     if (u.pathname === '/author') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const p = new URLSearchParams(b); const good = p.get('username') === 'owner' && p.get('password') === 'pw' && p.get('csrf_token') === 'c1'; res.end(good ? '{"status":"true","target":"admin\\/dashboard","session_token":"s3ss10n","csrf_token":"abcdef0123456789abcdef"}' : '{"status":"false"}'); }); return; }
     if (!ok) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
-    if (u.pathname === "/admin/dashboard") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
-    if (u.pathname === '/' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+    if (u.pathname === "/admin/dashboard" && req.method === "GET") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
+    if ((u.pathname === '/' || (process.env.REAL && u.pathname === '/admin/dashboard')) && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
       const p = new URLSearchParams(b); const prm = JSON.parse(p.get('params') || '{}');
       if (p.get('action') === 'sms-data-list') {
+        if (process.env.REAL) {
+          const good = p.get('csrf_token') === 'k9' && p.get('tabType') === 'all' && p.get('filter_start') === '' && p.get('filter_end') === '';
+          const rows = good && p.get('search_input') === 'BKA1B2C3D4' ? [{ id: 5, payment_method: 'bKash', mobile_number: '01345049768', transaction_id: 'BKA1B2C3D4', amount: '620.00', balance: '24169.00', status: 'approved' }] : [];
+          return res.end(JSON.stringify(good ? { status: 'true', csrf_token: 'k9', response: rows } : { status: 'false', message: 'bad', csrf_token: 'k9' }));
+        }
         const ok = p.get('search') === 'BKA1B2C3D4' && p.get('status') === '' && p.get('csrf_token') === 'k9';
         return res.end(JSON.stringify({ status: 'true', csrf_token: 'k9', html: ok ? '<tr><td>bKash</td><td>BKA1B2C3D4</td><td>BDT 620.00</td><td>Approved</td></tr>' : '<tr><td>No data</td></tr>' }));
       }
+      if (process.env.REAL && p.get('root') === 'sms-data') return res.end(`<h3>SMS Datas</h3><input type="hidden" name="csrf_token_default" value="k9"><ul id="statusTabs"><li><a class="nav-link active" data-type="approved">Approved</a></li><li><a class="nav-link" data-type="all">All</a></li></ul><input class="search_input" placeholder="Search invoice or phone..."><script>function load_data_list(page = 1){ $.ajax({ type: 'POST', url: 'https://paymently.space/admin/dashboard', data: {action: "sms-data-list", csrf_token: csrf_token_default}})}</script>`);
       if (p.get('root') !== 'sms-data') return res.end('<div>404</div>');
       if (process.env.LDL) return res.end(`<h3>SMS Datas</h3><input type="hidden" name="csrf_token_sms" value="k9"><input class="search_input" placeholder="Search invoice or phone..."><button onclick="load_data_list(1)">Search</button><table><thead><tr><th>Gateway</th><th>Transaction ID</th><th>Amount</th><th>Status</th></tr></thead><tbody id="list"></tbody></table>
         <script>let status_filter='';function load_data_list(page){ let search = $('.search_input').val(); $.ajax({ type: 'POST', url: '/', data: {action: "sms-data-list", page: page, search: search, status: status_filter, csrf_token: $('input[name="csrf_token_sms"]').val()}, dataType:'json', success: function(r){} }); }</script>`);
