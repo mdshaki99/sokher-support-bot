@@ -11,6 +11,7 @@ const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Geck
 const SESSION_MS = 20 * 60 * 1000;
 
 let jar = new Map();
+let authHeaders = {};
 let loggedInAt = 0;
 let lastListPage = ''; // remembered page where a TrxID was found
 let loginPromise = null;
@@ -34,7 +35,7 @@ async function http(url, opts = {}, hops = 0) {
   const res = await fetch(url, {
     ...opts,
     redirect: 'manual',
-    headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', Cookie: cookieHeader(), ...(opts.headers || {}) },
+    headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', Cookie: cookieHeader(), ...authHeaders, ...(opts.headers || {}) },
     signal: AbortSignal.timeout(20000),
   });
   keepCookies(res);
@@ -59,7 +60,7 @@ export const diagnostics = () => lastDiag;
 let protectedPaths = ['/dashboard'];
 async function findProtected() {
   const out = [];
-  for (const path of ['/dashboard', '/home', '/admin', '/user/dashboard', '/panel', '/merchant/dashboard']) {
+  for (const path of ['/admin/dashboard', '/dashboard', '/admin', '/home', '/user/dashboard', '/panel']) {
     const r = await http(BASE + path).catch(() => null);
     if (r && (looksLikeLogin(r.html) || /\/login/.test(r.url))) out.push(path);
   }
@@ -72,6 +73,17 @@ async function sessionWorks() {
     if (r && r.status < 400 && !looksLikeLogin(r.html) && !/\/login/.test(r.url)) return r;
   }
   return null;
+}
+
+async function scriptSources(html, from) {
+  let all = html;
+  const srcs = [...html.matchAll(/<script[^>]+src\s*=\s*["']([^"']+)["']/gi)].map((m) => new URL(m[1], from))
+    .filter((u) => u.origin === new URL(BASE).origin && !/jquery|bootstrap|vendor/i.test(u.pathname)).slice(0, 10);
+  for (const u of srcs) {
+    const r = await http(u.href).catch(() => null);
+    if (r && r.status < 400) all += '\n' + r.html;
+  }
+  return all;
 }
 
 // collect endpoints that scripts use for login (AJAX logins)
@@ -96,8 +108,9 @@ async function scriptEndpoints(html, from) {
 
 async function doLogin() {
   jar = new Map();
+  authHeaders = {};
   const diag = [];
-  const hide = (t) => (PASS ? t.split(PASS).join('***') : t);
+  const hide = (t) => (PASS ? t.split(PASS).join('***') : t).replace(/[a-f0-9]{16,}/gi, '•••');
   try {
     const page = await http(`${BASE}/login`);
     diag.push(`login পেজ: ${page.status} "${titleOf(page.html)}"`);
@@ -156,10 +169,32 @@ async function doLogin() {
         }).catch((e) => ({ url: t.url, status: 0, html: e.message }));
         const snippet = hide(strip(res.html)).slice(0, 160);
         diag.push(`POST ${t.url.replace(BASE, '')}: ${res.status} → ${res.url.replace(BASE, '') || '/'} | ${snippet}`);
-        // JSON with a redirect link?
-        const redirect = res.html.match(/"(?:redirect|url|location|redirect_url)"\s*:\s*"([^"]+)"/i)?.[1];
-        if (redirect) await http(new URL(redirect.replace(/\\\//g, '/'), BASE).href).catch(() => {});
-        const ok = prot.length
+        // JSON answer: {"status":"true","target":"admin/dashboard","session_token":"…","csrf_token":"…"}
+        let json = null;
+        try { json = JSON.parse(res.html); } catch {}
+        if (json && typeof json === 'object') {
+          for (const [k, v] of Object.entries(json)) {
+            if (typeof v === 'string' && /token|session|auth/i.test(k)) jar.set(k, v);
+          }
+          if (json.session_token) authHeaders = { 'X-Session-Token': json.session_token, ...(json.csrf_token ? { 'X-CSRF-TOKEN': json.csrf_token } : {}) };
+        }
+        const redirect = json?.target || json?.redirect || json?.url || json?.redirect_url ||
+          res.html.match(/"(?:redirect|url|location|redirect_url|target)"\s*:\s*"([^"]+)"/i)?.[1];
+        if (redirect) {
+          const tu = new URL(String(redirect).replace(/\\\//g, '/'), BASE + '/');
+          if (tu.origin === new URL(BASE).origin) {
+            if (!protectedPaths.includes(tu.pathname)) protectedPaths.unshift(tu.pathname);
+            const tr = await http(tu.href).catch(() => null);
+            diag.push(`target ${tu.pathname}: ${tr?.status} → ${tr?.url.replace(BASE, '')} "${tr ? titleOf(tr.html) : ''}"`);
+            if (tr && tr.status < 400 && !looksLikeLogin(tr.html) && !/\/login/.test(tr.url)) {
+              loggedInAt = Date.now();
+              lastDiag = diag.join('\n');
+              return tr;
+            }
+          }
+        }
+        const jsonOk = json && /^(true|success|ok|1)$/i.test(String(json.status ?? json.success ?? ''));
+        const ok = (prot.length || jsonOk || redirect)
           ? await sessionWorks()
           : (!looksLikeLogin(res.html) && !/\/login/.test(res.url) && res.status < 400 && !/"(status|success)"\s*:\s*("error"|false)/i.test(res.html) ? res : null);
         if (ok) {
@@ -169,9 +204,12 @@ async function doLogin() {
         }
       }
     }
+    const js = await scriptSources(page.html, page.url);
+    const i = js.search(/session_token/);
+    if (i >= 0) diag.push(`JS: ${js.slice(Math.max(0, i - 150), i + 250).replace(/\s+/g, ' ')}`);
     throw new Error('লগইন হয়নি');
   } catch (e) {
-    lastDiag = diag.join('\n');
+    lastDiag = diag.join('\n').replace(/[a-f0-9]{16,}/gi, '•••');
     console.error('[paymently login]\n' + lastDiag);
     throw e;
   }
@@ -384,7 +422,7 @@ export async function lookup(trxRaw) {
       let lists = [];
       if (SEARCH_URL) lists.push(SEARCH_URL);
       if (lastListPage) lists.push(lastListPage);
-      const home = loginRes || (await http(`${BASE}/dashboard`));
+      const home = loginRes || (await http(BASE + (protectedPaths[0] || '/dashboard')));
       if (looksLikeLogin(home.html)) throw Object.assign(new Error('session'), { relogin: true });
       lists.push(...discoverLists(home.html, home.url));
       lists.push(...['/admin/stored-data', '/admin/stored_data', '/stored-data', '/store-data', '/store_data', '/storedata', '/store/data', '/stored-data', '/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));

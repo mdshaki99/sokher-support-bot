@@ -7,6 +7,17 @@ const server = http.createServer((req, res) => {
   const cookie = req.headers.cookie || '';
   const authed = cookie.includes('sess=ok');
   const AJAX = process.env.MODE === 'ajax';
+  if (process.env.MODE === 'author') {
+    const ok = /session_token=s3ss10n/.test(cookie);
+    if (u.pathname === '/login') return res.end(`<title>Login - Paymently</title><form><input type="hidden" name="action" value="login"><input type="hidden" name="csrf_token" value="c1"><input type="text" name="username"><input type="password" name="password"></form><script src="/assets/js/app.js"></script>`);
+    if (u.pathname === '/assets/js/app.js') return res.end(`$.post('/author', data, r => { document.cookie='session_token='+r.session_token; location=r.target })`);
+    if (u.pathname === '/author') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const p = new URLSearchParams(b); const good = p.get('username') === 'owner' && p.get('password') === 'pw' && p.get('csrf_token') === 'c1'; res.end(good ? '{"status":"true","target":"admin\\/dashboard","session_token":"s3ss10n","csrf_token":"abcdef0123456789abcdef"}' : '{"status":"false"}'); }); return; }
+    if (!ok) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
+    if (u.pathname === '/admin/dashboard') return res.end(`<a href="/admin/stored-data">Stored Data</a>`);
+    if (u.pathname === '/admin/stored-data') return res.end(`<script>$('#t').DataTable({ajax:{url:"/admin/stored-data/datatable"}})</script>`);
+    if (u.pathname === '/admin/stored-data/datatable') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: (u.searchParams.get('search') === 'BKA1B2C3D4' && u.searchParams.get('status') === 'all') ? [{ gateway: 'bKash', transaction_id: 'BKA1B2C3D4', amount: 'BDT 620.00', status: 'Approved' }] : [] })); }
+    res.statusCode = 404; return res.end();
+  }
   if (AJAX && u.pathname === '/login' && req.method === 'GET') {
     res.setHeader('Set-Cookie', ['PHPSESSID=guest; path=/']);
     return res.end(`<title>Login - Paymently</title><form id="f"><input type="text" id="username"><input type="password" id="password"><button>Sign in</button></form><script src="/assets/js/auth.js"></script>`);
@@ -83,9 +94,9 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 let r = await pm.lookup('BKA1B2C3D4');
 assert(r.ok && r.found, JSON.stringify(r));
 if (!process.env.MODE) assert.deepStrictEqual(r.cells, ['BKA1B2C3D4', '590.00', '01711111111', 'bKash', 'Completed']); else if (process.env.MODE === 'ajax') assert.match(r.url, /store-data/);
-if (process.env.MODE !== 'dt') assert.equal(r.mark, '✅'); else assert.deepStrictEqual(r.headers, ['gateway', 'mobile_number', 'transaction_id', 'amount', 'status']);
+if (process.env.MODE !== 'dt') assert.equal(r.mark, '✅'); if (process.env.MODE === 'dt') assert.deepStrictEqual(r.headers, ['gateway', 'mobile_number', 'transaction_id', 'amount', 'status']);
 console.log(pm.formatResult('BKA1B2C3D4', r, esc));
-if (process.env.MODE !== 'dt') { r = await pm.lookup('BKZZZZ9999'); assert(r.found && r.mark === '⏳'); }
+if (!['dt', 'author'].includes(process.env.MODE)) { r = await pm.lookup('BKZZZZ9999'); assert(r.found && r.mark === '⏳'); }
 r = await pm.lookup('NOTHERE123');
 assert(r.ok && !r.found);
 console.log(pm.formatResult('NOTHERE123', r, esc));
