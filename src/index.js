@@ -707,7 +707,7 @@ async function onTelegramUpdate(u) {
   }
   if (text === MENU.order) {
     adminState.set(msg.chat.id, { step: 'order', at: Date.now() });
-    return tg.sendMessage('📦 TrxID লিখে পাঠান। ওয়েবসাইটে কোন ইউজারের ডিপোজিট আর তার অর্ডার কী অবস্থায় আছে দেখাব।\n<i>(অর্ডার নম্বর দিলেও হবে, যেমন 61705)</i>', { keyboard: cancelKeyboard });
+    return tg.sendMessage('📦 TrxID লিখে পাঠান। ওই TrxID-র অর্ডারটা কী অবস্থায় আছে দেখাব।\n<i>(অর্ডার নম্বর দিলেও হবে, যেমন 61705)</i>', { keyboard: menuKeyboard });
   }
   if (text === MENU.queue) text = '/queue';
   if (text === MENU.check) {

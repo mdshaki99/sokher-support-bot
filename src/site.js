@@ -290,17 +290,24 @@ export const panelUrl = (path = '') => `${BASE}${PANEL}${path}`;
 // TrxID → the ONE order made with it.
 // 1) orders whose page contains the TrxID (direct-payment orders)
 // 2) otherwise: the deposit's user → their order with the same amount (wallet top-up then order)
+async function depositInfo(trx) {
+  const deps = await depositByTrx(trx).catch(() => []);
+  return { deposit: deps[0] || null, depositCount: deps.length };
+}
+
 export async function orderByTrx(trx) {
   const up = trx.toUpperCase();
   const cands = (await orders({ search: trx }).catch(() => [])).slice(0, 4);
   for (const c of cands) {
     if (!c._id) continue;
     const r = await get(`${PANEL}/orders/${c._id}/edit`).catch(() => null);
-    if (r && r.html.toUpperCase().includes(up)) return { how: 'trx', order: await order(c._id), row: c };
+    // only the visible text — the page's hidden data also holds the search URL with the TrxID
+    const visible = strip(r?.html.match(/<main[\s\S]*?<\/main>/i)?.[0] || '').toUpperCase();
+    if (visible.includes(up)) return { how: 'trx', order: await order(c._id), row: c, ...(await depositInfo(trx)) };
   }
-  const deps = await depositByTrx(trx);
-  if (!deps.length) return { how: 'none' };
-  const d = deps[0];
+  const { deposit: d, depositCount } = await depositInfo(trx);
+  if (!d) return { how: 'none' };
+  const deps = { length: depositCount };
   const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
   const list = d.User ? await orders({ search: d.User }).catch(() => []) : [];
   const same = list.find((o) => Math.abs(num(o.Amount) - num(d.Amount)) < 1);
