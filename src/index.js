@@ -613,7 +613,7 @@ async function epsAnswer(answer) {
   try {
     const r = await eps.finishLogin(answer);
     await tg.editMessage(wait.message_id, `✅ EPS-এ লগইন হয়েছে (${tg.esc(r.title)})\n🔎 প্যানেল দেখছি…`).catch(() => {});
-    await sendChunks('🏦 <b>EPS প্যানেল</b> (এটা কপি করে আমাকে দিন)', await eps.explore());
+    await sendChunks('🏦 <b>EPS প্যানেল</b> (এটা কপি করে আমাকে দিন)', r.title === 'EPS API' ? await eps.apiExplore() : await eps.explore());
   } catch (e) {
     await tg.editMessage(wait.message_id, `❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`).catch(() => {});
   }
@@ -976,7 +976,7 @@ async function onTelegramUpdate(u) {
   if (epsM) {
     if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
     if (epsM[1] === 'login' || !eps.isLoggedIn()) return epsLogin(msg.chat.id);
-    try { return sendChunks('🏦 <b>EPS প্যানেল</b>', await eps.explore(epsM[1])); }
+    try { return sendChunks('🏦 <b>EPS প্যানেল</b>', await eps.apiExplore().catch((e) => (e.needLogin ? eps.explore(epsM[1]) : Promise.reject(e)))); }
     catch (e) { if (e.needLogin) return epsLogin(msg.chat.id); return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }
   }
   const balM = text.match(/^\/balance(?:@\w+)?\s*([\s\S]*)$/);

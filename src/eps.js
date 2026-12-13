@@ -10,9 +10,11 @@ let jar = new Map();
 let loggedIn = false;
 let pending = null; // { page, form, action, captchaName, question, imageUrl, at }
 let lastHome = null;
+let api = null; // { base, jwt, js } for the Angular app's API
+const softHide = (t) => (PASS ? String(t).split(PASS).join('***') : String(t)).replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '•JWT•');
 
 export const configured = () => Boolean(LOGIN_URL && USER && PASS);
-export const isLoggedIn = () => loggedIn;
+export const isLoggedIn = () => loggedIn || Boolean(api?.jwt);
 export const waitingForCaptcha = () => Boolean(pending && Date.now() - pending.at < 10 * 60e3);
 
 const origin = () => new URL(LOGIN_URL).origin;
@@ -58,6 +60,8 @@ export async function startLogin() {
   const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
   const form = forms.find((f) => /type\s*=\s*["']?password/i.test(f));
   if (!form) {
+    const viaApi = await apiCaptcha(page).catch((e) => ({ err: e }));
+    if (viaApi && !viaApi.err) return viaApi;
     // Probably a JavaScript app: show what the page is made of
     const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]).slice(0, 8);
     let js = '';
@@ -85,7 +89,7 @@ export async function startLogin() {
       ...around('environment', 1, 50, 500).map((x) => `ENV … ${x}`),
     ];
     const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nকোড থেকে:\n${apis.join('\n') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
-    throw Object.assign(new Error('লগইন ফর্ম পাওয়া যায়নি'), { diag: hide(diag) });
+    throw Object.assign(new Error('লগইন ফর্ম/ক্যাপচা পাওয়া যায়নি'), { diag: softHide(`${viaApi?.err?.message || ''}\n${viaApi?.err?.diag || ''}\n${diag}`) });
   }
   const inputs = form.match(/<input[^>]*>/gi) || [];
   // captcha input = a text/number field that isn't the username
@@ -114,6 +118,7 @@ export async function finishLogin(answer) {
   if (!pending) throw new Error('আগে লগইন শুরু করুন');
   const p = pending;
   pending = null;
+  if (p.api) return apiLogin(p, answer);
   const body = new URLSearchParams();
   let userSet = false;
   for (const t of p.inputs) {
@@ -173,4 +178,69 @@ export async function explore(path = '') {
     out += `\n\n▶ ${partner ? partner[0] : path} (${pg.url.replace(origin(), '')}) "${titleOf(pg.html)}"\n${forms.join('\n') || 'ফর্ম নেই'}\nকলাম: ${heads.join(', ') || '-'}\nAJAX: ${ajax.join(', ') || '-'}\nলেখা: ${strip(pg.html).slice(0, 600)}`;
   }
   return hide(out);
+}
+
+
+// ---------------- Angular app API (merchant.eps.com.bd) ----------------
+async function appJs(page) {
+  const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => new URL(m[1], page.url).href);
+  let js = '';
+  for (const src of scripts.filter((x) => /main|chunk|app/i.test(x)).slice(0, 4)) {
+    const r = await http(src).catch(() => null);
+    if (r?.html) js += r.html + '\n';
+  }
+  return js;
+}
+
+async function jsonReq(url, opts = {}) {
+  const r = await fetch(url, {
+    ...opts,
+    headers: { 'User-Agent': UA, Accept: 'application/json, text/plain, */*', Origin: origin(), Referer: origin() + '/', ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(api?.jwt ? { Authorization: `Bearer ${api.jwt}` } : {}), ...(opts.headers || {}) },
+    signal: AbortSignal.timeout(20000),
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+}
+
+async function apiCaptcha(page) {
+  const js = await appJs(page);
+  // candidate API bases: from the app code, plus the usual ones
+  const fromJs = [...new Set([...js.matchAll(/["'`](https?:\/\/[^"'`\s$]{6,100}?\/(?:api\/?)?)["'`]/g)].map((m) => m[1]))]
+    .filter((u) => !/fileserver|custommersupport|pg\.eps|emi\.eps|w3\.org|schemas|example|qrserver|frankfurter/i.test(u));
+  const bases = [...new Set([process.env.EPS_API_BASE, ...fromJs, `${origin()}/api/`, `${origin()}/`, 'https://merchantapi.eps.com.bd/api/', 'https://merchantapi.eps.com.bd/', 'https://api.eps.com.bd/api/'].filter(Boolean).map((b) => (b.endsWith('/') ? b : b + '/')))];
+  const tried = [];
+  for (const base of bases) {
+    const r = await jsonReq(base + 'Auth/captcha').catch((e) => ({ status: 0, text: e.message }));
+    tried.push(`${base}Auth/captcha → ${r.status} ${String(r.text || '').slice(0, 60).replace(/\s+/g, ' ')}`);
+    const c = r.json?.data || r.json;
+    if (c && c.a !== undefined && c.b !== undefined && c.token) {
+      api = { base, jwt: null, js };
+      pending = { api: true, token: c.token, at: Date.now() };
+      return { question: `${c.a} + ${c.b} = ?`, image: null, diag: `API: ${base}` };
+    }
+  }
+  throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nhttp-wrapper: ${(js.match(/Get\(\w+(?:,\w+)?\)\{[^}]{0,220}/) || [''])[0]}` });
+}
+
+async function apiLogin(p, answer) {
+  const body = { userName: USER, password: PASS, name: USER, email: USER, phoneNumber: '', role: 'SystemMerchant', captchaAnswer: Number(String(answer).trim()), captchaToken: p.token };
+  const r = await jsonReq(api.base + 'Auth/GetToken', { method: 'POST', body: JSON.stringify(body) });
+  const j = r.json?.data || r.json || {};
+  if (j.requiresTwoFactor) throw new Error('EPS 2-factor কোড চাইছে — এটা এখনো বানানো হয়নি, আমাকে জানান');
+  if (!j.jwtToken) throw new Error(`লগইন হয়নি (HTTP ${r.status}): ${softHide(r.text).slice(0, 160)}`);
+  api.jwt = j.jwtToken;
+  loggedIn = true;
+  return { title: 'EPS API', url: api.base };
+}
+
+// After login: which API paths deal with transactions? (non-secret path names from the app code)
+export async function apiExplore() {
+  if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  const js = api.js;
+  const paths = [...new Set([...js.matchAll(/\.(Get|Post|Put|get|post)\(\s*["'`]([A-Za-z][\w/-]{3,90})["'`]/g)].map((m) => `${m[1].toUpperCase()} ${m[2]}`))];
+  const tx = paths.filter((p) => /transaction|partner|report|search|trx/i.test(p));
+  const ctx = [...js.matchAll(/partnerTransactionId/g)].slice(2, 4).map((m) => js.slice(m.index - 300, m.index + 200).replace(/\s+/g, ' '));
+  return softHide(`API: ${api.base}\nলেনদেনের API:\n${tx.join('\n') || '-'}\n\nসব API (${paths.length}):\n${paths.slice(0, 60).join(', ')}\n\nPARTNER ব্যবহার:\n${ctx.join('\n---\n')}`);
 }
