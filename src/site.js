@@ -297,6 +297,12 @@ async function tableQuery(path, { search = '', filters = {} } = {}) {
   return rows(html);
 }
 
+// Wallet transactions that mention an order (e.g. "Order ID: 59296" refund)
+export async function transactionsForOrder(id) {
+  const sid = String(id).replace(/\D/g, '');
+  return (await tableQuery('/transactions', { search: sid })).filter((x) => new RegExp(`\\b${sid}\\b`).test(Object.values(x).join(' ')));
+}
+
 // Deposit by TrxID (Deposits table search)
 export async function depositByTrx(trx) {
   return (await tableQuery('/deposits', { search: trx })).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));

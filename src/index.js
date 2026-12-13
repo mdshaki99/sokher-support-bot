@@ -309,9 +309,25 @@ function toolHandlers(convo) {
         const users = await site.findUsers(String(input.support_pin || '').trim());
         if (users.length !== 1) return { ok: false, message: 'এই সাপোর্ট পিনে কোনো অ্যাকাউন্ট পাওয়া যায়নি। কাস্টমারকে পিনটা আবার মিলিয়ে দিতে বলো (প্রোফাইলে আছে)।' };
         const u = users[0];
-        const list = (await site.orders({ search: u.name }).catch(() => [])).filter((o) => !o.User || o.User === u.name).slice(0, 3);
+        const wantId = String(input.order_id || '').replace(/\D/g, '');
+        let list;
+        if (wantId) {
+          // one specific order: find it and make sure it belongs to THIS account
+          const rows = (await site.orders({ search: wantId }).catch(() => [])).filter((o) => String(o._id || o.ID) === wantId);
+          if (!rows.length) return { ok: true, message: `ওয়েবসাইটে #${wantId} নম্বরের কোনো অর্ডার পাওয়া যায়নি। কাস্টমারকে অর্ডার নম্বরটা আবার মিলিয়ে দেখতে বলো।` };
+          if (rows[0].User && rows[0].User !== u.name) return { ok: true, message: `#${wantId} অর্ডারটি এই সাপোর্ট পিনের অ্যাকাউন্টের নয়। যে অ্যাকাউন্ট দিয়ে অর্ডার করেছিল সেই অ্যাকাউন্টের সাপোর্ট পিন চাইবে। অন্য অ্যাকাউন্টের কোনো তথ্য বলবে না।` };
+          list = rows;
+        } else {
+          list = (await site.orders({ search: u.name }).catch(() => [])).filter((o) => !o.User || o.User === u.name).slice(0, 5);
+        }
         if (!list.length) return { ok: true, message: 'এই অ্যাকাউন্টে সাম্প্রতিক কোনো অর্ডার পাওয়া যায়নি।' };
         const orders = list.map((o) => ({ id: o._id || o.ID, product: o.Variation || o.Product, amount: o.Amount, status: o.Status }));
+        // cancelled orders: was the money returned to the wallet?
+        for (const o of orders.filter((x) => /cancel/i.test(x.status || '')).slice(0, 2)) {
+          const tx = await site.transactionsForOrder(o.id).catch(() => []);
+          const refund = tx.find((t) => /refund|return|cancel/i.test(Object.values(t).join(' ')));
+          o.refund = refund ? `টাকা ওয়ালেটে ফেরত দেওয়া হয়েছে (${Object.entries(refund).filter(([k]) => /amount/i.test(k)).map(([, v]) => v).join(' ') || ''})` : 'ফেরতের কোনো রেকর্ড পাওয়া যায়নি';
+        }
         // for orders that are not done, read WHY (Bot Processing Results on the order page)
         for (const o of orders.filter((x) => !/complete/i.test(x.status || '')).slice(0, 2)) {
           const d = await site.order(o.id).catch(() => null);
@@ -322,6 +338,12 @@ function toolHandlers(convo) {
           if (acc.length) o.customer_gave = Object.fromEntries(acc);
         }
         const hasProblem = orders.some((o) => o.problem || o.problem_note);
+        const cancelled = orders.filter((o) => /cancel/i.test(o.status || ''));
+        if (cancelled.some((o) => /পাওয়া যায়নি/.test(o.refund || ''))) {
+          tg.sendMessage(fmt.card('❌ <b>কাস্টমার বাতিল অর্ডারের খোঁজ নিচ্ছে — ফেরতের রেকর্ড নেই</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
+            cancelled.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.amount || '')}\n💸 ${tg.esc(o.refund)}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}`).join('\n')),
+            { buttons: cancelled.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]) }).catch(() => {});
+        }
         const stuck = orders.filter((o) => /looking|critical|hold|pending/i.test(o.status || ''));
         if (stuck.length && !convo._orderNoticeAt || (stuck.length && Date.now() - (convo._orderNoticeAt || 0) > 10 * MIN)) {
           convo._orderNoticeAt = Date.now();
@@ -332,7 +354,8 @@ function toolHandlers(convo) {
         return { ok: true, account: u.name, orders,
           how_to_answer: hasProblem
             ? 'অর্ডারে সমস্যা আছে (problem/problem_note)। ইংরেজি/টেকনিক্যাল লেখা কপি করবে না — সহজ বাংলায় ১-২ লাইনে কাস্টমারকে বোঝাবে কী সমস্যা আর তাকে কী করতে হবে। যেমন Invalid Player ID হলে: "আপনার দেওয়া Player ID (UID) সঠিক নয়, তাই অর্ডারটি আটকে আছে। ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID (৭-১৬ সংখ্যার) পাঠান।" customer_gave-এ তার দেওয়া তথ্য থাকলে সেটাও উল্লেখ করবে। "bot", "voucher", "stock", "refund the box" জাতীয় ভেতরের কথা বলবে না। কাস্টমার সঠিক তথ্য দিলে order_fix টুল কল করবে।'
-            : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।' };
+            : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।',
+          cancelled_note: cancelled.length ? 'বাতিল অর্ডার: refund-এ টাকা ফেরত দেওয়া হয়েছে লেখা থাকলে বলবে টাকা ওয়ালেটে ফেরত গেছে, ব্যালেন্স দেখে নিতে। ফেরতের রেকর্ড না থাকলে বলবে "আমরা যাচাই করে দেখছি, একটু অপেক্ষা করুন" (টিমকে আগেই জানানো হয়েছে)। problem থাকলে বাতিলের কারণ সহজ বাংলায় বলবে।' : undefined };
       } catch (e) {
         console.error('[check_order]', e.message);
         return { ok: false, message: 'এখন অর্ডার দেখা যাচ্ছে না — কাস্টমারকে বলো একটু পর আবার জিজ্ঞেস করতে।' };
