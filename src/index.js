@@ -885,7 +885,10 @@ const menuKeyboard = {
   input_field_placeholder: 'মেনু থেকে বেছে নিন…',
 };
 const cancelKeyboard = { keyboard: [[{ text: MENU.cancel, style: 'danger' }]], resize_keyboard: true };
-const adminState = new Map(); // chatId -> { step, wa, at }
+const adminState = (() => { // chatId -> { step, wa, at } — keys always as text (number vs string ids broke the EPS captcha)
+  const m = new Map();
+  return { get: (k) => m.get(String(k)), set: (k, v) => m.set(String(k), v), delete: (k) => m.delete(String(k)), has: (k) => m.has(String(k)) };
+})();
 
 const BOT_COMMANDS = [
   { command: 'menu', description: 'মেনু দেখাও' },
@@ -992,6 +995,11 @@ async function onTelegramUpdate(u) {
     return tg.sendMessage(`এই চ্যাটের ID: <code>${msg.chat.id}</code>${msg.from ? `\nআপনার ইউজার ID: <code>${msg.from.id}</code>` : ''}`, { chatId: msg.chat.id });
   }
   if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+
+  if (/^\d{1,3}$/.test(text) && eps.waitingForCaptcha()) {
+    adminState.delete(msg.chat.id);
+    return epsAnswer(text);
+  }
 
   // ----- menu buttons & step-by-step inputs -----
   if (text === MENU.cancel) {
