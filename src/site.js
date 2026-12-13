@@ -475,5 +475,28 @@ export async function orderDebug(id) {
     const htmlI = html.search(/Failure Reason|Bot Processing/);
     if (htmlI >= 0) out.push(`  HTML: ${html.slice(Math.max(0, htmlI - 400), htmlI + 600).replace(/\s+/g, ' ')}`);
   }
+  // the orders LIST: which row actions exist for this order (read-only look)
+  try {
+    const page = await get(`${PANEL}/orders`);
+    const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+    const { json } = await livewireCall(page.html, comp, { tableSearch: String(id) }, []);
+    const html = json?.components?.[0]?.effects?.html || '';
+    const ent = html.replace(/&#039;/g, "'").replace(/&quot;/g, '"');
+    const rowActs = [...new Set([...ent.matchAll(/mountTableAction\(\s*'([\w-]+)'\s*,\s*'?(\d+)'?/g)].filter((m) => m[2] === String(id)).map((m) => m[1]))];
+    const allActs = [...new Set([...ent.matchAll(/mountTableAction\(\s*'([\w-]+)'/g)].map((m) => m[1]))];
+    out.push(`▶ orders list: row actions for ${id}: ${rowActs.join(', ') || '-'} · all: ${allActs.join(', ') || '-'}`);
+    const links = [...new Set([...ent.matchAll(new RegExp(`href="([^"]*${String(id).replace(/\D/g, '')}[^"]*)"`, 'g'))].map((m) => m[1].replace(BASE, '')))].slice(0, 6);
+    out.push(`  links: ${links.join(' , ') || '-'}`);
+    const t = strip(html); const i = t.indexOf(String(id));
+    out.push(`  row text: ${i < 0 ? 'নেই' : t.slice(Math.max(0, i - 100), i + 400)}`);
+    // open (mount) only harmless view-type actions — they just open a popup, nothing is changed
+    const safe = rowActs.filter((a) => /view|detail|bot|result|process|log|info|show|report/i.test(a) && !/complete|cancel|delete|refund|retry|approve|reject|update|edit|status|mark|send|deliver|save/i.test(a));
+    for (const a of safe.slice(0, 3)) {
+      const r2 = await livewireCall(page.html, comp, { tableSearch: String(id) }, [{ path: '', method: 'mountTableAction', params: [a, String(id)] }]);
+      const h2 = r2.json?.components?.[0]?.effects?.html || '';
+      const t2 = strip(h2); const j = t2.search(/Failure Reason|Bot Processing|Additional Note/);
+      out.push(`  popup "${a}": ${j < 0 ? 'কারণ নেই' : t2.slice(Math.max(0, j - 50), j + 500)}`);
+    }
+  } catch (e) { out.push(`▶ orders list: ত্রুটি ${e.message}`); }
   return out.join('\n');
 }
