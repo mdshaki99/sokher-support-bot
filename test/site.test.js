@@ -41,7 +41,7 @@ const out = await site.explore();
 console.log(out);
 assert.match(out, /✓ ঢুকেছে/);
 if (process.env.MODE === 'site') { assert.match(out, /Admin Panel" বাটন → \/control-room/); assert.match(out, /5 \| Looking/); }
-else { assert.match(out, /Orders → \/admin\/orders/); assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/); }
+else { assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/); }
 assert.ok(!out.includes('pw'));
 server.close();
 console.log('site টেস্ট পাস ✅');

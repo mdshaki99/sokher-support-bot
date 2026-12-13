@@ -167,7 +167,16 @@ function tableSummary(html, rows = 3) {
   const actions = [...new Set([...html.matchAll(/mountTableAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
   const bulk = [...new Set([...html.matchAll(/mountTableBulkAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
   const filters = [...new Set([...html.matchAll(/tableFilters\.([\w.]+)/g)].map((m) => m[1]))].slice(0, 15);
-  return `কলাম: ${heads.join(', ')}\nসারি:\n${body.join('\n') || '-'}\nরো-অ্যাকশন: ${actions.join(', ') || '-'}\nবাল্ক: ${bulk.join(', ') || '-'}\nফিল্টার: ${filters.join(', ') || '-'}`;
+  const opts = [...html.matchAll(/<select[^>]*(status)[^>]*>([\s\S]*?)<\/select>/gi)]
+    .map((m) => [...m[2].matchAll(/<option[^>]*value=["']([^"']*)["'][^>]*>([\s\S]*?)<\/option>/gi)].map((o) => `${strip(o[2])}=${o[1]}`).join(', ')).filter(Boolean);
+  return `স্ট্যাটাস অপশন: ${opts.join(' / ') || '-'}\nকলাম: ${heads.join(', ')}\nসারি:\n${body.join('\n') || '-'}\nরো-অ্যাকশন: ${actions.join(', ') || '-'}\nবাল্ক: ${bulk.join(', ') || '-'}\nফিল্টার: ${filters.join(', ') || '-'}`;
+}
+
+function pageSummary(html) {
+  const actions = [...new Set([...html.matchAll(/mountAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
+  const labels = [...html.matchAll(/<button[^>]*wire:click=["'][^"']*mountAction\(\s*'([^']+)'[^>]*>([\s\S]*?)<\/button>/gi)].map((m) => `${m[1]}="${strip(m[2])}"`);
+  const main = html.match(/<main[\s\S]*?<\/main>/i)?.[0] || html;
+  return `অ্যাকশন বাটন: ${[...new Set(labels)].join(', ') || actions.join(', ') || '-'}\nলেখা: ${strip(main).slice(0, 900)}`;
 }
 
 // /site → what the bot sees (for building the next steps)
@@ -179,13 +188,21 @@ export async function explore(path = '') {
     if (l) diag = l.diag;
     const home = await http(BASE + PANEL);
     if (isLogin(home.html, home.url)) { loggedInAt = 0; throw new Error('সেশন শেষ, আবার চেষ্টা করুন'); }
-    const links = navLinks(home.html);
-    let out = `${diag.join('\n')}\n\nমেনু:\n${links.join('\n') || 'নেই'}`;
-    const target = path || links.map((x) => x.split(' → ')[1]).find((p) => /order/i.test(p));
-    if (target) {
+    let out = diag.join('\n');
+    const show = async (target) => {
       const p = await http(new URL(target, BASE).href);
-      out += `\n\n▶ ${target} (${p.status}, "${titleOf(p.html)}")\nLivewire: ${components(p.html).map((c) => c.name).join(', ')}\n${tableSummary(p.html)}`;
-    }
+      out += `\n\n▶ ${target} (${p.status}, "${titleOf(p.html)}")\n${/<table/i.test(p.html) ? tableSummary(p.html, 2) + '\n' : ''}${pageSummary(p.html)}`;
+      return p;
+    };
+    if (path) { await show(path); return hide(out); }
+    // orders list → one order's page → deposits list
+    const list = await http(`${BASE}${PANEL}/orders`);
+    out += `\n\n▶ ${PANEL}/orders\n${tableSummary(list.html, 2)}`;
+    const firstId = list.html.match(/<tbody[\s\S]*?<td[^>]*>[\s\S]*?(\d{3,})/)?.[1] ||
+      [...list.html.matchAll(new RegExp(`${PANEL}/orders/(\\d+)`, 'g'))][0]?.[1];
+    const viewLink = [...list.html.matchAll(new RegExp(`href=["'](${BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?(${PANEL}/orders/\\d+[^"']*)`, 'g'))][0]?.[2];
+    await show(viewLink || `${PANEL}/orders/${firstId}`);
+    await show(`${PANEL}/deposits`);
     return hide(out);
   } catch (e) {
     loggedInAt = 0;
