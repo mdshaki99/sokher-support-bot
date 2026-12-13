@@ -3,7 +3,26 @@ import http from 'node:http';
 import assert from 'node:assert';
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 let BAL = '50.00';
+const LIST = ['/admin/users', '/admin/deposits', '/admin/transactions', '/admin/orders'];
+let lastCookie = '';
+// Render a list page the same way for GET ?params and for Livewire updates
+function renderVia(path, params) {
+  return new Promise((resolve) => {
+    const fake = { url: `${path}?${new URLSearchParams(params)}`, method: 'GET', headers: { cookie: lastCookie }, on() {} };
+    const out = { statusCode: 200, setHeader() {}, end: (b) => resolve(String(b || '')) };
+    handler(fake, out);
+  });
+}
 const server = http.createServer((req, res) => {
+  if (LIST.includes(new URL(req.url, 'http://x').pathname) && req.method === 'GET' && !req.url.includes('?')) {
+    lastCookie = req.headers.cookie || '';
+    const name = 'app.filament.resources.x.pages.list-' + req.url.split('/').pop();
+    const snap = JSON.stringify({ data: {}, memo: { name, path: req.url } });
+    return handler(req, { ...res, statusCode: 200, setHeader: res.setHeader.bind(res), end: (b) => res.end(`<meta name="csrf-token" content="tok"><div wire:snapshot="${esc(snap)}" wire:id="L1">${b}</div>`) });
+  }
+  return handler(req, res);
+});
+function handler(req, res) {
   const u = new URL(req.url, 'http://x');
   const authed = (req.headers.cookie || '').includes('laravel_session=ok');
   if (process.env.MODE === 'site') {
@@ -23,6 +42,14 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/livewire/update' && req.method === 'POST') {
     let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
       const j = JSON.parse(b); const up = j.components[0].updates;
+      const memo = JSON.parse(j.components[0].snapshot).memo || {};
+      if (/pages\.list-/.test(memo.name || '')) {
+        const params = {};
+        if (up.tableSearch) params.tableSearch = up.tableSearch;
+        if (up['tableFilters.status.value']) params['tableFilters[status][value]'] = up['tableFilters.status.value'];
+        lastCookie = req.headers.cookie || '';
+        return renderVia(memo.path, params).then((html) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ components: [{ snapshot: '{}', effects: { html } }] })); });
+      }
       if (j.components[0].calls[0].method === 'save') {
         if (j._token === 'tok' && /laravel_session=ok/.test(req.headers.cookie || '') && up['data.balance']) BAL = up['data.balance'];
         res.setHeader('Content-Type', 'application/json');
@@ -44,7 +71,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/admin/orders' && (u.searchParams.get('tableSearch') || u.searchParams.get('tableFilters[status][value]'))) return res.end(`logout<table><thead><tr><th>ID</th><th>User</th><th>Amount</th><th>Status</th></tr></thead><tbody><tr><td><a href="/admin/orders/991/edit">991</a></td><td>TOHA FF</td><td>620.00</td><td>LOOKING BY ADMIN</td></tr></tbody></table>`);
   if (u.pathname === '/admin/orders') return res.end(`<title>Orders</title>logout<table><thead><tr><th>ID</th><th>Status</th></tr></thead><tbody><tr><td>991</td><td>Looking</td><td><button wire:click="mountTableAction('complete', '991')">Complete</button><button wire:click="mountTableAction('cancelAndRefund', '991')">x</button></td></tr></tbody></table>`);
   res.statusCode = 404; res.end();
-});
+}
 await new Promise((r) => server.listen(0, r));
 process.env.SITE_URL = `http://127.0.0.1:${server.address().port}`;
 process.env.SITE_EMAIL = 'a@b.c'; process.env.SITE_PASSWORD = 'pw';

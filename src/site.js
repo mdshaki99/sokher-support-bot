@@ -272,19 +272,30 @@ async function get(path) {
 
 const q = (obj) => new URLSearchParams(obj).toString();
 
+// Search/filter a Filament table the way the page itself does it (Livewire), not via the URL.
+// path: '/orders' | '/users' | ... ; search: text ; filters: { status: 'looking' }
+async function tableQuery(path, { search = '', filters = {} } = {}) {
+  const page = await get(`${PANEL}${path}`);
+  const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+  if (!comp) return rows(page.html); // no Livewire table → plain page
+  const updates = {};
+  if (search) updates.tableSearch = search;
+  for (const [k, v] of Object.entries(filters)) updates[`tableFilters.${k}.value`] = v;
+  if (!Object.keys(updates).length) return rows(page.html);
+  const { json, res } = await livewireCall(page.html, comp, updates, []);
+  const html = json?.components?.[0]?.effects?.html;
+  if (res.status >= 400 || !html) throw new Error(`সার্চ হয়নি (HTTP ${res.status})`);
+  return rows(html);
+}
+
 // Deposit by TrxID (Deposits table search)
 export async function depositByTrx(trx) {
-  const r = await get(`${PANEL}/deposits?${q({ tableSearch: trx })}`);
-  return rows(r.html).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
+  return (await tableQuery('/deposits', { search: trx })).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
 }
 
 // Orders list, optionally by status and/or search text
 export async function orders({ status = '', search = '' } = {}) {
-  const params = {};
-  if (status) params['tableFilters[status][value]'] = status;
-  if (search) params.tableSearch = search;
-  const r = await get(`${PANEL}/orders?${q(params)}`);
-  let list = rows(r.html);
+  let list = await tableQuery('/orders', { search, filters: status ? { status } : {} });
   if (status) list = list.filter((x) => !x.Status || x.Status.toLowerCase().includes(status.split('-')[0]));
   return list;
 }
@@ -326,8 +337,7 @@ async function depositInfo(trx) {
 
 // Transactions page: direct bKash/Nagad payments for orders (TrxID lives here, not in Deposits)
 export async function transactionByTrx(trx) {
-  const r = await get(`${PANEL}/transactions?${q({ tableSearch: trx })}`);
-  const list = rows(r.html).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
+  const list = (await tableQuery('/transactions', { search: trx })).filter((x) => Object.values(x).some((v) => String(v).toUpperCase() === trx.toUpperCase()));
   return list;
 }
 
@@ -377,9 +387,8 @@ const num2 = (x) => parseFloat(String(x ?? '').replace(/[^\d.-]/g, ''));
 // Find exactly one user by support PIN or email
 export async function findUsers(term) {
   const t = String(term).trim();
-  const r = await get(`${PANEL}/users?${q({ tableSearch: t })}`);
   const isEmail = /@/.test(t);
-  return rows(r.html).filter((u) => {
+  return (await tableQuery('/users', { search: t })).filter((u) => {
     const pin = String(u['Support pin'] || u['Support Pin'] || '').trim();
     const email = String(u.Email || '').trim().toLowerCase();
     return isEmail ? email === t.toLowerCase() : pin === t;
