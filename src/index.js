@@ -496,6 +496,23 @@ async function orderText(id) {
   return `📦 <b>অর্ডার #${tg.esc(o.id)}</b>\n• স্ট্যাটাস: <b>${tg.esc(o.status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || '?')}\n• সময়: ${tg.esc(o.date || '?')}${f ? `\n\n<b>তথ্য</b>\n${f}` : ''}`;
 }
 
+// "📦 অর্ডার ভিউ": TrxID → website deposit + that user's orders (or an order number → that order)
+async function orderView(raw) {
+  const v = String(raw || '').trim().replace(/^#/, '');
+  if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।', { keyboard: menuKeyboard });
+  const t0 = Date.now();
+  const wait = await tg.sendMessage(`🌐 <code>${tg.esc(v)}</code> ওয়েবসাইটে খুঁজছি…`);
+  let text;
+  try {
+    text = await Promise.race([
+      /^\d{3,8}$/.test(v) ? orderText(v) : siteTrxText(v),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000)),
+    ]);
+  } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
+  text += `\n\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
+  return tg.editMessage(wait.message_id, text).catch(() => tg.sendMessage(text));
+}
+
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
@@ -522,7 +539,7 @@ const MENU = {
   live: '💬 লাইভ চ্যাট',
   check: '🔎 TrxID চেক',
   queue: '⏳ অর্ডার কিউ',
-  order: '📦 অর্ডার দেখুন',
+  order: '📦 অর্ডার ভিউ',
   help: '❓ সাহায্য',
   cancel: '❌ বাতিল',
 };
@@ -657,7 +674,7 @@ async function onTelegramUpdate(u) {
     }
     if (st.step === 'order') {
       adminState.delete(msg.chat.id);
-      text = `/order ${text}`;
+      return orderView(text);
     } else if (st.step === 'check') {
       adminState.delete(msg.chat.id);
       await checkTrx(text);
@@ -682,7 +699,7 @@ async function onTelegramUpdate(u) {
   }
   if (text === MENU.order) {
     adminState.set(msg.chat.id, { step: 'order', at: Date.now() });
-    return tg.sendMessage('📦 অর্ডার আইডি লিখুন (যেমন <code>61705</code>)', { keyboard: cancelKeyboard });
+    return tg.sendMessage('📦 TrxID লিখে পাঠান। ওয়েবসাইটে কোন ইউজারের ডিপোজিট আর তার অর্ডার কী অবস্থায় আছে দেখাব।\n<i>(অর্ডার নম্বর দিলেও হবে, যেমন 61705)</i>', { keyboard: cancelKeyboard });
   }
   if (text === MENU.queue) text = '/queue';
   if (text === MENU.check) {
@@ -710,12 +727,15 @@ async function onTelegramUpdate(u) {
 
   if (/^\/queue\b/.test(text)) {
     if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
-    const wait = await tg.sendMessage('⏳ অর্ডার কিউ দেখছি…', { keyboard: menuKeyboard });
+    const wait = await tg.sendMessage('⏳ অর্ডার কিউ দেখছি…');
     try {
       const { text: qt, list } = await Promise.race([queueText(), new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000))]);
       const btns = list.slice(0, 10).map((o) => [{ text: `📦 #${o._id || o.ID} ${String(o.User || '').slice(0, 18)}`, callback_data: `o:${o._id || o.ID}` }]);
-      await tg.editMessage(wait.message_id, qt, btns);
-    } catch (e) { await tg.editMessage(wait.message_id, `⚠️ কিউ দেখা যায়নি: ${tg.esc(e.message)}`).catch(() => {}); }
+      await tg.editMessage(wait.message_id, qt, btns).catch(() => tg.sendMessage(qt, { buttons: btns }));
+    } catch (e) {
+      const t = `⚠️ কিউ দেখা যায়নি: ${tg.esc(e.message)}`;
+      await tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
+    }
     return;
   }
   const orderM = text.match(/^\/order(?:@\w+)?\s*#?(\d*)/);
@@ -992,6 +1012,7 @@ if (process.env.NODE_ENV !== 'test') {
     setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 8000);
   });
   kb.load().finally(() => tg.startPolling(onTelegramUpdate));
+  site.warmup();
   tg.call('setMyCommands', { commands: BOT_COMMANDS }).catch((e) => console.error('[commands]', e.message));
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। নিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard }).catch((e) => console.error('[telegram]', e.message));
 }

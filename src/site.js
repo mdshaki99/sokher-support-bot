@@ -122,7 +122,9 @@ export async function login() {
     const r = await http(action, { method: 'POST', body: body.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     diag.push(`form login: ${r.status} → ${r.url.replace(BASE, '')}`);
   }
-  if (!process.env.SITE_ADMIN_PATH) {
+  const first = await http(BASE + PANEL).catch(() => null);
+  const panelOk = first && first.status < 400 && !isLogin(first.html, first.url);
+  if (!panelOk && !process.env.SITE_ADMIN_PATH) {
     for (const path of ['/', '/dashboard', '/user/dashboard', '/profile']) {
       const r = await http(BASE + path).catch(() => null);
       const link = r && [...r.html.matchAll(/<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)].find((m) => /admin/i.test(strip(m[2]) + ' ' + m[1]));
@@ -282,4 +284,5 @@ export async function order(id) {
   return info;
 }
 
+export const warmup = () => (configured() ? ensure().catch((e) => console.error('[site login]', e.message)) : null);
 export const panelUrl = (path = '') => `${BASE}${PANEL}${path}`;
