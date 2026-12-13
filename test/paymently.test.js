@@ -14,6 +14,13 @@ const server = http.createServer((req, res) => {
     if (u.pathname === '/author') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const p = new URLSearchParams(b); const good = p.get('username') === 'owner' && p.get('password') === 'pw' && p.get('csrf_token') === 'c1'; res.end(good ? '{"status":"true","target":"admin\\/dashboard","session_token":"s3ss10n","csrf_token":"abcdef0123456789abcdef"}' : '{"status":"false"}'); }); return; }
     if (!ok) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
     if (u.pathname === "/admin/dashboard") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
+    if (u.pathname === '/' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      const p = new URLSearchParams(b); const prm = JSON.parse(p.get('params') || '{}');
+      if (p.get('root') !== 'sms-data') return res.end('<div>404</div>');
+      const rows = prm.search === 'BKA1B2C3D4' && prm.status === 'all' ? '<tr><td>bKash</td><td>BKA1B2C3D4</td><td>BDT 620.00</td><td>Approved</td></tr>' : '';
+      res.end(`<h3>SMS Datas</h3><input placeholder="Search invoice or phone"><script>btn.onclick=()=>load_content('SMS Data','https://x/admin/sms-data?status=all&search='+v,'n')</script><table><thead><tr><th>Gateway</th><th>Transaction ID</th><th>Amount</th><th>Status</th></tr></thead>${rows}</table>`);
+    }); return; }
+    if (u.pathname === '/admin/stored-data' && process.env.NO_OLD) { res.statusCode = 404; return res.end(); }
     if (u.pathname === '/admin/stored-data') return res.end(`<script>$('#t').DataTable({ajax:{url:"/admin/stored-data/datatable"}})</script>`);
     if (u.pathname === '/admin/stored-data/datatable') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: (u.searchParams.get('search') === 'BKA1B2C3D4' && u.searchParams.get('status') === 'all') ? [{ gateway: 'bKash', transaction_id: 'BKA1B2C3D4', amount: 'BDT 620.00', status: 'Approved' }] : [] })); }
     res.statusCode = 404; return res.end();

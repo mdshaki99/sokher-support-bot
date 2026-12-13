@@ -398,6 +398,53 @@ async function searchViaAjax(page, trx) {
   return { notFound: true, endpoints, tried: [...new Set(tried)], detail };
 }
 
+// ----- Paymently's own page loader: POST / { root: 'sms-data', params: '{"search":"…"}' } -----
+let rootName = '';
+async function loadRoot(root, params) {
+  const r = await http(BASE + '/', {
+    method: 'POST',
+    body: new URLSearchParams({ root, params: JSON.stringify(params) }).toString(),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: BASE + '/admin/dashboard', 'X-Requested-With': 'XMLHttpRequest' },
+  });
+  return r;
+}
+
+async function searchViaRoot(trx) {
+  const roots = rootName ? [rootName] : ['sms-data', 'admin/sms-data', '/admin/sms-data', 'sms-data/'];
+  let base = null;
+  for (const root of roots) {
+    const r = await loadRoot(root, {}).catch(() => null);
+    if (r && r.status < 400 && /SMS\s*Data|TRANSACTION|Search invoice/i.test(r.html) && !looksLikeLogin(r.html)) { base = { root, html: r.html }; break; }
+  }
+  if (!base) return { notFound: true, note: 'root লোড হয়নি' };
+  rootName = base.root;
+  // learn param names the page itself uses (e.g. sms-data?status=all&search=…)
+  const learned = new Set();
+  for (const m of base.html.matchAll(/sms-data\?([^'"`\s)]+)/g)) for (const kv of m[1].split('&')) learned.add(kv.split('=')[0].replace(/[^\w\[\]]/g, ''));
+  for (const m of base.html.matchAll(/(?:params|queryParams|searchParams)\.(?:set|append)\(\s*['"](\w+)['"]/g)) learned.add(m[1]);
+  const keys = [...new Set([...learned].filter(Boolean).filter((k) => /search|q|keyword|trx|query|s$/i.test(k)).concat(['search', 'q', 'keyword', 's', 'query']))];
+  const statusKeys = [...learned].filter((k) => /status|tab|type|filter/i.test(k));
+  const variants = [];
+  for (const k of keys) {
+    for (const sk of statusKeys.length ? statusKeys : ['status']) {
+      variants.push({ [k]: trx, [sk]: 'all' }, { [k]: trx, [sk]: 'All' }, { [k]: trx, [sk]: '' });
+    }
+    variants.push({ [k]: trx });
+  }
+  for (const v of variants.slice(0, 30)) {
+    const r = await loadRoot(rootName, v).catch(() => null);
+    if (!r || r.status >= 400) continue;
+    const m = extractMatch(r.html, trx);
+    if (m) return { ...m, url: `${BASE}/admin/${rootName.replace(/^\/?(admin\/)?/, '')}?${new URLSearchParams(v)}` };
+  }
+  const ctx = (re, b, a, n) => [...base.html.matchAll(re)].slice(0, n).map((m) => base.html.slice(Math.max(0, m.index - b), m.index + a).replace(/\s+/g, ' '));
+  return {
+    notFound: true,
+    note: `root "${rootName}" লোড হয়েছে (${base.html.length}b)। শেখা param: ${[...learned].join(', ') || 'নেই'}\n` +
+      [...ctx(/Search invoice|type=["']search/gi, 150, 500, 1), ...ctx(/load_content\([^)]*sms-data\?|getQueryParams|\.on\(['"]click|onclick=["'][^"']*search/gi, 120, 400, 3)].join('\n'),
+  };
+}
+
 function withSearch(url, trx) {
   if (url.includes('{trx}')) return [url.replaceAll('{trx}', encodeURIComponent(trx))];
   return ['search', 'q', 'tableSearch', 'keyword', 'trx_id'].map((k) => `${url}${url.includes('?') ? '&' : '?'}${k}=${encodeURIComponent(trx)}`);
@@ -460,6 +507,9 @@ export async function lookup(trxRaw) {
 
       const tried = [];
       const ajaxNotes = [];
+      const viaRoot = await searchViaRoot(trx).catch((e) => ({ notFound: true, note: e.message }));
+      if (!viaRoot.notFound) return { ok: true, found: true, url: viaRoot.url, headers: viaRoot.headers, cells: viaRoot.cells, mark: guessStatus(viaRoot.cells.join(' ')) };
+      ajaxNotes.push('▶ root: ' + viaRoot.note);
       for (const list of lists) {
         if (!list.includes('{trx}')) {
           const page = await http(list).catch(() => null);
@@ -476,7 +526,7 @@ export async function lookup(trxRaw) {
           if (/stor|sms|data|transaction|payment/i.test(list)) {
             const aj = await searchViaAjax(page, trx).catch((e) => ({ notFound: true, endpoints: [], tried: [e.message] }));
             if (!aj.notFound) { lastListPage = list; return { ok: true, found: true, url: aj.url, headers: aj.headers, cells: aj.cells, mark: guessStatus(aj.cells.join(' ')) }; }
-            if (!ajaxNotes.length) ajaxNotes.push(`${list.replace(BASE, '')}: API ${aj.endpoints.map((e) => e.replace(BASE, '')).join(', ') || 'নেই'}\n${aj.detail || ''}`);
+            if (ajaxNotes.length < 2) ajaxNotes.push(`${list.replace(BASE, '')}: API ${aj.endpoints.map((e) => e.replace(BASE, '')).join(', ') || 'নেই'}\n${aj.detail || ''}`);
           }
         }
         for (const url of withSearch(list, trx)) {
