@@ -57,7 +57,18 @@ export async function startLogin() {
   if (page.status >= 400) throw new Error(`লগইন পেজ খোলেনি (HTTP ${page.status})`);
   const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
   const form = forms.find((f) => /type\s*=\s*["']?password/i.test(f));
-  if (!form) throw new Error('লগইন ফর্ম পাওয়া যায়নি');
+  if (!form) {
+    // Probably a JavaScript app: show what the page is made of
+    const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]).slice(0, 8);
+    let js = '';
+    for (const src of scripts.filter((x) => !/jquery|bootstrap|google|analytics|polyfill/i.test(x)).slice(0, 4)) {
+      const r = await http(new URL(src, page.url).href).catch(() => null);
+      if (r?.html) js += r.html;
+    }
+    const apis = [...new Set([...js.matchAll(/["'`]((?:https?:\/\/[^"'`\s]{3,120})|(?:\/[\w./-]{2,80}))["'`]/g)].map((m) => m[1]).filter((u) => /login|auth|captcha|token|signin|api/i.test(u) && !/\.(png|svg|css|jpg|js)$/i.test(u)))].slice(0, 15);
+    const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nAPI: ${apis.join(', ') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
+    throw Object.assign(new Error('লগইন ফর্ম পাওয়া যায়নি'), { diag: hide(diag) });
+  }
   const inputs = form.match(/<input[^>]*>/gi) || [];
   // captcha input = a text/number field that isn't the username
   const textInputs = inputs.filter((t) => /type\s*=\s*["']?(text|number|tel|email)/i.test(t) || !/type\s*=/i.test(t)).filter((t) => attr(t, 'name'));
