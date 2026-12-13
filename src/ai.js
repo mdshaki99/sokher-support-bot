@@ -19,7 +19,7 @@ const tools = [
   {
     name: 'send_to_admin',
     description:
-      "Send the customer's complete problem report to the admin on Telegram. Call ONLY when you have: support_pin, trx_id, a payment screenshot from the customer, and a clear description of the problem. If the tool returns an error, ask the customer for what is missing.",
+      "Send the customer's complete problem report to the admin on Telegram. Call when you have support_pin, trx_id and a clear description of the problem. A payment screenshot is optional: ask for it once, but if the customer doesn't have it, call this tool anyway. If the tool returns an error, ask the customer for what is missing.",
     input_schema: {
       type: 'object',
       properties: {
@@ -77,9 +77,10 @@ function systemPrompt(convo, extra = '') {
 2. কাস্টমারের কাছে এই তিনটা জিনিস চাইবে:
    ক) সাপোর্ট পিন
    খ) ট্রানজ্যাকশন আইডি (TrxID)
-   গ) টাকা পাঠানোর স্ক্রিনশট
+   গ) টাকা পাঠানোর স্ক্রিনশট (থাকলে)
+   স্ক্রিনশট একবারই চাইবে। কাস্টমার বললে স্ক্রিনশট নেই, আর চাইবে না — পিন আর TrxID দিয়েই send_to_admin কল করবে।
 3. সমস্যা যদি পেমেন্ট/অর্ডারের না হয় বা কাস্টমার মানুষের সাথে কথা বলতে চায়, need_human টুল কল করবে।
-4. সব পেলে send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
+4. পিন আর TrxID পেলে (স্ক্রিনশট থাকুক বা না থাকুক) send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
 5. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, অ্যাডমিনকে পাঠাতে হবে না।
 
 স্ক্রিনশট:

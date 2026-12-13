@@ -70,7 +70,7 @@ function reportText(t) {
     section('📂 ধরন', `${tg.esc(CATEGORIES[t.category] || t.category)}\n`) +
     section('📝 সমস্যা', `${tg.esc(t.problem)}\n`) +
     section('🔍 স্ক্রিনশট চেক', t.screenshot_check ? `${tg.esc(t.screenshot_check)}\n` : '') +
-    (t.imageCount ? `\n🖼 স্ক্রিনশট: ${t.imageCount}টি (নিচে)\n` : '') +
+    (t.imageCount ? `\n🖼 স্ক্রিনশট: ${t.imageCount}টি (নিচে)\n` : '\n🖼 স্ক্রিনশট: কাস্টমার দেয়নি\n') +
     `\n━━━━━━━━━━━━\n` +
     `<b>স্ট্যাটাস:</b> ${STATUS[t.status]}` +
     (t.handledBy ? `\n<b>দেখেছেন:</b> ${tg.esc(t.handledBy)}` : '') +
@@ -176,9 +176,7 @@ async function checkAlert() {
 function toolHandlers(convo) {
   return {
     async send_to_admin(input) {
-      if (!convo.images.length) {
-        return { error: 'স্ক্রিনশট পাওয়া যায়নি। কাস্টমারের কাছে টাকা পাঠানোর স্ক্রিনশট চাও।' };
-      }
+      // Screenshot is optional: the bot checks the TrxID in Paymently anyway
       const hourAgo = Date.now() - HOUR;
       convo.ticketTimes = convo.ticketTimes.filter((x) => x > hourAgo);
       if (convo.ticketTimes.length >= config.limits.maxTicketsPerHour) {

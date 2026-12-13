@@ -63,15 +63,20 @@ await handleParts(WA, [{ text: 'bhai trx id error dicche' }]);
 assert.match(calls.wa.at(-1).text.body, /সাপোর্ট পিন/);
 console.log('✔ AI asks for details');
 
-// 3) AI tries to send without screenshot → tool returns error → AI asks for screenshot
-aiScript.push(
-  { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu1', name: 'send_to_admin', input: { support_pin: '4821', trx_id: 'DLC4PTNYEO', category: 'payment_trxid', problem: 'টাকা কেটেছে কিন্তু ব্যালেন্স আসেনি' } }] },
-  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'স্ক্রিনশটটা দিন প্লিজ।' }] },
-);
-await handleParts(WA, [{ text: 'pin 4821 trx DLC4PTNYEO' }]);
-assert.equal(store.ticketsWhere(() => true).length, 0, 'no report without screenshot');
-assert.ok(!JSON.stringify(calls.ai.at(-2).messages).includes('"thinking"'), 'old thinking blocks stripped');
-console.log('✔ screenshot required');
+// 3) Customer has no screenshot → report is still sent
+{
+  const WA0 = '8801700000099';
+  store.getConvo(WA0).lastInbound = Date.now();
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu1', name: 'send_to_admin', input: { support_pin: '1111', trx_id: 'NOSHOT1234', category: 'payment_trxid', problem: 'ব্যালেন্স আসেনি, স্ক্রিনশট নেই' } }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'টিমের কাছে পাঠানো হয়েছে।' }] },
+  );
+  await handleParts(WA0, [{ text: 'pin 1111 trx NOSHOT1234, screenshot nei' }]);
+  const t0 = store.ticketsWhere((x) => x.trx_id === 'NOSHOT1234');
+  assert.equal(t0.length, 1, 'report sent without screenshot');
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /কাস্টমার দেয়নি/);
+}
+console.log('✔ screenshot optional');
 
 // 4) Customer sends screenshot → AI sends to admin
 aiScript.push(
@@ -80,7 +85,8 @@ aiScript.push(
 );
 const tgBefore = calls.tg.length;
 await handleParts(WA, [{ imageId: 'MEDIA1', text: '' }]);
-const reports = store.ticketsWhere(() => true);
+const reports = store.ticketsWhere((x) => x.trx_id === 'DLC4PTNYEO');
+assert.ok(!JSON.stringify(calls.ai.at(-2).messages).includes('"thinking"'), 'old thinking blocks stripped');
 assert.equal(reports.length, 1);
 const t = reports[0];
 const sent = calls.tg.slice(tgBefore);
@@ -108,7 +114,7 @@ aiScript.push(
   { stop_reason: 'end_turn', content: [{ type: 'text', text: 'আগেই পাঠানো আছে, একটু অপেক্ষা করুন।' }] },
 );
 await handleParts(WA, [{ imageId: 'MEDIA1', text: 'ekhono ase nai' }]);
-assert.equal(store.ticketsWhere(() => true).length, 1);
+assert.equal(store.ticketsWhere((x) => x.wa === WA).length, 1);
 console.log('✔ duplicate blocked');
 
 // 6) Admin presses "more info" → customer told; next customer message goes straight to Telegram
@@ -254,6 +260,7 @@ console.log('✔ training (/learn, learn button, /forget)');
 }
 
 // 10) /open command
+for (const x of store.ticketsWhere((x) => x.trx_id === 'NOSHOT1234')) store.updateTicket(x.ref, { status: 'done' });
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);
 console.log('✔ /open');
@@ -266,7 +273,7 @@ console.log('✔ /open');
   await onTelegramUpdate({ message: { message_id: 7101, chat: { id: -100500 }, from: { id: 1 }, text: 'dlc4ptnyeo' } });
   const res = calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text;
   assert.ok(calls.tg.some((c) => /চেক করছি/.test(c.body.text || '')), 'instant "checking" message');
-  assert.match(res, /Paymently চেক/); assert.match(res, /PAYMENTLY_USERNAME/); assert.match(res, /R1001/); assert.match(res, /4821/);
+  assert.match(res, /Paymently চেক/); assert.match(res, /PAYMENTLY_USERNAME/); assert.match(res, /R100\d/); assert.match(res, /4821/);
   await onTelegramUpdate({ message: { message_id: 7102, chat: { id: -100500 }, from: { id: 1 }, text: '/check ZZZ99999' } });
   assert.match(calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text, /কেউ রিপোর্ট করেনি/);
   console.log('✔ TrxID check');
