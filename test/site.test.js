@@ -1,0 +1,36 @@
+// Fake Filament (Livewire v3) admin: login via /livewire/update, orders table with row actions
+import http from 'node:http';
+import assert from 'node:assert';
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const authed = (req.headers.cookie || '').includes('laravel_session=ok');
+  if (u.pathname === '/admin/login') {
+    res.setHeader('Set-Cookie', ['XSRF-TOKEN=x; path=/', 'laravel_session=guest; path=/']);
+    const snap = JSON.stringify({ data: { data: [{ email: null, password: null, remember: false }, { s: 'arr' }] }, memo: { id: 'abc', name: 'filament.pages.auth.login' }, checksum: 'c' });
+    return res.end(`<title>Login - Sokher</title><meta name="csrf-token" content="tok"><div wire:snapshot="${esc(snap)}" wire:effects="{}" wire:id="abc"><input type="password"></div><script data-update-uri="/livewire/update"></script>`);
+  }
+  if (u.pathname === '/livewire/update' && req.method === 'POST') {
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      const j = JSON.parse(b); const up = j.components[0].updates;
+      const ok = j._token === 'tok' && up['data.email'] === 'a@b.c' && up['data.password'] === 'pw' && j.components[0].calls[0].method === 'authenticate';
+      if (ok) res.setHeader('Set-Cookie', 'laravel_session=ok; path=/');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ components: [{ snapshot: JSON.stringify({ memo: { errors: ok ? {} : { 'data.email': ['wrong'] } } }), effects: ok ? { redirect: '/admin' } : {} }] }));
+    }); return;
+  }
+  if (!authed) { res.statusCode = 302; res.setHeader('Location', '/admin/login'); return res.end(); }
+  if (u.pathname === '/admin') return res.end(`<title>Dashboard</title><a href="/admin/orders">Orders</a><a href="/admin/deposits">Deposits</a><form action="/admin/logout"></form>`);
+  if (u.pathname === '/admin/orders') return res.end(`<title>Orders</title>logout<table><thead><tr><th>ID</th><th>Status</th></tr></thead><tbody><tr><td>991</td><td>Looking</td><td><button wire:click="mountTableAction('complete', '991')">Complete</button><button wire:click="mountTableAction('cancelAndRefund', '991')">x</button></td></tr></tbody></table>`);
+  res.statusCode = 404; res.end();
+});
+await new Promise((r) => server.listen(0, r));
+process.env.SITE_URL = `http://127.0.0.1:${server.address().port}`;
+process.env.SITE_EMAIL = 'a@b.c'; process.env.SITE_PASSWORD = 'pw';
+const site = await import('../src/site.js');
+const out = await site.explore();
+console.log(out);
+assert.match(out, /✓ ঢুকেছে/); assert.match(out, /Orders → \/admin\/orders/); assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/);
+assert.ok(!out.includes('pw'));
+server.close();
+console.log('site টেস্ট পাস ✅');

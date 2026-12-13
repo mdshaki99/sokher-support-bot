@@ -7,6 +7,7 @@ import { runTurn, CATEGORIES } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as paymently from './paymently.js';
+import * as site from './site.js';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
@@ -645,6 +646,15 @@ async function onTelegramUpdate(u) {
   const MENU_CMD = { [MENU.open]: '/open', [MENU.dash]: '/dashboard', [MENU.stats]: '/stats', [MENU.rules]: '/rules', [MENU.help]: '/help' };
   if (MENU_CMD[text]) text = MENU_CMD[text];
 
+  const siteM = text.match(/^\/site(?:@\w+)?\s*(\S*)/);
+  if (siteM) {
+    const wait = await tg.sendMessage('🌐 ওয়েবসাইটের অ্যাডমিন প্যানেল দেখছি…');
+    const out = await site.explore(siteM[1]);
+    const chunks = out.match(/[\s\S]{1,3500}/g) || ['-'];
+    await tg.editMessage(wait.message_id, `🌐 <b>অ্যাডমিন প্যানেল</b>\n<pre>${tg.esc(chunks[0])}</pre>`).catch(() => {});
+    for (const c of chunks.slice(1)) await tg.sendMessage(`<pre>${tg.esc(c)}</pre>`);
+    return;
+  }
   const checkM = text.match(/^\/check(?:@\w+)?\s*(\S*)/);
   if (checkM) {
     if (!checkM[1]) {

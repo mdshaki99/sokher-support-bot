@@ -26,6 +26,10 @@ services:
         sync: false
       - key: PAYMENTLY_PASSWORD
         sync: false
+      - key: SITE_EMAIL
+        sync: false
+      - key: SITE_PASSWORD
+        sync: false
       - key: AI_MODEL
         value: claude-haiku-5-5
       - key: SHOP_NAME

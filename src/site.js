@@ -1,0 +1,162 @@
+// Sokhertopup admin panel (Laravel + Filament/Livewire) — step 1: login + read-only exploring.
+// Credentials only from Render env: SITE_EMAIL, SITE_PASSWORD. Nothing here changes any order.
+
+const BASE = (process.env.SITE_URL || 'https://sokhertopup.com').replace(/\/+$/, '');
+const PANEL = '/' + (process.env.SITE_ADMIN_PATH || 'admin').replace(/^\/+|\/+$/g, '');
+const USER = (process.env.SITE_EMAIL || '').trim();
+const PASS = (process.env.SITE_PASSWORD || '').trim();
+const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Mobile Safari/537.36';
+
+let jar = new Map();
+let loggedInAt = 0;
+export const configured = () => Boolean(USER && PASS);
+
+function keep(res) {
+  for (const c of res.headers.getSetCookie?.() || []) {
+    const [pair] = c.split(';');
+    const i = pair.indexOf('=');
+    if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+  }
+}
+async function http(url, opts = {}, hops = 0) {
+  const res = await fetch(url, {
+    ...opts,
+    redirect: 'manual',
+    headers: { 'User-Agent': UA, Accept: 'text/html,application/json;q=0.9,*/*;q=0.8', Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), ...(opts.headers || {}) },
+    signal: AbortSignal.timeout(15000),
+  });
+  keep(res);
+  const loc = res.headers.get('location');
+  if (res.status >= 300 && res.status < 400 && loc && hops < 6) return http(new URL(loc, url).href, {}, hops + 1);
+  return { url, status: res.status, html: await res.text() };
+}
+
+const decode = (s) => s.replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+const strip = (h) => decode(String(h).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<svg[\s\S]*?<\/svg>/gi, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+const titleOf = (h) => strip(h.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+const isLogin = (h, url = '') => /\/login/.test(url) || (/type=["']password/i.test(h) && !/logout/i.test(h));
+const hide = (t) => (PASS ? String(t).split(PASS).join('***') : String(t)).replace(/[A-Za-z0-9+/=_-]{40,}/g, '•••');
+
+function csrfOf(html) {
+  return html.match(/<meta[^>]+name=["']csrf-token["'][^>]+content=["']([^"']+)/i)?.[1] ||
+    html.match(/data-csrf=["']([^"']+)/i)?.[1] || html.match(/name=["']_token["'][^>]*value=["']([^"']+)/i)?.[1] || '';
+}
+function livewireUri(html) {
+  const u = html.match(/data-update-uri=["']([^"']+)/i)?.[1] || '/livewire/update';
+  return new URL(u, BASE).href;
+}
+// all Livewire components on a page: [{ id, name, snapshot(string) }]
+function components(html) {
+  const out = [];
+  for (const m of html.matchAll(/wire:snapshot=["']([^"']+)["'][^>]*?wire:id=["']([^"']+)/g)) {
+    const snapshot = decode(m[1]);
+    let name = '';
+    try { name = JSON.parse(snapshot).memo?.name || ''; } catch {}
+    out.push({ id: m[2], name, snapshot });
+  }
+  return out;
+}
+
+async function livewireCall(pageHtml, comp, updates, calls) {
+  const res = await http(livewireUri(pageHtml), {
+    method: 'POST',
+    body: JSON.stringify({ _token: csrfOf(pageHtml), components: [{ snapshot: comp.snapshot, updates, calls }] }),
+    headers: { 'Content-Type': 'application/json', 'X-Livewire': 'true', Accept: 'application/json', Referer: BASE + PANEL, Origin: BASE },
+  });
+  let json = null;
+  try { json = JSON.parse(res.html); } catch {}
+  return { res, json };
+}
+
+export async function login() {
+  const diag = [];
+  jar = new Map();
+  const page = await http(`${BASE}${PANEL}/login`);
+  diag.push(`login পেজ: ${page.status} "${titleOf(page.html)}"`);
+  if (/just a moment|cf-chl/i.test(page.html)) throw Object.assign(new Error('Cloudflare বাধা দিচ্ছে'), { diag });
+  const comps = components(page.html);
+  const loginComp = comps.find((c) => /login/i.test(c.name)) || comps[0];
+  diag.push(`Livewire: ${comps.map((c) => c.name).join(', ') || 'নেই'}`);
+  if (/captcha|recaptcha|turnstile/i.test(page.html)) diag.push('⚠️ পেজে captcha আছে');
+
+  if (loginComp) {
+    let fields = {};
+    try { fields = JSON.parse(loginComp.snapshot).data?.data?.[0] || {}; } catch {}
+    const userKey = Object.keys(fields).find((k) => /email|user|login/i.test(k)) || 'email';
+    const passKey = Object.keys(fields).find((k) => /pass/i.test(k)) || 'password';
+    diag.push(`ঘর: ${Object.keys(fields).join(', ') || '?'}`);
+    const { res, json } = await livewireCall(page.html, loginComp,
+      { [`data.${userKey}`]: USER, [`data.${passKey}`]: PASS, ...(('remember' in fields) ? { 'data.remember': true } : {}) },
+      [{ path: '', method: 'authenticate', params: [] }]);
+    const eff = json?.components?.[0]?.effects || {};
+    const errs = JSON.stringify(json?.components?.[0]?.snapshot ? JSON.parse(json.components[0].snapshot).memo?.errors || {} : {});
+    diag.push(`login রিকোয়েস্ট: ${res.status} redirect=${eff.redirect || '-'} errors=${hide(errs).slice(0, 200)}`);
+    if (eff.redirect) await http(new URL(eff.redirect, BASE).href).catch(() => {});
+  } else {
+    // plain HTML form
+    const form = page.html.match(/<form[\s\S]*?<\/form>/i)?.[0] || '';
+    const body = new URLSearchParams({ _token: csrfOf(page.html), email: USER, password: PASS, remember: 'on' });
+    const action = new URL(form.match(/action=["']([^"']+)/)?.[1] || `${PANEL}/login`, BASE).href;
+    const r = await http(action, { method: 'POST', body: body.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    diag.push(`form login: ${r.status} → ${r.url.replace(BASE, '')}`);
+  }
+  const home = await http(BASE + PANEL);
+  const ok = home.status < 400 && !isLogin(home.html, home.url);
+  diag.push(`অ্যাডমিন হোম: ${home.status} → ${home.url.replace(BASE, '')} "${titleOf(home.html)}" ${ok ? '✓ ঢুকেছে' : '✗ লগইন হয়নি'}`);
+  if (!ok) throw Object.assign(new Error('লগইন হয়নি'), { diag });
+  loggedInAt = Date.now();
+  return { home, diag };
+}
+
+async function ensure() {
+  if (loggedInAt && Date.now() - loggedInAt < 30 * 60 * 1000) return null;
+  return login();
+}
+
+function navLinks(html) {
+  const out = [];
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    try {
+      const u = new URL(decode(m[1]), BASE);
+      if (u.origin !== BASE || !u.pathname.startsWith(PANEL) || /logout/i.test(u.pathname)) continue;
+      const label = strip(m[2]).slice(0, 30);
+      if (label) out.push(`${label} → ${u.pathname}`);
+    } catch {}
+  }
+  return [...new Set(out)].slice(0, 40);
+}
+
+function tableSummary(html, rows = 3) {
+  const table = html.match(/<table[\s\S]*?<\/table>/i)?.[0];
+  if (!table) return 'টেবিল নেই';
+  const heads = (table.match(/<th[\s\S]*?<\/th>/gi) || []).map(strip).filter(Boolean);
+  const body = (table.match(/<tbody[\s\S]*?<\/tbody>/i)?.[0].match(/<tr[\s\S]*?<\/tr>/gi) || []).slice(0, rows)
+    .map((tr) => (tr.match(/<td[\s\S]*?<\/td>/gi) || []).map(strip).filter(Boolean).join(' | '));
+  const actions = [...new Set([...html.matchAll(/mountTableAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
+  const bulk = [...new Set([...html.matchAll(/mountTableBulkAction\(\s*'([^']+)'/g)].map((m) => m[1]))];
+  const filters = [...new Set([...html.matchAll(/tableFilters\.([\w.]+)/g)].map((m) => m[1]))].slice(0, 15);
+  return `কলাম: ${heads.join(', ')}\nসারি:\n${body.join('\n') || '-'}\nরো-অ্যাকশন: ${actions.join(', ') || '-'}\nবাল্ক: ${bulk.join(', ') || '-'}\nফিল্টার: ${filters.join(', ') || '-'}`;
+}
+
+// /site → what the bot sees (for building the next steps)
+export async function explore(path = '') {
+  if (!configured()) return 'Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।';
+  let diag = [];
+  try {
+    const l = await ensure();
+    if (l) diag = l.diag;
+    const home = await http(BASE + PANEL);
+    if (isLogin(home.html, home.url)) { loggedInAt = 0; throw new Error('সেশন শেষ, আবার চেষ্টা করুন'); }
+    const links = navLinks(home.html);
+    let out = `${diag.join('\n')}\n\nমেনু:\n${links.join('\n') || 'নেই'}`;
+    const target = path || links.map((x) => x.split(' → ')[1]).find((p) => /order/i.test(p));
+    if (target) {
+      const p = await http(new URL(target, BASE).href);
+      out += `\n\n▶ ${target} (${p.status}, "${titleOf(p.html)}")\nLivewire: ${components(p.html).map((c) => c.name).join(', ')}\n${tableSummary(p.html)}`;
+    }
+    return hide(out);
+  } catch (e) {
+    loggedInAt = 0;
+    return hide(`⚠️ ${e.message}\n${(e.diag || diag).join('\n')}`);
+  }
+}

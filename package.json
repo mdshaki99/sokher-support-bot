@@ -7,7 +7,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node src/index.js",
-    "test": "node test/flow.test.js && node test/paymently.test.js && MODE=ajax node test/paymently.test.js && MODE=dt node test/paymently.test.js && MODE=author node test/paymently.test.js && MODE=author NO_OLD=1 node test/paymently.test.js && MODE=author NO_OLD=1 LDL=1 node test/paymently.test.js && MODE=author NO_OLD=1 REAL=1 node test/paymently.test.js"
+    "test": "node test/flow.test.js && node test/site.test.js && node test/paymently.test.js && MODE=ajax node test/paymently.test.js && MODE=dt node test/paymently.test.js && MODE=author node test/paymently.test.js && MODE=author NO_OLD=1 node test/paymently.test.js && MODE=author NO_OLD=1 LDL=1 node test/paymently.test.js && MODE=author NO_OLD=1 REAL=1 node test/paymently.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.60.0",
