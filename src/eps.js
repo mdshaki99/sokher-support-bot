@@ -318,9 +318,14 @@ function searchRecipe(js) {
   }
   if (cur) keys.push(cur);
   const fields = keys.map((k) => { const i = k.indexOf(':'); return [k.slice(0, i).trim(), k.slice(i + 1).trim()]; }).filter(([k]) => /^[\w$]+$/.test(k));
-  const after = js.slice(end, end + 2500);
+  const after = js.slice(end, end + 8000);
+  // literal API paths after the object (skip exports/graphs), then any TransectionHistory path in the whole app
+  const isSearch = (p) => !/export|graph|dashboard|pdf|csv|download|refund/i.test(p);
+  const afterPaths = [...after.matchAll(/["'`]((?:TransectionHistory|TransactionHistory|Transaction|Transection)[\w/-]*)(?:\?|["'`])/g)].map((m) => m[1]).filter(isSearch);
+  const allPaths = [...new Set([...js.matchAll(/["'`]((?:TransectionHistory|TransactionHistory)\/[\w/-]+)/g)].map((m) => m[1]))];
   const call = after.match(/\.(Post|Get|post|get|FromData)\(\s*["'`]([\w/-]+)["'`]/);
-  return { fields, method: call?.[1], path: call?.[2], obj: obj.slice(0, 600) };
+  const path = (call && isSearch(call[2]) ? call[2] : null) || afterPaths[0] || allPaths.find(isSearch);
+  return { fields, path, allPaths, obj: obj.slice(0, 300), callCtx: after.slice(0, 400).replace(/\s+/g, ' ') };
 }
 
 function fillValue(key, expr, trx) {
@@ -348,14 +353,14 @@ function findRow(node, re) {
 export async function partnerSearch(trx) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   const rec = searchRecipe(api.js || '');
-  if (!rec?.path) return { found: false, diag: softHide(`সার্চের কোড পাইনি\n${rec?.obj || ''}`) };
+  if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
   const url = api.base + rec.path;
   const r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': api.hash || '' } });
   if (r.status === 401) { api.jwt = null; loggedIn = false; throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true }); }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
-  const diag = softHide(`API: POST ${rec.path} → ${r.status}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
+  const diag = softHide(`সব TransectionHistory: ${rec.allPaths.join(', ')}\nAPI: POST ${rec.path} → ${r.status}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
   if (!row) return { found: false, diag };
   const pick = Object.entries(row).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object');
   return { found: true, row, fields: pick, diag };
