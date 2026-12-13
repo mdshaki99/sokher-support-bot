@@ -789,16 +789,28 @@ async function balanceConfirm(q, key, action) {
 }
 
 // Save a confirmed balance change, read it back, log it, close the linked report → { ok, text, url }
+async function pmUsedNote(trx) {
+  const m = await paymently.markUsed(trx).catch((e) => ({ ok: false, error: e.message }));
+  if (m.ok) return m.already ? `🔒 Paymently: <code>${tg.esc(trx)}</code> আগেই Used ছিল` : `🔒 Paymently-তে <code>${tg.esc(trx)}</code> <b>Used</b> করা হয়েছে — আর কেউ এটা দিয়ে ভেরিফাই করতে পারবে না`;
+  if (m.notFound) return `ℹ️ Paymently-তে <code>${tg.esc(trx)}</code> নেই (EPS পেমেন্ট হলে ঠিক আছে)`;
+  console.error('[pm used]', m.error, m.diag || '');
+  return `⚠️ <b>Paymently-তে Used করা যায়নি:</b> ${tg.esc(m.error || '')}\n👉 এখনই Paymently-তে <code>${tg.esc(trx)}</code> হাতে Used করুন, অথবা লিখুন <code>/pmused ${tg.esc(trx)}</code>${m.diag ? `\n<i>${tg.esc(m.diag.slice(0, 300))}</i>` : ''}`;
+}
+
 async function balanceApply(p, who) {
   try {
     const r = await site.setBalance(p.userId, p.next, p.old);
     const log = { at: Date.now(), by: who, ref: p.ticketRef || null, trx: (p.ticketRef && store.getTicket(p.ticketRef)?.trx_id) || null, userId: p.userId, email: p.email, pin: p.pin, before: r.before, after: r.after, requested: p.next, ok: r.ok };
     const meta = store.meta(); meta.balanceLog = [...(meta.balanceLog || []), log].slice(-1000); store.save();
     console.log('[balance]', JSON.stringify(log));
+    let pmNote = '';
     if (r.ok && p.ticketRef) {
       const t0 = store.getTicket(p.ticketRef);
       const added0 = Math.round((r.after - r.before) * 100) / 100;
       if (t0 && added0 > 0) markTrxUsed(t0.suggest?.trx || t0.trx_id, { what: 'balance', amount: added0, ref: t0.ref, by: who, wa: t0.wa });
+      // the same TrxID must not work again on the website → mark it Used in Paymently
+      const trx0 = t0 && (t0.suggest?.trx || t0.trx_id);
+      if (trx0 && added0 > 0 && paymently.configured()) pmNote = await pmUsedNote(trx0);
       await closeAutoMsgs(p.ticketRef, `${added0} টাকা যোগ করা হয়েছে · ${who}`);
       const t = store.getTicket(p.ticketRef);
       if (t && !['done', 'rejected'].includes(t.status)) {
@@ -815,7 +827,7 @@ async function balanceApply(p, who) {
     const text = fmt.card(r.ok ? '✅ <b>ব্যালেন্স আপডেট হয়েছে</b>' : '⚠️ <b>সেভ হয়েছে কিন্তু মিলছে না!</b>',
       ['👤 ইউজার', fmt.fields([['User', p.name], ['Email', p.email], ['Support pin', p.pin]])],
       ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `🏦 আগে: ${tk(r.before)}\n🏦 এখন: <b>${tk(r.after)}</b>${r.ok ? '' : `\n❗ চাওয়া হয়েছিল ${tk(p.next)} — প্যানেলে নিজে দেখে নিন`}`],
-      `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`);
+      pmNote, `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`);
     return { ok: r.ok, text, url: r.user.url };
   } catch (e) {
     return { ok: false, text: `❌ ব্যালেন্স সেভ হয়নি: ${tg.esc(e.message)}\n<i>কিছু বদলায়নি ধরে নিন, তবু প্যানেলে একবার দেখে নিন।</i>` };
@@ -1614,6 +1626,14 @@ ${fmt.LINE}
   if (/^\/blocked\b/.test(text)) {
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
+  }
+  const pmU = text.match(/^\/pmused(?:@\w+)?\s*(\S*)/);
+  if (pmU) {
+    if (!pmU[1]) return tg.sendMessage('লিখুন: <code>/pmused TrxID</code> — Paymently-তে ওই TrxID Used করে দেবে।');
+    const wait = await tg.sendMessage(`🔒 <code>${tg.esc(pmU[1])}</code> Paymently-তে Used করছি…`);
+    const note = await pmUsedNote(pmU[1]);
+    if (/Used করা হয়েছে|আগেই Used/.test(note)) markTrxUsed(pmU[1], { what: 'resolved', by: 'Paymently Used', ref: '' });
+    return tg.editMessage(wait.message_id, note).catch(() => tg.sendMessage(note));
   }
   const pmA = text.match(/^\/pmactions(?:@\w+)?\s*(\S*)/);
   if (pmA) {

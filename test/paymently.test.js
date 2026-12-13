@@ -16,6 +16,16 @@ const server = http.createServer((req, res) => {
     if (u.pathname === "/admin/dashboard" && req.method === "GET") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
     if ((u.pathname === '/' || (process.env.REAL && u.pathname === '/admin/dashboard')) && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
       const p = new URLSearchParams(b); const prm = JSON.parse(p.get('params') || '{}');
+      if (process.env.REAL && p.get('action') === 'sms-data-info-byID') {
+        if (p.get('csrf_token') !== 'k9' || p.get('ItemID') !== '5') return res.end('{"status":"false","csrf_token":"k9"}');
+        return res.end(JSON.stringify({ status: 'true', csrf_token: 'k9', response: { id: 5, device: 'd1', entry_type: 'sms', currency: 'BDT', sender_key: 'bKash', status: globalThis.pmStatus || 'approved', message: 'You have received Tk 620.00', type: 'credit', amount: '620.00', phone_number: '01345049768', transaction_id: 'BKA1B2C3D4' } }));
+      }
+      if (process.env.REAL && p.get('action') === 'sms-data-edit') {
+        const all = ['device','entry_type','currency','sender_key','message','type','amount','phone_number','transaction_id'].every((k) => p.get(k));
+        globalThis.lastEdit = Object.fromEntries(p);
+        if (all && p.get('itemid') === '5' && p.get('message') === 'You have received Tk 620.00') globalThis.pmStatus = p.get('status');
+        return res.end('{"status":"true","csrf_token":"k9"}');
+      }
       if (p.get('action') === 'sms-data-list') {
         if (process.env.REAL) {
           const good = p.get('csrf_token') === 'k9' && p.get('tabType') === 'all' && p.get('filter_start') === '' && p.get('filter_end') === '';
@@ -120,6 +130,13 @@ if (process.env.REAL) {
   console.log(sm);
   assert.match(sm.line, /620/); assert.match(sm.warn, /500/);
   assert.equal(pm.summary({ ok: true, found: false }).warn, '❌ TrxID পাওয়া যায়নি');
+  // mark Used: only the status changes, every other field is sent back as it was
+  const mu = await pm.markUsed('BKA1B2C3D4');
+  assert.ok(mu.ok, JSON.stringify(mu)); assert.equal(mu.after, 'used');
+  assert.equal(globalThis.lastEdit.status, 'used'); assert.equal(globalThis.lastEdit.amount, '620.00'); assert.equal(globalThis.lastEdit.sender_key, 'bKash');
+  assert.ok((await pm.markUsed('BKA1B2C3D4')).already);
+  assert.ok((await pm.markUsed('NOTHERE123')).notFound);
+  console.log('✔ Paymently Used');
 }
 if (!['dt', 'author'].includes(process.env.MODE)) { r = await pm.lookup('BKZZZZ9999'); assert(r.found && r.mark === '⏳'); }
 r = await pm.lookup('NOTHERE123');

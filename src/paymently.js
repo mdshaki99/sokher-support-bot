@@ -764,3 +764,74 @@ export async function actionsDebug(trxRaw) {
   }
   return out.join('\n\n');
 }
+
+// ---- Mark one TrxID as "Used" (only after the owner added that money by hand) ----
+// Reads the item with sms-data-info-byID, then saves it back with sms-data-edit, changing ONLY the status.
+const EDIT_KEYS = ['device', 'entry_type', 'currency', 'sender_key', 'status', 'message', 'type', 'amount', 'phone_number', 'transaction_id'];
+async function panelPost(data) {
+  const body = new URLSearchParams({ ...data, csrf_token: jar.get('csrf_token') || '' }).toString();
+  const r = await http(BASE + '/admin/dashboard', { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+  if (looksLikeLogin(r.html)) throw Object.assign(new Error('session'), { relogin: true });
+  let j = null;
+  try { j = JSON.parse(r.html); } catch {}
+  if (j) for (const [k, v] of Object.entries(j)) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v);
+  return { j, raw: r.html, status: r.status };
+}
+function findObj(x, test, depth = 0) {
+  if (!x || typeof x !== 'object' || depth > 5) return null;
+  if (!Array.isArray(x) && test(x)) return x;
+  for (const v of Object.values(x)) { const f = findObj(v, test, depth + 1); if (f) return f; }
+  return null;
+}
+async function markUsedNow(trx) {
+  const T = trx.toUpperCase();
+  // 1) find the row id
+  if (!recipe) { const r = await lookupNow(trx); if (!r.ok) return { ok: false, error: r.error }; if (!r.found) return { ok: false, notFound: true }; }
+  const body = Object.fromEntries(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? '' : v]));
+  delete body.csrf_token;
+  const list = await panelPost(body);
+  const rows = Array.isArray(list.j?.response) ? list.j.response : [];
+  let row = rows.find((o) => o && typeof o === 'object' && String(o.transaction_id || o.trx_id || o.transactionId || '').toUpperCase() === T);
+  let id = row?.id ?? row?.ID ?? row?.item_id;
+  if (id === undefined) {
+    const raw = (list.raw || '').replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const i = raw.toUpperCase().indexOf(T);
+    if (i < 0) return { ok: false, notFound: true };
+    const near = raw.slice(Math.max(0, i - 1500), i + 1500);
+    id = near.match(/openEditModel\(\s*['"]?(\d+)/)?.[1] || near.match(/data-id=["'](\d+)/)?.[1];
+  }
+  if (id === undefined || id === null || id === '') return { ok: false, error: 'সারির ID পাওয়া যায়নি', diag: `keys: ${Object.keys(row || {}).join(',')}` };
+  // 2) read the item exactly as the edit form does
+  const info = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
+  const item = findObj(info.j, (o) => 'transaction_id' in o);
+  if (!item) return { ok: false, error: 'আইটেমের তথ্য পড়া যায়নি', diag: String(info.raw).replace(/[a-f0-9]{20,}/gi, '•••').slice(0, 600) };
+  if (String(item.transaction_id).toUpperCase() !== T) return { ok: false, error: 'TrxID মিলছে না — কিছু বদলানো হয়নি' };
+  const missing = EDIT_KEYS.filter((k) => !(k in item));
+  if (missing.length) return { ok: false, error: `ফর্মের ঘর পাওয়া যায়নি (${missing.join(', ')}) — কিছু বদলানো হয়নি`, diag: `keys: ${Object.keys(item).join(',')}` };
+  const before = String(item.status || '').toLowerCase();
+  if (before === 'used') return { ok: true, already: true, before };
+  // 3) save it back with only the status changed
+  const data = { action: 'sms-data-edit', itemid: String(id) };
+  for (const k of EDIT_KEYS) data[k] = item[k] === null || item[k] === undefined ? '' : String(item[k]);
+  data.status = 'used';
+  const ed = await panelPost(data);
+  if (ed.j && String(ed.j.status) === 'false') return { ok: false, error: `Paymently রাজি হয়নি: ${String(ed.j.message || '').slice(0, 120)}` };
+  // 4) read back to prove it
+  const check = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
+  const after = String(findObj(check.j, (o) => 'transaction_id' in o)?.status || '').toLowerCase();
+  return { ok: after === 'used', before, after, id: String(id), error: after === 'used' ? '' : `সেভের পর স্ট্যাটাস "${after || '?'}"` };
+}
+export function markUsed(trxRaw) {
+  const trx = String(trxRaw || '').trim();
+  if (!configured()) return Promise.resolve({ ok: false, error: 'Paymently সেট করা নেই' });
+  if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) return Promise.resolve({ ok: false, error: 'TrxID ঠিক না' });
+  const run = queue.then(async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { await ensureLogin(attempt > 0); return await markUsedNow(trx); }
+      catch (e) { if (e.relogin && attempt === 0) continue; return { ok: false, error: e.message }; }
+    }
+    return { ok: false, error: 'লগইন টিকছে না' };
+  });
+  queue = run.catch(() => {});
+  return Promise.race([run, new Promise((r) => setTimeout(() => r({ ok: false, error: '৪০ সেকেন্ডে উত্তর আসেনি' }), 40000).unref())]);
+}
