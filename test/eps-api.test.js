@@ -7,9 +7,10 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (o, s = 200) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
   if (u.pathname === '/') return res.end(`<title>Log in- EPS User Panel</title><app-root>Loading...</app-root><script src="main-ABC.js"></script>`);
-  if (u.pathname === '/main-ABC.js') return res.end(`loadCaptcha(){this.http.Get("Auth/captcha")} let t=yield this.http.generateHash(this.oLoginRequestDto.UserName,"HashSecretKeygoeshere"); generateHash(n="Default Payload",w="x"){let k=yield crypto.subtle.importKey("raw",e,{name:"HMAC",hash:{name:"SHA-512"}});return btoa(String.fromCharCode(...new Uint8Array(s)))} this.http.Post("Transaction/GetTransactionList",this.oFilter); this.http.Get("Store/GetStores"); this.partnerTransactionId="";x;this.partnerTransactionId="";y;this.partnerTransactionId="";`);
+  if (u.pathname === '/main-ABC.js') return res.end(`loadCaptcha(){this.http.Get("Auth/captcha")} let t=yield this.http.generateHash(this.oLoginRequestDto.UserName,"HashSecretKeygoeshere"); generateHash(n="Default Payload",w="x"){let k=yield crypto.subtle.importKey("raw",e,{name:"HMAC",hash:{name:"SHA-512"}});return btoa(String.fromCharCode(...new Uint8Array(s)))} this.http.Post("Transaction/GetTransactionList",this.oFilter); Search(){let t={pageNumber:this.pageNo,pageSize:this.rows,storeId:this.oTransectionHistoryRequestDto.storeId,merchantId:this.oCurrentUserResponseDto.merchantId,merchantTransactionId:this.oTransectionHistoryRequestDto.merchantTransactionId,financialEntityId:Number(this.oTransectionHistoryRequestDto.financialEntityId),partnerTransactionId:this.oTransectionHistoryRequestDto.partnerTransactionId,fromDate:this.fromDate==""?"0001-01-01T00:00:00":new Date(this.fromDate)};this.http.Post("TransectionHistory/GetTransectionHistoryBySearch",t).subscribe(n=>{this.rowData=n.data})} this.http.Get("Store/GetStores"); this.partnerTransactionId="";x;this.partnerTransactionId="";y;this.partnerTransactionId="";`);
   if (u.pathname === '/api/Auth/captcha') return json({ a: 3, b: 4, token: 'cap-tok' });
-  if (u.pathname === '/api/Auth/GetToken' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const j = JSON.parse(b); const ok = req.headers['x-hash'] === HASH && j.id === 'm' && j.userName === 'm' && j.password === 'pw' && j.captchaAnswer === 7 && j.captchaToken === 'cap-tok' && j.role === 'SystemMerchant'; json(ok ? { jwtToken: 'eyJa.b.c' } : { message: 'Invalid captcha' }, ok ? 200 : 400); }); return; }
+  if (u.pathname === '/api/TransectionHistory/GetTransectionHistoryBySearch' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const j = JSON.parse(b); const ok = req.headers.authorization === 'Bearer eyJa.b.c' && j.merchantId === 55 && j.pageNumber === 1; json({ data: ok && j.partnerTransactionId === 'DLK9ABC123' ? [{ transactionId: 'EPS2612130001', merchantTransactionId: '261213063347250WI', partnerTransactionId: 'DLK9ABC123', amount: 500, status: 'Success', financialEntity: 'bKash' }] : [], total: 0 }); }); return; }
+  if (u.pathname === '/api/Auth/GetToken' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const j = JSON.parse(b); const ok = req.headers['x-hash'] === HASH && j.id === 'm' && j.userName === 'm' && j.password === 'pw' && j.captchaAnswer === 7 && j.captchaToken === 'cap-tok' && j.role === 'SystemMerchant'; json(ok ? { jwtToken: 'eyJa.b.c', merchantId: 55 } : { message: 'Invalid captcha' }, ok ? 200 : 400); }); return; }
   res.statusCode = 404; res.end('nf');
 });
 await new Promise((r) => server.listen(0, r));
@@ -25,5 +26,8 @@ assert.equal(r.title, 'EPS API');
 const ex = await eps.apiExplore();
 console.log(ex);
 assert.match(ex, /POST Transaction\/GetTransactionList/); assert.ok(!ex.includes('pw') && !ex.includes('eyJa.b.c'));
+const f = await eps.partnerSearch('DLK9ABC123');
+assert.ok(f.found, f.diag); assert.ok(f.fields.some(([k, v]) => k === 'merchantTransactionId' && v === '261213063347250WI'));
+const nf = await eps.partnerSearch('NOPE12345'); assert.ok(!nf.found); assert.match(nf.diag, /GetTransectionHistoryBySearch/);
 server.close();
 console.log('eps-api টেস্ট পাস ✅');

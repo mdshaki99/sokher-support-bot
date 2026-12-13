@@ -608,13 +608,53 @@ async function epsLogin(chatId) {
   }
 }
 
+let epsAfterLogin = null; // TrxID waiting for the login to finish
+
+async function epsSearchText(trx) {
+  const r = await eps.partnerSearch(trx);
+  const title = `🏦 <b>EPS চেক</b> · <code>${tg.esc(trx)}</code>`;
+  if (!r.found) return { text: fmt.card(title, '❌ EPS-এর Partner Transaction-এ এই TrxID পাওয়া যায়নি।'), diag: r.diag };
+  const f = r.fields;
+  const pretty = f.filter(([k]) => !/^(id|merchantId|storeId|userId|bankId|.*Hash.*|.*token.*)$/i.test(k)).slice(0, 14)
+    .map(([k, v]) => `▫️ ${tg.esc(k)}: <code>${tg.esc(String(v))}</code>`).join('\n');
+  // EPS's own (big) IDs → look them up on the website
+  const ids = f.filter(([k, v]) => /transaction(id|code)|merchanttransactionid|paymentreferance/i.test(k) && String(v).length >= 8 && String(v).toUpperCase() !== trx.toUpperCase()).map(([, v]) => String(v));
+  let web = '';
+  if (site.configured() && ids.length) {
+    for (const id of [...new Set(ids)].slice(0, 3)) {
+      const dep = await site.depositByTrx(id).catch(() => []);
+      const tx = dep.length ? [] : await site.transactionByTrx(id).catch(() => []);
+      const hit = dep[0] || tx[0];
+      if (hit) { web = `<b>🌐 ওয়েবসাইটে পাওয়া গেছে</b> (EPS আইডি <code>${tg.esc(id)}</code>)\n${fmt.fields(Object.entries(hit).filter(([k]) => !/remark|transaction.?id/i.test(k)))}\n<i>অর্ডার দেখতে 📦 অর্ডার ভিউতে <code>${tg.esc(id)}</code> দিন</i>`; break; }
+    }
+    if (!web) web = `<b>🌐 ওয়েবসাইট</b>\n❓ EPS আইডি (${ids.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) দিয়ে ওয়েবসাইটে ডিপোজিট পাইনি।`;
+  }
+  return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web) };
+}
+
+async function epsCheck(trx, chatId) {
+  if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
+  if (!eps.isLoggedIn()) { epsAfterLogin = trx; await tg.sendMessage('🔐 আগে EPS-এ লগইন করতে হবে…'); return epsLogin(chatId); }
+  const wait = await tg.sendMessage(`🏦 <code>${tg.esc(trx)}</code> EPS-এ খুঁজছি…`);
+  const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
+  try {
+    const { text, diag } = await epsSearchText(trx);
+    await say(text);
+    if (diag) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
+  } catch (e) {
+    if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
+    await say(`⚠️ EPS চেক করা যায়নি: ${tg.esc(e.message)}`);
+  }
+}
+
 async function epsAnswer(answer) {
   const wait = await tg.sendMessage('🔐 EPS-এ লগইন করছি…');
   const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
   try {
     const r = await eps.finishLogin(answer);
-    await say(`✅ EPS-এ লগইন হয়েছে\n🔎 লেনদেনের API খুঁজছি…`);
-    await sendChunks('🏦 <b>EPS প্যানেল</b> (এটা কপি করে আমাকে দিন)', r.title === 'EPS API' ? await eps.apiExplore() : await eps.explore());
+    await say('✅ EPS-এ লগইন হয়েছে');
+    if (epsAfterLogin) { const t = epsAfterLogin; epsAfterLogin = null; await epsCheck(t, config.tg.chatId); }
+    else await tg.sendMessage('এখন 🏦 EPS চেক চেপে বিকাশ/নগদের TrxID দিন।');
   } catch (e) {
     console.error('[eps login]', e.message);
     await say(`❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`);
@@ -757,6 +797,7 @@ const MENU = {
   learn: '➕ নতুন কিছু শেখান',
   learnFile: '📎 ফাইল থেকে শেখান',
   balance: '💰 ব্যালেন্স',
+  eps: '🏦 EPS চেক',
   live: '💬 লাইভ চ্যাট',
   check: '🔎 TrxID চেক',
   order: '📦 অর্ডার ভিউ',
@@ -765,7 +806,7 @@ const MENU = {
 };
 const menuKeyboard = {
   keyboard: [
-    [{ text: MENU.check, style: 'success' }],
+    [{ text: MENU.check, style: 'success' }, { text: MENU.eps, style: 'success' }],
     [{ text: MENU.order, style: 'primary' }, { text: MENU.balance, style: 'danger' }],
     [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
@@ -785,6 +826,7 @@ const BOT_COMMANDS = [
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'balance', description: 'ব্যালেন্স: /balance পিন টাকা' },
+  { command: 'eps', description: 'EPS চেক: /eps বিকাশTrxID' },
   { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
   { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
   { command: 'stats', description: 'গত ২৪ ঘণ্টার হিসাব' },
@@ -891,6 +933,11 @@ async function onTelegramUpdate(u) {
       const added = await kb.add(kb.splitText(text));
       return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
     }
+    if (st.step === 'eps_trx') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      return epsCheck(text.trim(), msg.chat.id);
+    }
     if (st.step === 'eps_captcha') {
       adminState.delete(msg.chat.id);
       return epsAnswer(text);
@@ -936,6 +983,10 @@ async function onTelegramUpdate(u) {
     adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
     return tg.sendMessage('🔎 TrxID লিখে পাঠান। Paymently আর বটের রিপোর্ট দুই জায়গায় খুঁজে জানাব।', { keyboard: cancelKeyboard });
   }
+  if (text === MENU.eps) {
+    adminState.set(msg.chat.id, { step: 'eps_trx', at: Date.now() });
+    return tg.sendMessage('🏦 কাস্টমারের <b>বিকাশ/নগদের TrxID</b> লিখে পাঠান।\nEPS-এর Partner Transaction-এ খুঁজে EPS-এর আইডি আর ওয়েবসাইটের ডিপোজিট দেখাব।', { keyboard: cancelKeyboard });
+  }
   if (text === MENU.balance) {
     adminState.set(msg.chat.id, { step: 'balance', at: Date.now() });
     return tg.sendMessage('💰 কাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখে পাঠান।\n\nবট ইউজার আর ব্যালেন্স দেখাবে, তারপর ➕ যোগ / ➖ কমান / ✏️ সেট বাটন দেবে। ✅ না চাপলে কিছুই বদলাবে না।\n<i>(দ্রুত: <code>151203 +500</code> লিখলেও হবে)</i>', { keyboard: cancelKeyboard });
@@ -979,6 +1030,7 @@ async function onTelegramUpdate(u) {
   const epsM = text.match(/^\/eps(?:@\w+)?\s*(\S*)/);
   if (epsM) {
     if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
+    if (epsM[1] && epsM[1] !== 'login' && epsM[1] !== 'api') return epsCheck(epsM[1], msg.chat.id);
     if (epsM[1] === 'login' || !eps.isLoggedIn()) return epsLogin(msg.chat.id);
     try { return sendChunks('🏦 <b>EPS প্যানেল</b>', await eps.apiExplore().catch((e) => (e.needLogin ? eps.explore(epsM[1]) : Promise.reject(e)))); }
     catch (e) { if (e.needLogin) return epsLogin(msg.chat.id); return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }

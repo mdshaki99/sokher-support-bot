@@ -272,6 +272,8 @@ async function apiLogin(p, answer) {
     });
   }
   api.jwt = j.jwtToken;
+  api.user = j;
+  api.hash = hash.value;
   loggedIn = true;
   return { title: 'EPS API', url: api.base };
 }
@@ -284,4 +286,77 @@ export async function apiExplore() {
   const tx = paths.filter((p) => /transaction|partner|report|search|trx/i.test(p));
   const ctx = [...js.matchAll(/partnerTransactionId/g)].slice(2, 4).map((m) => js.slice(m.index - 300, m.index + 200).replace(/\s+/g, ' '));
   return softHide(`API: ${api.base}\nলেনদেনের API:\n${tx.join('\n') || '-'}\n\nসব API (${paths.length}):\n${paths.slice(0, 60).join(', ')}\n\nPARTNER ব্যবহার:\n${ctx.join('\n---\n')}`);
+}
+
+
+// ---------------- Partner Transaction search (bKash/Nagad TrxID → EPS transaction) ----------------
+// Read the app's own search request: the object with partnerTransactionId and the API call right after it
+function searchRecipe(js) {
+  const idx = js.indexOf('partnerTransactionId:this.');
+  if (idx < 0) return null;
+  // find the start of the object literal that holds it
+  let start = -1;
+  for (let i = idx; i > idx - 3000 && i > 0; i--) {
+    if (js[i] === '{' && /[=(,:]\s*$/.test(js.slice(i - 3, i)) && /^\{[\w$]+:/.test(js.slice(i, i + 40))) {
+      // make sure partnerTransactionId is inside this object (depth check)
+      let d = 0, j = i, inside = false;
+      for (; j < idx + 3000; j++) { if (js[j] === '{') d++; if (js[j] === '}') { d--; if (d === 0) break; } if (j === idx && d === 1) inside = true; }
+      if (inside) { start = i; break; }
+    }
+  }
+  if (start < 0) return null;
+  let d = 0, end = start;
+  for (; end < start + 4000; end++) { if (js[end] === '{') d++; if (js[end] === '}') { d--; if (d === 0) break; } }
+  const obj = js.slice(start, end + 1);
+  // top-level keys and their source expressions
+  const keys = [];
+  let depth = 0, cur = '';
+  for (const ch of obj.slice(1, -1)) {
+    if ('({['.includes(ch)) depth++;
+    if (')}]'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { keys.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur) keys.push(cur);
+  const fields = keys.map((k) => { const i = k.indexOf(':'); return [k.slice(0, i).trim(), k.slice(i + 1).trim()]; }).filter(([k]) => /^[\w$]+$/.test(k));
+  const after = js.slice(end, end + 2500);
+  const call = after.match(/\.(Post|Get|post|get|FromData)\(\s*["'`]([\w/-]+)["'`]/);
+  return { fields, method: call?.[1], path: call?.[2], obj: obj.slice(0, 600) };
+}
+
+function fillValue(key, expr, trx) {
+  if (key === 'partnerTransactionId') return trx;
+  if (/merchantId$/i.test(key)) return api.user?.merchantId ?? api.user?.user?.merchantId ?? api.user?.data?.merchantId ?? 0;
+  if (/fromDate|toDate/i.test(key)) return '0001-01-01T00:00:00';
+  if (/page(Number|No|Index)?$/i.test(key) || /^pageNumber|pageNo|pageIndex$/i.test(key)) return 1;
+  if (/pageSize|rows|limit|take/i.test(key)) return 20;
+  if (/Number\(|parseInt|Id$|Amount|isSearch|^is[A-Z]|eMIMonthId/.test(expr + key)) return /^is[A-Z]|isSearch/.test(key) ? 1 : 0;
+  if (/!0|true/.test(expr)) return true;
+  if (/!1|false/.test(expr)) return false;
+  return '';
+}
+
+function findRow(node, re) {
+  if (node && typeof node === 'object') {
+    const vals = Array.isArray(node) ? node : Object.values(node);
+    if (!Array.isArray(node) && vals.some((v) => (typeof v === 'string' || typeof v === 'number') && re.test(String(v)))) return node;
+    for (const v of vals) { const h = findRow(v, re); if (h) return h; }
+  }
+  return null;
+}
+
+/** bKash/Nagad TrxID → { found, row, diag } */
+export async function partnerSearch(trx) {
+  if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  const rec = searchRecipe(api.js || '');
+  if (!rec?.path) return { found: false, diag: softHide(`সার্চের কোড পাইনি\n${rec?.obj || ''}`) };
+  const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
+  const url = api.base + rec.path;
+  const r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': api.hash || '' } });
+  if (r.status === 401) { api.jwt = null; loggedIn = false; throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true }); }
+  const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  const row = findRow(r.json, re);
+  const diag = softHide(`API: POST ${rec.path} → ${r.status}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
+  if (!row) return { found: false, diag };
+  const pick = Object.entries(row).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object');
+  return { found: true, row, fields: pick, diag };
 }
