@@ -68,11 +68,16 @@ export async function startLogin() {
     const bases = [...new Set([...js.matchAll(/https?:\/\/[\w.-]*eps\.com\.bd[\w./-]*/gi)].map((m) => m[0]))].slice(0, 12);
     // what the app does around login / captcha / partner transaction
     const ctx = (re, n) => [...js.matchAll(re)].slice(0, n).map((m) => js.slice(Math.max(0, m.index - 120), m.index + 220).replace(/\s+/g, ' '));
+    const uniq = (re, f = (m) => m[1]) => [...new Set([...js.matchAll(re)].map(f))];
+    const urlVars = uniq(/(\w*(?:api|base|server)\w*(?:url|uri|path)\w*)\s*[:=]\s*["'`]([^"'`]{4,120})["'`]/gi, (m) => `${m[1]}=${m[2]}`).slice(0, 12);
+    const paths = uniq(/["'`]([\w-]*\/?(?:api\/)?[\w/-]*(?:login|Login|Token|token|Auth|auth|Transaction|transaction|Partner|partner)[\w/-]*)["'`]/g)
+      .filter((x) => x.includes('/') && x.length < 80 && !/\.(png|svg|css|js|jpg)$/i.test(x)).slice(0, 40);
+    const httpCalls = ctx(/\.(?:post|get)\(\s*(?:this\.\w+\s*\+\s*)?["'`][^"'`]*(?:ogin|oken|ransaction)/g, 8).map((x) => x.slice(100, 300));
     const apis = [
       ...bases.map((b) => `BASE ${b}`),
-      ...ctx(/captcha/gi, 4).map((x) => `CAPTCHA … ${x}`),
-      ...ctx(/["'`][\w/-]*log-?in[\w/-]*["'`]/gi, 4).map((x) => `LOGIN … ${x}`),
-      ...ctx(/partner/gi, 4).map((x) => `PARTNER … ${x}`),
+      ...urlVars.map((v) => `VAR ${v}`),
+      ...paths.map((p) => `PATH ${p}`),
+      ...httpCalls.map((h) => `CALL … ${h}`),
     ];
     const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nকোড থেকে:\n${apis.join('\n') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
     throw Object.assign(new Error('লগইন ফর্ম পাওয়া যায়নি'), { diag: hide(diag) });
