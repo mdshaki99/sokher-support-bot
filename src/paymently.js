@@ -725,7 +725,7 @@ export function summary(r, ticket = {}) {
   if (r.mark === '🔁') warns.push('🔁 এই TrxID আগেই ব্যবহার হয়ে গেছে');
   const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
   if (ticket.amount && amount && Math.abs(num(ticket.amount) - num(amount)) >= 1) warns.push(`⚠️ কাস্টমার বলেছে ${ticket.amount} টাকা, Paymently-তে ${amount}`);
-  return { line: `${r.mark} ${parts.join(' · ')}`, warn: warns.join('\n') };
+  return { line: `${r.mark} ${parts.join(' · ')}`, warn: warns.join('\n'), amount: num(amount) || null, approved: r.mark === '✅' };
 }
 
 // Log in ahead of time so the first check is fast

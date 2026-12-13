@@ -47,6 +47,11 @@ const tools = [
     },
   },
   {
+    name: 'check_order',
+    description: 'Look up the customer\'s latest orders on the website by their Support PIN and get each order\'s real status. Call when the customer asks about an order ("order koi", "diamond ase nai", "order complete hoise?") and you have their support PIN. Then tell them the status in 1-2 short lines.',
+    input_schema: { type: 'object', properties: { support_pin: { type: 'string' } }, required: ['support_pin'] },
+  },
+  {
     name: 'send_pin_video',
     description: 'Send the short how-to video that shows where to find the Support PIN on the website. Call it whenever the customer asks what the support PIN is, where/how to get it, or says they do not understand it / cannot find it. After calling, write only one short line.',
     input_schema: { type: 'object', properties: {} },
@@ -92,6 +97,7 @@ function systemPrompt(convo, extra = '') {
 3. সমস্যা যদি পেমেন্ট/অর্ডারের না হয় বা কাস্টমার মানুষের সাথে কথা বলতে চায়, need_human টুল কল করবে।
 4. পিন আর TrxID পেলে (স্ক্রিনশট থাকুক বা না থাকুক) send_to_admin টুল কল করবে, তারপর কাস্টমারকে জানাবে যে তথ্য টিমের কাছে পাঠানো হয়েছে, তারা চেক করে সমাধান করবে।
 5. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, অ্যাডমিনকে পাঠাতে হবে না।
+6. কাস্টমার অর্ডারের অবস্থা জানতে চাইলে আগে সাপোর্ট পিন চাইবে, তারপর check_order টুল দিয়ে ওয়েবসাইট থেকে আসল অবস্থা দেখে বলবে: COMPLETED হলে "অর্ডার সম্পন্ন হয়েছে", LOOKING/PROCESSING/PENDING হলে "অর্ডারটি প্রসেস হচ্ছে, একটু অপেক্ষা করুন", CANCELLED হলে টিমকে রিপোর্ট পাঠাতে বলবে। অবস্থা খারাপ/আটকে থাকলে বা কাস্টমার অভিযোগ করলে স্বাভাবিক নিয়মে send_to_admin করবে।
 
 স্ক্রিনশট:
 - কাস্টমার ছবি পাঠালে ছবি থেকে TrxID, টাকার পরিমাণ, নম্বর আর সময় পড়ে নেবে।
