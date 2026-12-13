@@ -72,3 +72,32 @@ export async function uploadMedia(buffer, mime, filename) {
 
 export const sendVideo = (to, mediaId, caption = '') =>
   post({ to, type: 'video', video: { id: mediaId, ...(caption ? { caption: String(caption).slice(0, 1000) } : {}) } });
+
+// ---- WhatsApp Business profile ----
+export async function getProfile() {
+  const r = await fetch(`${base()}/${config.wa.phoneNumberId}/whatsapp_business_profile?fields=about,description,websites,email,vertical,profile_picture_url`, { headers: auth() });
+  const j = await r.json().catch(() => ({}));
+  return j.data?.[0] || {};
+}
+
+export async function setProfile(fields) {
+  const r = await fetch(`${base()}/${config.wa.phoneNumberId}/whatsapp_business_profile`, {
+    method: 'POST',
+    headers: { ...auth(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', ...fields }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.success === false) throw new Error(JSON.stringify(j.error || j).slice(0, 300));
+  return j;
+}
+
+// Profile photo: Resumable Upload API → handle → profile_picture_handle
+export async function setProfilePhoto(buffer, mime, appId) {
+  const s = await fetch(`${base()}/${appId}/uploads?file_name=logo.jpg&file_length=${buffer.length}&file_type=${encodeURIComponent(mime)}`, { method: 'POST', headers: auth() });
+  const sj = await s.json().catch(() => ({}));
+  if (!sj.id) throw new Error('upload session: ' + JSON.stringify(sj.error || sj).slice(0, 200));
+  const u = await fetch(`${base()}/${sj.id}`, { method: 'POST', headers: { Authorization: `OAuth ${config.wa.token}`, file_offset: '0' }, body: buffer });
+  const uj = await u.json().catch(() => ({}));
+  if (!uj.h) throw new Error('upload: ' + JSON.stringify(uj.error || uj).slice(0, 200));
+  return setProfile({ profile_picture_handle: uj.h });
+}

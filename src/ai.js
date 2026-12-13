@@ -52,6 +52,11 @@ const tools = [
     input_schema: { type: 'object', properties: { support_pin: { type: 'string' } }, required: ['support_pin'] },
   },
   {
+    name: 'send_video',
+    description: 'Send one of the owner\'s how-to videos (the list of titles is in the system prompt). Use when the customer\'s question matches a video title.',
+    input_schema: { type: 'object', properties: { title: { type: 'string', description: 'exact title from the list' } }, required: ['title'] },
+  },
+  {
     name: 'send_pin_video',
     description: 'Send the short how-to video that shows where to find the Support PIN on the website. Call it whenever the customer asks what the support PIN is, where/how to get it, or says they do not understand it / cannot find it. After calling, write only one short line.',
     input_schema: { type: 'object', properties: {} },

@@ -267,6 +267,62 @@ console.log('✔ training (/learn, learn button, /forget)');
   console.log('✔ balance command (safe paths)');
 }
 
+// 12) New features: fraud flag, rating, block, backup, ratings, summary
+{
+  const A = '8801811111111', B = '8801822222222';
+  for (const w of [A, B]) store.getConvo(w).lastInbound = Date.now();
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'f1', name: 'send_to_admin', input: { support_pin: '1', trx_id: 'SAMETRX123', category: 'payment_trxid', problem: 'x' } }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'পাঠানো হয়েছে' }] },
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'f2', name: 'send_to_admin', input: { support_pin: '2', trx_id: 'sametrx123', category: 'payment_trxid', problem: 'y' } }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'পাঠানো হয়েছে' }] },
+  );
+  await handleParts(A, [{ text: 'trx SAMETRX123' }]);
+  await handleParts(B, [{ text: 'trx sametrx123' }]);
+  const tb = store.ticketsWhere((x) => x.wa === B)[0];
+  assert.ok(tb.urgent && /অন্য নম্বর/.test(tb.fraud), 'same TrxID from another number is flagged');
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').map((c) => c.body.text).join('\n'), /🚨 সতর্কতা/);
+  // solve → rating asked → customer answers 5
+  await onTelegramUpdate({ callback_query: { id: 'r1', from: { id: 1, first_name: 'Admin' }, data: `t:${tb.ref}:done` } });
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.match(calls.wa.at(-1).text.body, /১ থেকে ৫/);
+  const aiBefore = aiScript.length;
+  await handleParts(B, [{ text: '5' }]);
+  assert.equal(store.getTicket(tb.ref).rating, 5); assert.equal(aiScript.length, aiBefore, 'rating handled without AI');
+  assert.match(calls.wa.at(-1).text.body, /ধন্যবাদ/);
+  // block
+  await onTelegramUpdate({ message: { message_id: 9500, chat: { id: -100500 }, from: { id: 1 }, text: '/block 01811111111' } });
+  const waBefore = calls.wa.length;
+  const { onWhatsAppMessage } = await import('../src/index.js');
+  onWhatsAppMessage({ id: 'blk1', from: A, type: 'text', text: { body: 'hello' } }, 'A');
+  await new Promise((r) => setTimeout(r, 4300));
+  assert.equal(calls.wa.length, waBefore, 'blocked number gets no reply');
+  await onTelegramUpdate({ message: { message_id: 9501, chat: { id: -100500 }, from: { id: 1 }, text: '/unblock 01811111111' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /আনব্লক/);
+  // backup + ratings
+  await onTelegramUpdate({ message: { message_id: 9502, chat: { id: -100500 }, from: { id: 1 }, text: '/backup' } });
+  assert.ok(calls.tg.some((c) => c.method === 'sendDocument' && /ব্যাকআপ/.test(c.body.caption || '')));
+  await onTelegramUpdate({ message: { message_id: 9503, chat: { id: -100500 }, from: { id: 1 }, text: '/ratings' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /গড়: <b>5\.0<\/b>/);
+  for (const x of store.ticketsWhere((x) => x.wa === A)) store.updateTicket(x.ref, { status: 'done' });
+  console.log('✔ fraud flag, rating, block, backup, ratings');
+}
+{
+  await onTelegramUpdate({ message: { message_id: 9600, chat: { id: -100500 }, from: { id: 1 }, caption: '/video কীভাবে অর্ডার করবেন', video: { file_id: 'V1', file_size: 1000, mime_type: 'video/mp4' } } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /ভিডিও যোগ হয়েছে/);
+  const W = '8801833333333'; store.getConvo(W).lastInbound = Date.now();
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'sv', name: 'send_video', input: { title: 'কীভাবে অর্ডার করবেন' } }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'ভিডিওটা দেখুন।' }] },
+  );
+  await handleParts(W, [{ text: 'order kivabe korbo?' }]);
+  assert.match(calls.ai.at(-2).system, /কীভাবে অর্ডার করবেন/, 'AI knows the video list');
+  assert.ok(calls.wa.some((m) => m.type === 'video' && m.to === W));
+  await onTelegramUpdate({ message: { message_id: 9601, chat: { id: -100500 }, from: { id: 1 }, text: '/video_delete 1' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /মুছে ফেলা/);
+  console.log('✔ how-to videos');
+}
+
 // 9e) Dashboard
 {
   const { dashboardKey } = await import('../src/dashboard.js');

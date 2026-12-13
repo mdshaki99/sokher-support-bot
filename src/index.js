@@ -1,3 +1,4 @@
+import path from 'node:path';
 import express from 'express';
 import { config } from './config.js';
 import * as store from './store.js';
@@ -241,6 +242,10 @@ function toolHandlers(convo) {
         return { ok: false, message: 'এখন অর্ডার দেখা যাচ্ছে না — কাস্টমারকে বলো একটু পর আবার জিজ্ঞেস করতে।' };
       }
     },
+    async send_video(input) {
+      try { await sendVideoTo(convo.wa, input.title); return { ok: true, message: 'ভিডিও পাঠানো হয়েছে। এক লাইনে বলো ভিডিওটা দেখতে।' }; }
+      catch (e) { return { ok: false, message: 'এই নামে ভিডিও নেই — লিখে বুঝিয়ে দাও।' }; }
+    },
     async send_pin_video() {
       try {
         await sendPinVideo(convo.wa);
@@ -320,6 +325,7 @@ function onWhatsAppMessage(m, profileName) {
   else if (m.type === 'image') part = { imageId: m.image.id, text: m.image.caption || '' };
   else if (m.type === 'document' && /^image\//.test(m.document?.mime_type || ''))
     part = { imageId: m.document.id, text: m.document.caption || '' };
+  else if (m.type === 'audio' || m.type === 'voice') part = { audioId: (m.audio || m.voice).id };
   else if (m.type === 'interactive' || m.type === 'button')
     part = { text: m.interactive?.button_reply?.title || m.button?.text || '' };
   else part = { unsupported: m.type };
@@ -335,8 +341,30 @@ function onWhatsAppMessage(m, profileName) {
   buffers.set(m.from, b);
 }
 
+// Voice note → text (OpenAI speech-to-text; set OPENAI_API_KEY on Render to turn it on)
+async function transcribe(mediaId) {
+  if (!process.env.OPENAI_API_KEY) return null;
+  const media = await wa.downloadMedia(mediaId);
+  const fd = new FormData();
+  fd.append('file', new Blob([media.buffer], { type: media.mime || 'audio/ogg' }), 'voice.ogg');
+  fd.append('model', process.env.STT_MODEL || 'whisper-1');
+  fd.append('prompt', 'বাংলা/বাংলিশ কথা। Sokhertopup, TrxID, bKash, Nagad, diamond, support pin।');
+  const r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` }, body: fd });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`STT ${r.status}: ${JSON.stringify(j.error || j).slice(0, 150)}`);
+  return String(j.text || '').trim() || null;
+}
+
 async function handleParts(waId, parts) {
   const convo = store.getConvo(waId);
+  for (const p of parts) {
+    if (!p.audioId) continue;
+    try {
+      const said = await transcribe(p.audioId);
+      if (said) { p.text = `🎤 ${said}`; continue; }
+    } catch (e) { console.error('[voice]', e.message); }
+    p.unsupported = 'voice';
+  }
   for (const p of parts) {
     store.logMsg(waId, 'customer', p.unsupported ? `(${p.unsupported} – বট বোঝে না)` : p.text, p.imageId);
   }
@@ -363,7 +391,9 @@ async function handleParts(waId, parts) {
 
   if (!texts.length && !imageIds.length) {
     if (unsupported.length) {
-      await sendAs(waId, 'দুঃখিত, ভয়েস/ভিডিও/স্টিকার বুঝতে পারি না। দয়া করে লিখে অথবা স্ক্রিনশট দিয়ে আপনার সমস্যা জানান। 🙏');
+      await sendAs(waId, unsupported.some((p) => p.unsupported === 'voice')
+        ? 'দুঃখিত, ভয়েস মেসেজ এখন শুনতে পারছি না। দয়া করে লিখে জানান অথবা স্ক্রিনশট দিন। 🙏'
+        : 'দুঃখিত, ভিডিও/স্টিকার বুঝতে পারি না। দয়া করে লিখে অথবা স্ক্রিনশট দিয়ে আপনার সমস্যা জানান। 🙏');
     }
     return;
   }
@@ -443,7 +473,7 @@ async function handleParts(waId, parts) {
       ? `এই মুহূর্তে কাস্টমারের রিপোর্ট ${infoMode}-এ সাপোর্ট টিম আরও তথ্য চেয়েছে। কাস্টমার যা লিখছে/ছবি দিচ্ছে তা সরাসরি টিমের কাছে চলে যাচ্ছে। নতুন রিপোর্ট বানাবে না (send_to_admin কল করবে না)। কাস্টমার প্রশ্ন করলে ছোট করে উত্তর দেবে; তথ্য বা ছবি দিলে এক লাইনে বলবে "পেয়েছি, টিমের কাছে পাঠানো হয়েছে"।`
       : '';
     convo._infoMode = infoMode;
-    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), extra, infoNote].filter(Boolean).join('\n\n')).finally(() => { convo._infoMode = null; });
+    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), videoPromptBlock(), extra, infoNote].filter(Boolean).join('\n\n')).finally(() => { convo._infoMode = null; });
     if (out.offTopic) {
       // 1st off-topic message: one short warning. After that: stay silent until a real problem comes.
       convo.offTopic = (convo.offTopic || 0) + 1;
@@ -508,6 +538,41 @@ async function sendPinVideo(waId) {
     throw e;
   }
   store.logMsg(waId, 'bot', '🎬 (Support PIN ভিডিও পাঠানো হয়েছে)');
+}
+
+// ---------- more how-to videos (owner uploads in Telegram with caption /video নাম) ----------
+const videos = () => (store.meta().videos ||= []);
+const videoDir = () => new URL(`file://${path.resolve(path.dirname(config.dataFile))}/videos/`);
+function videoPromptBlock() {
+  const v = videos();
+  if (!v.length) return '';
+  return `কাস্টমারকে পাঠানোর মতো ভিডিও আছে (send_video টুলে নাম দিয়ে পাঠাবে, কাস্টমারের প্রশ্ন এই বিষয়ের হলে):\n${v.map((x) => `- ${x.title}`).join('\n')}`;
+}
+async function saveVideo(msg, title) {
+  const file = msg.video || msg.document;
+  if ((file.file_size || 0) > 16 * 1024 * 1024) return tg.sendMessage('⚠️ ভিডিও ১৬ MB-এর বেশি — হোয়াটসঅ্যাপ নেয় না। ছোট করে পাঠান।', { replyTo: msg.message_id });
+  const fs = await import('node:fs/promises');
+  const buf = await kb.downloadTelegramFile(file.file_id);
+  await fs.mkdir(videoDir(), { recursive: true });
+  const id = Date.now().toString(36);
+  await fs.writeFile(new URL(`${id}.mp4`, videoDir()), buf);
+  videos().push({ id, title: title.slice(0, 80), size: buf.length, at: Date.now() });
+  store.save();
+  return tg.sendMessage(`🎬 ভিডিও যোগ হয়েছে: <b>${tg.esc(title)}</b>\nকাস্টমার এই বিষয়ে জিজ্ঞেস করলে বট নিজেই পাঠাবে।\nসব ভিডিও: /videos`, { replyTo: msg.message_id });
+}
+async function sendVideoTo(waId, title) {
+  const t = String(title || '').toLowerCase();
+  const v = videos().find((x) => x.title.toLowerCase() === t) || videos().find((x) => x.title.toLowerCase().includes(t) || t.includes(x.title.toLowerCase()));
+  if (!v) throw new Error('ভিডিও পাওয়া যায়নি');
+  if (!v.waId || Date.now() - (v.waAt || 0) > 25 * 24 * HOUR) {
+    const fs = await import('node:fs/promises');
+    const buf = await fs.readFile(new URL(`${v.id}.mp4`, videoDir()));
+    v.waId = await wa.uploadMedia(buf, 'video/mp4', `${v.id}.mp4`);
+    v.waAt = Date.now();
+    store.save();
+  }
+  await wa.sendVideo(waId, v.waId, `🎬 ${v.title}`);
+  store.logMsg(waId, 'bot', `🎬 (ভিডিও: ${v.title})`);
 }
 
 // ---------- Training from an uploaded file ----------
@@ -1021,6 +1086,11 @@ const BOT_COMMANDS = [
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'balance', description: 'ব্যালেন্স: /balance পিন টাকা' },
   { command: 'eps', description: 'EPS চেক: /eps বিকাশTrxID' },
+  { command: 'videos', description: 'কাস্টমারকে পাঠানোর ভিডিও' },
+  { command: 'ratings', description: 'কাস্টমার রেটিং (৩০ দিন)' },
+  { command: 'blocked', description: 'ব্লক করা নম্বর' },
+  { command: 'backup', description: 'এখনই ব্যাকআপ নিন' },
+  { command: 'profile', description: 'হোয়াটসঅ্যাপ বিজনেস প্রোফাইল' },
   { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
   { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
   { command: 'stats', description: 'গত ২৪ ঘণ্টার হিসাব' },
@@ -1131,6 +1201,22 @@ async function onTelegramUpdate(u) {
   const msg = u.message || u.channel_post;
   if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
+
+  // 🎬 how-to video: send a video with caption "/video নাম"
+  const vCap = (msg.caption || '').match(/^\/video\s+(.+)/s);
+  if (vCap && (msg.video || /video|mp4/.test(msg.document?.mime_type || ''))) {
+    if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    return saveVideo(msg, vCap[1].trim()).catch((e) => tg.sendMessage(`⚠️ ভিডিও রাখা যায়নি: ${tg.esc(e.message)}`));
+  }
+  // 🖼 WhatsApp profile photo: send a photo with caption "/logo"
+  if (/^\/logo\b/.test(msg.caption || '') && msg.photo) {
+    if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    try {
+      const buf = await kb.downloadTelegramFile(msg.photo.at(-1).file_id);
+      await wa.setProfilePhoto(buf, 'image/jpeg', process.env.WA_APP_ID || '1148752528138597');
+      return tg.sendMessage('✅ হোয়াটসঅ্যাপের প্রোফাইল ছবি বদলানো হয়েছে।', { replyTo: msg.message_id });
+    } catch (e) { return tg.sendMessage(`⚠️ প্রোফাইল ছবি বদলানো যায়নি: ${tg.esc(e.message)}`, { replyTo: msg.message_id }); }
+  }
 
   // A file (or photo) to learn from: after "📎 ফাইল থেকে শেখান", in learn mode, or with caption /learn
   const learnStep = adminState.get(msg.chat.id)?.step;
@@ -1264,6 +1350,62 @@ async function onTelegramUpdate(u) {
     }
     return;
   }
+  // ----- blocklist, backup, ratings, profile, videos -----
+  const blkM = text.match(/^\/(block|unblock)(?:@\w+)?\s+(\S+)/);
+  if (blkM) {
+    if (blkM[1] === 'block') { blockWa(blkM[2], 'হাতে', adminName(msg.from || {})); return tg.sendMessage(`🚫 +${normWa(blkM[2])} ব্লক করা হয়েছে। বট আর উত্তর দেবে না।`); }
+    return tg.sendMessage(unblockWa(blkM[2]) ? `✅ +${normWa(blkM[2])} আনব্লক করা হয়েছে।` : 'এই নম্বর ব্লক লিস্টে নেই।');
+  }
+  if (/^\/blocked\b/.test(text)) {
+    const list = Object.entries(blocked());
+    return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
+  }
+  if (/^\/backup\b/.test(text)) {
+    try { await sendBackup('💾 ব্যাকআপ (হাতে চাওয়া)'); } catch (e) { return tg.sendMessage(`⚠️ ব্যাকআপ যায়নি: ${tg.esc(e.message)}`); }
+    return;
+  }
+  if (/^\/ratings\b/.test(text)) {
+    const list = store.recentTickets(30 * 24 * HOUR).filter((t) => t.rating);
+    if (!list.length) return tg.sendMessage('গত ৩০ দিনে কেউ রেটিং দেয়নি।');
+    const avg = (list.reduce((a, t) => a + t.rating, 0) / list.length).toFixed(1);
+    const dist = [5, 4, 3, 2, 1].map((n) => `${'⭐'.repeat(n)} ${list.filter((t) => t.rating === n).length}`).join('\n');
+    const low = list.filter((t) => t.rating <= 2).slice(-5).map((t) => `• ${t.ref} · ${tg.esc(t.name || '')} · ${t.rating}/5`).join('\n');
+    return tg.sendMessage(fmt.card('⭐ <b>রেটিং · গত ৩০ দিন</b>', `গড়: <b>${avg}</b>/5 · মোট ${list.length} জন`, ['ভাগ', dist], low ? ['কম রেটিং', low] : ''));
+  }
+  const profM = text.match(/^\/profile(?:@\w+)?\s*([\s\S]*)$/);
+  if (profM) {
+    try {
+      if (!profM[1].trim()) {
+        const p = await wa.getProfile();
+        return tg.sendMessage(fmt.card('🏪 <b>হোয়াটসঅ্যাপ বিজনেস প্রোফাইল</b>', [`📝 About: ${tg.esc(p.about || '-')}`, `📄 বর্ণনা: ${tg.esc(p.description || '-')}`, `🌐 ওয়েবসাইট: ${tg.esc((p.websites || []).join(', ') || '-')}`, `📧 ইমেইল: ${tg.esc(p.email || '-')}`].join('\n'),
+          '<i>এক ক্লিকে সাজাতে: <code>/profile set</code>\nনিজের লেখা দিতে: <code>/profile about আপনার লেখা</code> বা <code>/profile desc আপনার লেখা</code>\nলোগো বদলাতে: ছবি পাঠান, ক্যাপশনে /logo</i>'));
+      }
+      const [, cmd, rest] = profM[1].match(/^(\w+)\s*([\s\S]*)$/) || [];
+      const s0 = config.shop;
+      const fields = cmd === 'set'
+        ? { about: `${s0.name} · ২৪/৭ ডায়মন্ড টপ-আপ সাপোর্ট ⚡`.slice(0, 139), description: `${s0.name} — Free Fire ডায়মন্ড, মেম্বারশিপ আর লাইক টপ-আপ। বিকাশ/নগদে পেমেন্ট, সাথে সাথে ডেলিভারি। সমস্যা হলে এখানে মেসেজ দিন, আমরা দ্রুত সমাধান করি।`.slice(0, 512), websites: [s0.site], vertical: 'OTHER' }
+        : cmd === 'about' ? { about: rest.slice(0, 139) } : cmd === 'desc' ? { description: rest.slice(0, 512) } : cmd === 'email' ? { email: rest.trim() } : null;
+      if (!fields) return tg.sendMessage('লিখুন: <code>/profile set</code>, <code>/profile about …</code>, <code>/profile desc …</code>, <code>/profile email …</code>');
+      await wa.setProfile(fields);
+      return tg.sendMessage('✅ হোয়াটসঅ্যাপ প্রোফাইল আপডেট হয়েছে। দেখতে: /profile');
+    } catch (e) { return tg.sendMessage(`⚠️ প্রোফাইল আপডেট হয়নি: ${tg.esc(e.message)}`); }
+  }
+  if (/^\/videos\b/.test(text)) {
+    const v = videos();
+    return tg.sendMessage(fmt.card('🎬 <b>কাস্টমারকে পাঠানোর ভিডিও</b>', ['🔑 Support PIN কোথায় পাবেন (স্থায়ী)', ...v.map((x, i) => `${i + 1}. ${tg.esc(x.title)} · ${(x.size / 1048576).toFixed(1)} MB`)].join('\n'),
+      '<i>নতুন যোগ করতে: ভিডিও পাঠান, ক্যাপশনে লিখুন <code>/video কীভাবে অর্ডার করবেন</code>\nমুছতে: <code>/video_delete নম্বর</code></i>'));
+  }
+  const vdel = text.match(/^\/video_delete\s+(\d+)/);
+  if (vdel) {
+    const v = videos();
+    const i = Number(vdel[1]) - 1;
+    if (!v[i]) return tg.sendMessage('এই নম্বরে কোনো ভিডিও নেই। লিস্ট: /videos');
+    const [gone] = v.splice(i, 1);
+    store.save();
+    import('node:fs/promises').then((fs) => fs.unlink(new URL(`${gone.id}.mp4`, videoDir())).catch(() => {}));
+    return tg.sendMessage(`🗑 ভিডিও মুছে ফেলা হয়েছে: ${tg.esc(gone.title)}`);
+  }
+
   const epsM = text.match(/^\/eps(?:@\w+)?\s*(\S*)/);
   if (epsM) {
     if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
