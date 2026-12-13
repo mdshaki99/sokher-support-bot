@@ -345,6 +345,26 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.equal(calls.wa.length, before + 1); assert.equal(calls.wa.at(-1).text.body, 'dashboard theke');
   const chat2 = await req('GET', `/admin/c/${W4}?key=${key}`);
   assert.match(chat2.body, /dashboard theke/); assert.match(chat2.body, /আপনি কথা বলছেন/);
+  // new pages
+  for (const pth of ['/admin/reports', '/admin/tools', '/admin/stats', '/admin/reports?f=all']) {
+    const r = await req('GET', `${pth}${pth.includes('?') ? '&' : '?'}key=${key}`);
+    assert.equal(r.status, 200, pth); assert.match(r.body, /টুলস/);
+  }
+  assert.equal((await req('GET', '/admin/tools?key=nope')).status, 403);
+  const tools = await req('GET', `/admin/tools?key=${key}`);
+  assert.match(tools.body, /ব্যালেন্স যোগ/); assert.match(tools.body, /অর্ডার কমপ্লিট/); assert.match(tools.body, /রেডি উত্তর/);
+  // quick reply add → shows as chip in chat
+  await req('POST', '/admin/tools/qr', `key=${key}&add=${encodeURIComponent('একটু অপেক্ষা করুন 🙏')}`);
+  assert.match((await req('GET', `/admin/c/${W4}?key=${key}`)).body, /class="chips".*একটু অপেক্ষা করুন/s);
+  // a forged/expired confirmation does nothing
+  const cf = await req('POST', '/admin/confirm', `key=${key}&token=abc&code=1234`);
+  assert.equal(cf.status, 302); assert.match(decodeURIComponent(cf.loc), /মেয়াদ শেষ/);
+  // report action from the dashboard
+  const openT = store.ticketsWhere((t) => ['open', 'need_info'].includes(t.status))[0];
+  if (openT) {
+    const ra = await req('POST', `/admin/r/${openT.ref}`, `key=${key}&a=claim`);
+    assert.equal(ra.status, 302); assert.equal(store.getTicket(openT.ref).claimedBy, 'ড্যাশবোর্ড');
+  }
   srv.close();
   console.log('✔ dashboard');
 }

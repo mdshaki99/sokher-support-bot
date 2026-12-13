@@ -36,6 +36,12 @@ const ago = (ms) => {
   return `${Math.floor(h / 24)} দিন আগে`;
 };
 
+// Telegram-style HTML (from the bot's cards) → web
+const tgHtml = (t) => String(t || '').replace(/━+/g, '<hr>').replace(/\n/g, '<br>');
+
+const NAV = [['chats', '💬 কথোপকথন', '/admin'], ['reports', '📋 রিপোর্ট', '/admin/reports'], ['tools', '🧰 টুলস', '/admin/tools'], ['stats', '📊 হিসাব', '/admin/stats']];
+const nav = (on, key) => `<nav class="tabs">${NAV.map(([id, label, href]) => `<a class="${id === on ? 'on' : ''}" href="${href}?key=${key}">${label}</a>`).join('')}</nav>`;
+
 const page = (title, body, refresh = 0) => `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 ${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title>
@@ -52,7 +58,7 @@ input[type=search]{width:100%;padding:11px 12px;border:1px solid #d1d7db;border-
 .card .prev{font-size:14px;color:#54656f;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:9px;margin:4px 4px 0 0;background:#e7f3ef;color:#0b6e4f}
 .tag.live{background:#fff1d6;color:#9a5b00}.tag.open{background:#fde8e8;color:#b42318}
-.chat{display:flex;flex-direction:column;gap:6px;padding-bottom:150px}
+.chat{display:flex;flex-direction:column;gap:6px;padding-bottom:190px}
 .msg{max-width:82%;padding:7px 10px 5px;border-radius:9px;font-size:15px;line-height:1.4;white-space:pre-wrap;word-wrap:break-word;box-shadow:0 1px .5px rgba(0,0,0,.13)}
 .msg small{display:block;font-size:11px;color:#667781;margin-top:3px;text-align:right}
 .customer{align-self:flex-start;background:#fff}.bot{align-self:flex-end;background:#d9fdd3}.admin{align-self:flex-end;background:#d6e9ff}
@@ -65,6 +71,19 @@ button{border:0;border-radius:18px;padding:0 16px;font-size:15px;background:#0b6
 .modes{max-width:760px;margin:0 auto 6px;display:flex;gap:6px;align-items:center;font-size:13px;color:#54656f}
 .modes form{display:inline}.modes button{height:30px;font-size:13px;background:#fff;color:#0b6e4f;border:1px solid #0b6e4f}
 .note{font-size:12px;color:#667781;text-align:center;margin:8px 0}
+nav.tabs{display:flex;gap:4px;background:#0b6e4f;padding:0 8px 8px;position:sticky;top:44px;z-index:4;overflow-x:auto}
+nav.tabs a{color:#d7f5ea;text-decoration:none;font-size:14px;padding:7px 11px;border-radius:16px;white-space:nowrap}
+nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
+.box{background:#fff;border-radius:12px;padding:12px;margin-bottom:10px}
+.box h3{margin:0 0 8px;font-size:15px}
+.box input,.box select,.box textarea{width:100%;padding:10px;border:1px solid #d1d7db;border-radius:9px;font-size:15px;margin:3px 0 8px;font-family:inherit}
+.box button,.btn{display:inline-block;height:40px;line-height:40px;padding:0 16px;border-radius:20px;background:#0b6e4f;color:#fff;text-decoration:none;font-size:14px;border:0;margin:2px 2px 2px 0}
+.btn.red,button.red{background:#c0392b}.btn.blue,button.blue{background:#1d5fb8}.btn.gray,button.gray{background:#8696a0}.btn.light{background:#e7f3ef;color:#0b6e4f}
+.result{background:#fff;border-radius:12px;padding:12px;margin-bottom:10px;line-height:1.55;font-size:14.5px}
+.result hr{border:0;border-top:2px solid #e9edef;margin:8px 0}.result code{background:#f0f2f5;padding:1px 5px;border-radius:5px}
+.row{display:flex;gap:6px}.row>*{flex:1}
+.chips{display:flex;gap:5px;overflow-x:auto;max-width:760px;margin:0 auto 6px}.chips button{height:30px;font-size:12.5px;background:#fff;color:#0b6e4f;border:1px solid #0b6e4f;white-space:nowrap}
+.flash{padding:10px 12px;border-radius:10px;margin-bottom:10px;font-size:14px}.flash.ok{background:#e7f3ef;color:#0b6e4f}.flash.bad{background:#fde8e8;color:#b42318}
 </style></head><body>${body}</body></html>`;
 
 /**
@@ -102,7 +121,7 @@ export function mountDashboard(app, d) {
     res.send(
       page(
         'Sokhertopup সাপোর্ট',
-        `<header><h1>📊 Sokhertopup সাপোর্ট ড্যাশবোর্ড</h1></header><div class="wrap">
+        `<header><h1>📊 Sokhertopup সাপোর্ট ড্যাশবোর্ড</h1></header>${nav('chats', key)}<div class="wrap">
 <div class="stats"><div class="stat"><b>${convos.length}</b><span>মোট কাস্টমার</span></div>
 <div class="stat"><b>${today}</b><span>গত ২৪ ঘণ্টা</span></div><div class="stat"><b>${open.length}</b><span>খোলা রিপোর্ট</span></div></div>
 <input type="search" placeholder="🔍 নাম বা নম্বর দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
@@ -118,13 +137,12 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const key = esc(req.query.key);
     const c = store.getConvo(req.params.wa);
     const tickets = store.ticketsWhere((t) => t.wa === c.wa).sort((a, b) => b.createdAt - a.createdAt);
-    const reports = tickets
-      .map(
-        (t) => `<div class="report"><b>রিপোর্ট ${esc(t.ref)}</b> · ${esc(d.STATUS[t.status])}<br>
-পিন: <b>${esc(t.support_pin)}</b> · TrxID: <b>${esc(t.trx_id)}</b>${t.amount ? ` · ${esc(t.amount)} টাকা` : ''}<br>
-<span style="color:#54656f">${esc(d.CATEGORIES[t.category] || t.category)} – ${esc(t.problem)}</span></div>`
-      )
-      .join('');
+    const reports = tickets.slice(0, 5).map((t) => reportCard(t, key, false)).join('');
+    const isBlocked = Boolean(d.blocked()[c.wa]);
+    const bar = `<div class="box" style="padding:8px">
+<form method="post" action="/admin/c/${esc(c.wa)}/pinvideo" style="display:inline">${`<input type="hidden" name="key" value="${key}">`}<button class="light" style="background:#e7f3ef;color:#0b6e4f">🔑 পিন ভিডিও পাঠান</button></form>
+<a class="btn light" href="/admin/tools?key=${key}#balance">💰 ব্যালেন্স</a>
+<form method="post" action="/admin/c/${esc(c.wa)}/block" style="display:inline"><input type="hidden" name="key" value="${key}"><button class="${isBlocked ? '' : 'red'}">${isBlocked ? '✅ আনব্লক' : '🚫 ব্লক'}</button></form></div>`;
     const who = { customer: '👤 কাস্টমার', bot: '🤖 বট', admin: '🧑‍💼 আপনি' };
     const msgs = (c.log || [])
       .map(
@@ -141,12 +159,12 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
         c.name || c.wa,
         `<header><a href="/admin?key=${key}">←</a><h1>${esc(c.name || 'কাস্টমার')}<br><small style="font-weight:400;font-size:12px">+${esc(c.wa)}</small></h1>
 <a href="https://wa.me/${esc(c.wa)}" style="font-size:14px">WhatsApp</a></header>
-<div class="wrap">${reports}${flash}<div class="chat">${msgs || '<p class="note">কোনো মেসেজ নেই</p>'}</div></div>
+<div class="wrap">${req.query.msg ? `<div class="flash ${req.query.bad ? 'bad' : 'ok'}">${esc(req.query.msg)}</div>` : ''}${bar}${reports}${flash}<div class="chat">${msgs || '<p class="note">কোনো মেসেজ নেই</p>'}</div></div>
 <div class="compose"><div class="modes">${
           d.isLive(c)
             ? `💬 এখন আপনি কথা বলছেন (বট চুপ) <form method="post" action="/admin/c/${esc(c.wa)}/mode"><input type="hidden" name="key" value="${key}"><input type="hidden" name="mode" value="bot"><button>🤖 বটকে ফেরত দিন</button></form>`
             : `🤖 বট উত্তর দিচ্ছে <form method="post" action="/admin/c/${esc(c.wa)}/mode"><input type="hidden" name="key" value="${key}"><input type="hidden" name="mode" value="live"><button>💬 আমি কথা বলব</button></form>`
-        }</div>${
+        }</div>${open24 && d.quickReplies().length ? `<div class="chips">${d.quickReplies().map((x) => `<button type="button" onclick="var t=document.querySelector('.compose textarea');t.value=this.dataset.t;t.focus()" data-t="${esc(x)}">${esc(x.slice(0, 28))}${x.length > 28 ? '…' : ''}</button>`).join('')}</div>` : ''}${
           open24
             ? `<form method="post" action="/admin/c/${esc(c.wa)}/send"><input type="hidden" name="key" value="${key}"><textarea name="text" placeholder="কাস্টমারকে লিখুন…" required></textarea><button>পাঠান</button></form>`
             : '<p class="note">কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে, তাই হোয়াটসঅ্যাপের নিয়মে এখন মেসেজ পাঠানো যাবে না।</p>'
@@ -181,5 +199,189 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     } catch {
       res.status(404).send('ছবি পাওয়া যায়নি');
     }
+  });
+
+  // ======================= more tools (same as Telegram) =======================
+  const K = (req) => esc(req.query.key || req.body?.key);
+  const qs = (key, extra = '') => `?key=${encodeURIComponent(key)}${extra}`;
+  const back = (key, href = '/admin/tools') => `<p><a class="btn light" href="${href}${qs(key)}">← ফিরে যান</a></p>`;
+  const shell = (title, on, key, body) => page(title, `<header><a href="/admin${qs(key)}">🏠</a><h1>${esc(title)}</h1></header>${nav(on, key)}<div class="wrap">${body}</div>`);
+  const hidden = (key) => `<input type="hidden" name="key" value="${esc(key)}">`;
+  const flash = (req) => (req.query.msg ? `<div class="flash ${req.query.bad ? 'bad' : 'ok'}">${esc(req.query.msg)}</div>` : '');
+  const go = (res, key, href, msg, bad) => res.redirect(`${href}${qs(key, msg ? `&msg=${encodeURIComponent(msg)}${bad ? '&bad=1' : ''}` : '')}`);
+
+  // ---- money/order changes need a code that the bot sends to the owner's Telegram ----
+  const pending = new Map(); // token → { type, data, code, at, label }
+  async function needCode(type, data, label) {
+    const token = crypto.randomBytes(12).toString('hex');
+    const code = String(crypto.randomInt(1000, 10000));
+    pending.set(token, { type, data, code, at: Date.now(), label });
+    await d.sendOwner(`🔐 <b>ড্যাশবোর্ড থেকে নিশ্চিত করার কোড: <code>${code}</code></b>\n${label}\n<i>৫ মিনিট কাজ করবে। আপনি নিজে না চাইলে এই কোড কোথাও লিখবেন না।</i>`);
+    return token;
+  }
+  const confirmForm = (key, token, title, previewHtml) => `<div class="result">${previewHtml}</div>
+<div class="box"><h3>🔐 ${esc(title)}</h3><p style="font-size:14px;color:#54656f;margin-top:0">আপনার টেলিগ্রামে বট একটা ৪ অঙ্কের কোড পাঠিয়েছে। সেটা লিখে নিশ্চিত করুন।</p>
+<form method="post" action="/admin/confirm">${hidden(key)}<input type="hidden" name="token" value="${token}"><input name="code" inputmode="numeric" pattern="[0-9]{4}" placeholder="টেলিগ্রামের কোড" required autocomplete="one-time-code"><button>✅ নিশ্চিত করুন</button> <a class="btn gray" href="/admin/tools${qs(key)}">বাতিল</a></form></div>`;
+
+  app.post('/admin/confirm', form, guard, async (req, res) => {
+    const key = req.body.key;
+    const a = pending.get(req.body.token);
+    if (!a || Date.now() - a.at > 5 * 60e3) { pending.delete(req.body.token); return go(res, key, '/admin/tools', 'মেয়াদ শেষ — আবার শুরু করুন', 1); }
+    if (String(req.body.code).trim() !== a.code) {
+      a.tries = (a.tries || 0) + 1;
+      if (a.tries >= 3) pending.delete(req.body.token);
+      return res.send(shell('ভুল কোড', 'tools', K(req), `<div class="flash bad">❌ কোড মেলেনি${a.tries >= 3 ? ' — ৩ বার ভুল, আবার শুরু করুন' : ''}।</div>${a.tries < 3 ? confirmForm(K(req), req.body.token, a.label, '') : back(K(req))}`));
+    }
+    pending.delete(req.body.token);
+    let out;
+    if (a.type === 'balance') out = await d.balanceApply(a.data, 'ড্যাশবোর্ড');
+    else if (a.type === 'order') out = await d.applyOrderStatus(a.data.id, a.data.status);
+    else out = { text: '?' };
+    res.send(shell('ফলাফল', 'tools', K(req), `<div class="result">${tgHtml(out.text)}</div>${out.url ? `<p><a class="btn light" href="${esc(out.url)}" target="_blank">🌐 প্যানেলে দেখুন</a></p>` : ''}${back(K(req))}`));
+  });
+
+  // ---- 📋 reports ----
+  const reportCard = (t, key, withChat = true) => `<div class="report">
+<div class="top" style="display:flex;justify-content:space-between"><b>${esc(t.ref)}</b><span>${esc(d.STATUS[t.status])}</span></div>
+👤 ${esc(t.name || '')} · <a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a><br>
+🔑 পিন <code>${esc(t.support_pin || '-')}</code> · 🧾 <code>${esc(t.trx_id || '-')}</code>${t.amount ? ` · 💰 ${esc(t.amount)} টাকা` : ''}<br>
+<span style="color:#54656f">📝 ${esc(d.CATEGORIES[t.category] || t.category)} – ${esc(t.problem || '')}</span>
+${t.pm ? `<br>🔎 ${esc(t.pm)}` : ''}${t.fraud ? `<br><b style="color:#b42318">🚨 ${esc(t.fraud)}</b>` : ''}${t.claimedBy ? `<br>🙋 দেখছেন: ${esc(t.claimedBy)}` : ''}${t.rating ? `<br>${'⭐'.repeat(t.rating)}` : ''}
+<div style="margin-top:8px">${['open', 'need_info'].includes(t.status) ? `
+<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="done"><button>✅ সমাধান</button></form>
+<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="info"><button class="blue">❓ আরও তথ্য</button></form>
+<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="reject"><button class="red">❌ মেলেনি</button></form>
+${t.claimedBy ? '' : `<form method="post" action="/admin/r/${esc(t.ref)}" style="display:inline">${hidden(key)}<input type="hidden" name="a" value="claim"><button class="gray">🙋 আমি দেখছি</button></form>`}` : ''}
+${t.trx_id ? `<a class="btn light" href="/admin/tools/trx${qs(key, `&trx=${encodeURIComponent(t.trx_id)}`)}">🔎 পেমেন্ট চেক</a>` : ''}
+${t.support_pin ? `<a class="btn light" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(String(t.amount || '').replace(/[^\d.]/g, ''))}&ref=${t.ref}`)}#balance">💰 ব্যালেন্স</a>` : ''}
+${withChat ? `<a class="btn light" href="/admin/c/${esc(t.wa)}${qs(key)}">💬 চ্যাট</a>` : ''}</div></div>`;
+
+  app.get('/admin/reports', guard, (req, res) => {
+    const key = K(req);
+    const all = req.query.f === 'all';
+    const list = store.ticketsWhere((t) => all || ['open', 'need_info'].includes(t.status)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 80);
+    res.send(page('রিপোর্ট', `<header><a href="/admin${qs(key)}">🏠</a><h1>📋 রিপোর্ট</h1></header>${nav('reports', key)}<div class="wrap">${flash(req)}
+<p><a class="btn ${all ? 'light' : ''}" href="/admin/reports${qs(key)}">⏳ খোলা</a> <a class="btn ${all ? '' : 'light'}" href="/admin/reports${qs(key, '&f=all')}">সব</a></p>
+${list.map((t) => reportCard(t, key)).join('') || '<p class="note">🎉 কোনো খোলা রিপোর্ট নেই</p>'}</div>`, 30));
+  });
+
+  app.post('/admin/r/:ref', form, guard, async (req, res) => {
+    const key = req.body.key;
+    const back2 = req.get('referer')?.includes('/admin/c/') ? new URL(req.get('referer')).pathname : '/admin/reports';
+    if (req.body.a === 'claim') {
+      const t = store.getTicket(req.params.ref);
+      if (t && !t.claimedBy) { store.updateTicket(t.ref, { claimedBy: 'ড্যাশবোর্ড', claimedAt: Date.now() }); d.refreshReport?.(t.ref); }
+      return go(res, key, back2, '🙋 আপনি দেখছেন');
+    }
+    const r = await d.ticketAction(req.params.ref, req.body.a, 'ড্যাশবোর্ড');
+    go(res, key, back2, `${req.params.ref}: ${r.msg}`, !r.ok);
+  });
+
+  // ---- 🧰 tools ----
+  app.get('/admin/tools', guard, (req, res) => {
+    const key = K(req);
+    const e = d.epsInfo();
+    const qr = d.quickReplies();
+    const blockedList = Object.entries(d.blocked());
+    res.send(shell('টুলস', 'tools', key, `${flash(req)}
+<div class="box"><h3>🔎 পেমেন্ট চেক (Paymently + EPS + ওয়েবসাইট)</h3><form action="/admin/tools/trx">${hidden(key)}<input name="trx" placeholder="TrxID" required><button>চেক করুন</button></form></div>
+<div class="box"><h3>🏦 EPS চেক (বিকাশ/নগদ TrxID)</h3>${!e.configured ? '<p class="note">Render-এ EPS সেট করা নেই</p>' : e.loggedIn
+      ? `<form action="/admin/tools/eps">${hidden(key)}<input name="trx" placeholder="বিকাশ/নগদের TrxID" required><button>EPS-এ খুঁজুন</button></form>`
+      : `<p style="font-size:14px;margin-top:0">🔐 EPS-এ লগইন নেই</p><form method="post" action="/admin/tools/eps-login">${hidden(key)}<button>🔐 লগইন করুন (ক্যাপচা)</button></form>`}</div>
+<div class="box"><h3>📦 অর্ডার ভিউ</h3><form action="/admin/tools/order">${hidden(key)}<input name="q" placeholder="TrxID বা অর্ডার নম্বর" required><button>দেখুন</button></form>
+<a class="btn light" href="/admin/tools/queue${qs(key)}">⏳ অর্ডার কিউ (Looking/Critical)</a></div>
+<div class="box" id="balance"><h3>💰 ব্যালেন্স যোগ / কমান / সেট</h3><form method="post" action="/admin/tools/balance">${hidden(key)}<input type="hidden" name="ref" value="${esc(req.query.ref || '')}">
+<input name="term" placeholder="সাপোর্ট পিন বা Gmail" value="${esc(req.query.pin || '')}" required>
+<div class="row"><select name="mode"><option value="add">➕ যোগ</option><option value="sub">➖ কমান</option><option value="set">✏️ ঠিক এত করুন</option></select><input name="amount" inputmode="decimal" placeholder="টাকা" value="${esc(req.query.amount || '')}" required></div>
+<button>আগে দেখান (এখনো সেভ হবে না)</button></form></div>
+<div class="box"><h3>✅ অর্ডার কমপ্লিট / বাতিল / স্ট্যাটাস</h3><form method="post" action="/admin/tools/order-status">${hidden(key)}
+<div class="row"><input name="id" inputmode="numeric" placeholder="অর্ডার নম্বর" required><select name="status"><option value="completed">✅ Completed</option><option value="cancelled">❌ Cancelled</option><option value="processing">⚙️ Processing</option><option value="hold">✋ Hold</option><option value="pending">⏳ Pending</option><option value="looking">👀 Looking</option><option value="critical">🚨 Critical</option></select></div>
+<button>আগে দেখান (এখনো সেভ হবে না)</button></form></div>
+<div class="box"><h3>💬 রেডি উত্তর (চ্যাটে এক চাপে বসবে)</h3>${qr.map((x, i) => `<form method="post" action="/admin/tools/qr" style="display:flex;gap:6px;align-items:center;margin-bottom:4px">${hidden(key)}<input type="hidden" name="del" value="${i}"><span style="flex:1;font-size:14px">${esc(x)}</span><button class="gray" style="height:30px">মুছুন</button></form>`).join('') || '<p class="note">এখনো নেই</p>'}
+<form method="post" action="/admin/tools/qr">${hidden(key)}<textarea name="add" rows="2" placeholder="নতুন রেডি উত্তর, যেমন: আপনার অর্ডার প্রসেস হচ্ছে, ৫ মিনিট অপেক্ষা করুন 🙏"></textarea><button>➕ যোগ করুন</button></form></div>
+<div class="box"><h3>🚫 নম্বর ব্লক</h3><form method="post" action="/admin/tools/block">${hidden(key)}<div class="row"><input name="wa" placeholder="01XXXXXXXXX" required><select name="do"><option value="block">🚫 ব্লক</option><option value="unblock">✅ আনব্লক</option></select></div><button>করুন</button></form>
+${blockedList.map(([w, b]) => `<div style="font-size:14px">• +${esc(w)} · ${esc(b.reason || '')} · ${time(b.at)}</div>`).join('')}</div>
+<div class="box"><h3>🎬 কাস্টমারকে পাঠানোর ভিডিও</h3><div style="font-size:14px">🔑 Support PIN কোথায় পাবেন${d.videos().map((v) => `<br>🎬 ${esc(v.title)}`).join('')}</div><p class="note">নতুন ভিডিও যোগ করতে টেলিগ্রামে ভিডিও পাঠান, ক্যাপশনে <b>/video নাম</b></p></div>`));
+  });
+
+  const longJob = async (res, key, title, fn) => {
+    try { res.send(shell(title, 'tools', key, `<div class="result">${tgHtml(await fn())}</div>${back(key)}`)); }
+    catch (e) { res.send(shell(title, 'tools', key, `<div class="flash bad">⚠️ ${esc(e.message)}</div>${back(key)}`)); }
+  };
+  app.get('/admin/tools/trx', guard, (req, res) => longJob(res, K(req), 'পেমেন্ট চেক', () => d.trxCard(String(req.query.trx || '').trim())));
+  app.get('/admin/tools/order', guard, (req, res) => longJob(res, K(req), 'অর্ডার ভিউ', () => d.orderViewCard(String(req.query.q || '').trim())));
+  app.get('/admin/tools/queue', guard, (req, res) => longJob(res, K(req), 'অর্ডার কিউ', () => d.queueCard()));
+  app.get('/admin/tools/eps', guard, (req, res) => longJob(res, K(req), 'EPS চেক', () => d.epsCard(String(req.query.trx || '').trim())));
+
+  app.post('/admin/tools/eps-login', form, guard, async (req, res) => {
+    const key = K(req);
+    try {
+      const c = await d.epsStart();
+      res.send(shell('EPS লগইন', 'tools', key, `<div class="box"><h3>🔐 EPS ক্যাপচা</h3><p style="font-size:22px;font-weight:700">${esc(c.question || '')}</p>
+<form method="post" action="/admin/tools/eps-answer">${hidden(key)}<input name="answer" inputmode="numeric" placeholder="উত্তর" required autofocus><button>লগইন</button></form></div>`));
+    } catch (e) { go(res, key, '/admin/tools', `EPS লগইন শুরু হয়নি: ${e.message}`, 1); }
+  });
+  app.post('/admin/tools/eps-answer', form, guard, async (req, res) => {
+    try { await d.epsFinish(req.body.answer); go(res, req.body.key, '/admin/tools', '✅ EPS-এ লগইন হয়েছে'); }
+    catch (e) { go(res, req.body.key, '/admin/tools', `❌ ${e.message}`, 1); }
+  });
+
+  app.post('/admin/tools/balance', form, guard, async (req, res) => {
+    const key = K(req);
+    try {
+      const pv = await d.balancePreview(String(req.body.term || '').trim(), req.body.mode, req.body.amount, req.body.ref || undefined);
+      if (!pv.ok) return res.send(shell('ব্যালেন্স', 'tools', key, `<div class="result">${tgHtml(pv.text)}</div>${back(key)}`));
+      const label = `💰 ${pv.p.name} (${pv.p.email}): ${pv.p.old.toFixed(2)} → ${pv.p.next.toFixed(2)} টাকা`;
+      const token = await needCode('balance', pv.p, label);
+      res.send(shell('ব্যালেন্স — নিশ্চিত করুন', 'tools', key, confirmForm(key, token, 'ব্যালেন্স সেভ করতে কোড দিন', tgHtml(pv.text))));
+    } catch (e) { go(res, key, '/admin/tools', `⚠️ ${e.message}`, 1); }
+  });
+
+  app.post('/admin/tools/order-status', form, guard, async (req, res) => {
+    const key = K(req);
+    const id = String(req.body.id || '').replace(/\D/g, '');
+    const status = String(req.body.status || '');
+    try {
+      const cur = await d.orderText(id);
+      const label = `📦 অর্ডার #${id} → ${status.toUpperCase()}`;
+      const token = await needCode('order', { id, status }, label);
+      res.send(shell('অর্ডার — নিশ্চিত করুন', 'tools', key, confirmForm(key, token, `অর্ডার #${id} → ${status.toUpperCase()} করতে কোড দিন`, `${tgHtml(cur)}<hr>🔄 নতুন স্ট্যাটাস: <b>${esc(status.toUpperCase())}</b>`)));
+    } catch (e) { go(res, key, '/admin/tools', `⚠️ ${e.message}`, 1); }
+  });
+
+  app.post('/admin/tools/qr', form, guard, (req, res) => {
+    const list = d.quickReplies();
+    if (req.body.add?.trim()) list.push(req.body.add.trim().slice(0, 500));
+    if (req.body.del !== undefined && list[Number(req.body.del)] !== undefined) list.splice(Number(req.body.del), 1);
+    store.save();
+    go(res, req.body.key, '/admin/tools', 'রেডি উত্তর আপডেট হয়েছে');
+  });
+
+  app.post('/admin/tools/block', form, guard, (req, res) => {
+    const w = req.body.wa;
+    if (req.body.do === 'unblock') d.unblockWa(w); else d.blockWa(w, 'ড্যাশবোর্ড', 'ড্যাশবোর্ড');
+    go(res, req.body.key, '/admin/tools', req.body.do === 'unblock' ? 'আনব্লক করা হয়েছে' : 'ব্লক করা হয়েছে');
+  });
+
+  // ---- per-chat actions ----
+  app.post('/admin/c/:wa/pinvideo', form, guard, async (req, res) => {
+    try { await d.sendPinVideo(req.params.wa); go(res, req.body.key, `/admin/c/${encodeURIComponent(req.params.wa)}`, '🎬 ভিডিও পাঠানো হয়েছে'); }
+    catch (e) { go(res, req.body.key, `/admin/c/${encodeURIComponent(req.params.wa)}`, `ভিডিও যায়নি: ${e.message}`, 1); }
+  });
+  app.post('/admin/c/:wa/block', form, guard, (req, res) => {
+    if (d.blocked()[req.params.wa]) d.unblockWa(req.params.wa); else d.blockWa(req.params.wa, 'ড্যাশবোর্ড', 'ড্যাশবোর্ড');
+    go(res, req.body.key, `/admin/c/${encodeURIComponent(req.params.wa)}`, d.blocked()[req.params.wa] ? '🚫 ব্লক করা হয়েছে' : '✅ আনব্লক করা হয়েছে');
+  });
+
+  // ---- 📊 stats ----
+  app.get('/admin/stats', guard, (req, res) => {
+    const key = K(req);
+    res.send(shell('হিসাব', 'stats', key, [[24, 'আজ (২৪ ঘণ্টা)'], [7 * 24, 'গত ৭ দিন'], [30 * 24, 'গত ৩০ দিন']]
+      .map(([h, label]) => `<div class="result">${tgHtml(d.statsText(h * 3600e3, label))}</div>`).join('') +
+      `<form method="post" action="/admin/tools/backup">${hidden(key)}<button>💾 এখনই ব্যাকআপ টেলিগ্রামে পাঠান</button></form>`));
+  });
+  app.post('/admin/tools/backup', form, guard, async (req, res) => {
+    try { await d.sendBackup('💾 ব্যাকআপ (ড্যাশবোর্ড থেকে)'); go(res, req.body.key, '/admin/stats', '💾 ব্যাকআপ টেলিগ্রামে পাঠানো হয়েছে'); }
+    catch (e) { go(res, req.body.key, '/admin/stats', `ব্যাকআপ যায়নি: ${e.message}`, 1); }
   });
 }

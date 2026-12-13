@@ -419,3 +419,27 @@ export async function setBalance(id, value, expectOld) {
   const after = await userInfo(id); // fresh read from the site
   return { before, after: after.balance, ok: Math.abs(after.balance - v) < 0.01, user: after };
 }
+
+// ---------------- Order status (owner confirms with a code) ----------------
+export const ORDER_STATUSES = ['completed', 'processing', 'hold', 'pending', 'looking', 'critical', 'cancelled'];
+
+export async function setOrderStatus(id, status) {
+  if (!ORDER_STATUSES.includes(status)) throw new Error('এই স্ট্যাটাস চেনা নেই');
+  const r = await get(`${PANEL}/orders/${encodeURIComponent(id)}/edit`);
+  const comp = components(r.html).find((c) => /edit-order|order-resource/i.test(c.name)) ||
+    components(r.html).find((c) => { try { return 'status' in (JSON.parse(c.snapshot).data?.data?.[0] || {}); } catch { return false; } });
+  if (!comp) throw new Error('অর্ডারের এডিট ফর্ম পাওয়া যায়নি');
+  const before = (JSON.parse(comp.snapshot).data?.data?.[0] || {}).status;
+  const { json, res } = await livewireCall(r.html, comp, { 'data.status': status }, [{ path: '', method: 'save', params: [] }]);
+  if (res.status >= 400) throw new Error(`সেভ হয়নি (HTTP ${res.status})`);
+  let errors = {};
+  try { errors = JSON.parse(json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
+  if (Object.keys(errors).length) {
+    const msg = JSON.stringify(errors);
+    throw new Error(/status/i.test(msg) && status === 'cancelled'
+      ? 'প্যানেলের এডিট ফর্মে "Cancelled" বেছে নেওয়ার অনুমতি নেই — বাতিল প্যানেলের Cancel বাটন দিয়েই করতে হবে'
+      : 'ওয়েবসাইট সেভ নেয়নি: ' + msg.slice(0, 200));
+  }
+  const after = await order(id);
+  return { before, after: after.status, ok: new RegExp(status.replace('-', '.?'), 'i').test(after.status || ''), order: after };
+}

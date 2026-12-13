@@ -105,6 +105,22 @@ function rememberBotMessage(convo, text) {
   store.save();
 }
 
+// ✅ / ❓ / ❌ on a report (Telegram button or dashboard) → { ok, msg }
+async function ticketAction(ref, action, who) {
+  const t = store.getTicket(ref);
+  if (!t || !NEW_STATUS[action]) return { ok: false, msg: 'রিপোর্ট পাওয়া যায়নি' };
+  if (t.status === 'done' || t.status === 'rejected') return { ok: false, msg: 'আগেই বন্ধ করা হয়েছে' };
+  store.updateTicket(ref, { status: NEW_STATUS[action], handledBy: who });
+  const convo = store.getConvo(t.wa);
+  convo.awaitingInfoFor = action === 'info' ? t.ref : convo.awaitingInfoFor === t.ref ? null : convo.awaitingInfoFor;
+  store.save();
+  let sent = false;
+  try { sent = await notifyCustomer(t, CUSTOMER_MSG[action](t), STATUS[t.status]); } catch (e) { console.error('[notify]', e.message); }
+  if (sent && action === 'done') askRating(t).catch(() => {});
+  if (t.tgMainId) await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
+  return { ok: true, sent, msg: sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি' };
+}
+
 // ---------- rating after a report is solved ----------
 async function askRating(t) {
   const convo = store.getConvo(t.wa);
@@ -715,6 +731,12 @@ async function balanceConfirm(q, key, action) {
   await tg.answerCallback(q.id, '💾 সেভ করছি…');
   await editMsg(`💾 ${tg.esc(p.name)}-এর ব্যালেন্স ${tk(p.old)} → ${tk(p.next)} করছি…\n⏳ ওয়েবসাইটে সেভ করছি, তারপর আবার পড়ে মিলিয়ে দেখব…`);
   const who = q.from?.username ? '@' + q.from.username : q.from?.first_name || 'admin';
+  const out = await balanceApply(p, who);
+  return editMsg(out.text, out.url ? [[{ text: '🌐 প্যানেলে মিলিয়ে দেখুন', url: out.url }]] : undefined);
+}
+
+// Save a confirmed balance change, read it back, log it, close the linked report → { ok, text, url }
+async function balanceApply(p, who) {
   try {
     const r = await site.setBalance(p.userId, p.next, p.old);
     const log = { at: Date.now(), by: who, userId: p.userId, email: p.email, pin: p.pin, before: r.before, after: r.after, requested: p.next, ok: r.ok };
@@ -733,14 +755,32 @@ async function balanceConfirm(q, key, action) {
         await tg.sendMessage(sent ? `📲 কাস্টমারকে জানানো হয়েছে, রিপোর্ট ${t.ref} বন্ধ।` : `⚠️ ২৪ ঘণ্টা পার হয়েছে — কাস্টমারকে মেসেজ যায়নি, রিপোর্ট ${t.ref} বন্ধ করা হয়েছে।`, { replyTo: fresh.tgMainId }).catch(() => {});
       }
     }
-    return editMsg(fmt.card(r.ok ? '✅ <b>ব্যালেন্স আপডেট হয়েছে</b>' : '⚠️ <b>সেভ হয়েছে কিন্তু মিলছে না!</b>',
+    const text = fmt.card(r.ok ? '✅ <b>ব্যালেন্স আপডেট হয়েছে</b>' : '⚠️ <b>সেভ হয়েছে কিন্তু মিলছে না!</b>',
       ['👤 ইউজার', fmt.fields([['User', p.name], ['Email', p.email], ['Support pin', p.pin]])],
       ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `🏦 আগে: ${tk(r.before)}\n🏦 এখন: <b>${tk(r.after)}</b>${r.ok ? '' : `\n❗ চাওয়া হয়েছিল ${tk(p.next)} — প্যানেলে নিজে দেখে নিন`}`],
-      `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`),
-      [[{ text: '🌐 প্যানেলে মিলিয়ে দেখুন', url: r.user.url }]]);
+      `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`);
+    return { ok: r.ok, text, url: r.user.url };
   } catch (e) {
-    return editMsg(`❌ ব্যালেন্স সেভ হয়নি: ${tg.esc(e.message)}\n<i>কিছু বদলায়নি ধরে নিন, তবু প্যানেলে একবার দেখে নিন।</i>`);
+    return { ok: false, text: `❌ ব্যালেন্স সেভ হয়নি: ${tg.esc(e.message)}\n<i>কিছু বদলায়নি ধরে নিন, তবু প্যানেলে একবার দেখে নিন।</i>` };
   }
+}
+
+// Preview a balance change (nothing saved) → { ok, text, p }
+async function balancePreview(term, mode, amount, ticketRef) {
+  const users = await site.findUsers(term);
+  if (!users.length) return { ok: false, text: `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি।` };
+  if (users.length > 1) return { ok: false, text: `⚠️ ${users.length} জন ইউজার মিলেছে — নিরাপত্তার জন্য কিছু করা হবে না। Gmail দিয়ে চেষ্টা করুন।` };
+  const u = await site.userInfo(users[0].id);
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n < 0) return { ok: false, text: '❌ টাকার অঙ্ক ঠিক না।' };
+  const next = Math.round((mode === 'add' ? u.balance + n : mode === 'sub' ? u.balance - n : n) * 100) / 100;
+  if (next < 0) return { ok: false, text: `❌ ব্যালেন্স মাইনাস হয়ে যাচ্ছে (${tk(next)})।` };
+  const p = { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, phone: u.phone, url: u.url, old: u.balance, next, mode, ticketRef };
+  const diff = next - u.balance;
+  const text = fmt.card('💰 <b>ব্যালেন্স পরিবর্তন — নিশ্চিত করুন</b>',
+    ['👤 ইউজার', fmt.fields([['User', u.name], ['Email', u.email], ['Support pin', users[0].pin], ['Phone', u.phone]])],
+    ['টাকা', `🏦 এখন: <b>${tk(u.balance)}</b>\n🔄 হবে: <b>${tk(next)}</b>\n${diff >= 0 ? '➕' : '➖'} পার্থক্য: <b>${tk(Math.abs(diff))}</b>`]);
+  return { ok: true, text, p };
 }
 
 // ---------- EPS (owner answers the captcha) ----------
@@ -1027,14 +1067,18 @@ async function orderView(raw) {
   return tg.editMessage(wait.message_id, text).catch(() => tg.sendMessage(text));
 }
 
+async function trxCard(trx) {
+  const [r, web, ep] = await Promise.all([paymently.lookup(trx), siteTrxText(trx), epsShort(trx)]);
+  return fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), ep, web, trxHistoryText(trx));
+}
+
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
     return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
-  const [r, web, ep] = await Promise.all([paymently.lookup(trx), siteTrxText(trx), epsShort(trx)]);
-  const text = fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), ep, web, trxHistoryText(trx));
+  const text = await trxCard(trx);
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
     if (edited) return;
@@ -1178,24 +1222,8 @@ async function onTelegramUpdate(u) {
     }
     if (kind !== 't') return tg.answerCallback(q.id);
     if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
-    const t = store.getTicket(ref);
-    if (!t || !NEW_STATUS[action]) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি');
-    if (t.status === 'done' || t.status === 'rejected') return tg.answerCallback(q.id, 'আগেই বন্ধ করা হয়েছে');
-
-    store.updateTicket(ref, { status: NEW_STATUS[action], handledBy: adminName(q.from) });
-    const convo = store.getConvo(t.wa);
-    convo.awaitingInfoFor = action === 'info' ? t.ref : convo.awaitingInfoFor === t.ref ? null : convo.awaitingInfoFor;
-    store.save();
-
-    let sent = false;
-    try {
-      sent = await notifyCustomer(t, CUSTOMER_MSG[action](t), STATUS[t.status]);
-    } catch (e) {
-      console.error('[notify]', e.message);
-    }
-    if (sent && action === 'done') askRating(t).catch(() => {});
-    await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
-    return tg.answerCallback(q.id, sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি');
+    const r = await ticketAction(ref, action, adminName(q.from));
+    return tg.answerCallback(q.id, r.msg);
   }
 
   const msg = u.message || u.channel_post;
@@ -1647,7 +1675,30 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
-mountDashboard(app, { sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES });
+mountDashboard(app, {
+  sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,
+  ticketAction, statsText, sendBackup, blockWa, unblockWa, blocked, sendPinVideo,
+  videos: () => videos(),
+  quickReplies: () => (store.meta().quickReplies ||= []),
+  sendOwner: (text) => tg.sendMessage(text),
+  trxCard: (trx) => trxCard(trx),
+  orderViewCard: (v) => (/^\d{3,8}$/.test(v) ? orderText(v) : orderByTrxText(v)),
+  orderText: (id) => orderText(id),
+  queueCard: async () => (await queueText()).text,
+  balancePreview, balanceApply,
+  async applyOrderStatus(id, status) {
+    try {
+      const r = await site.setOrderStatus(id, status);
+      tg.sendMessage(`📦 ড্যাশবোর্ড থেকে অর্ডার <b>#${tg.esc(id)}</b>: ${tg.esc(r.before || '?')} → <b>${tg.esc(r.after || status)}</b>`).catch(() => {});
+      return { ok: r.ok, text: fmt.card(r.ok ? `✅ <b>অর্ডার #${tg.esc(id)} আপডেট হয়েছে</b>` : `⚠️ <b>অর্ডার #${tg.esc(id)} সেভ হয়েছে কিন্তু মিলছে না</b>`, `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`), url: site.panelUrl(`/orders/${id}/edit`) };
+    } catch (e) { return { ok: false, text: `❌ অর্ডার আপডেট হয়নি: ${tg.esc(e.message)}` }; }
+  },
+  epsInfo: () => ({ configured: eps.configured(), loggedIn: eps.isLoggedIn() }),
+  epsStart: () => eps.startLogin(),
+  epsFinish: (a) => eps.finishLogin(a),
+  epsCard: async (trx) => (await epsSearchText(trx)).text,
+  refreshReport: (ref) => { const t = store.getTicket(ref); if (t?.tgMainId) tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {}); },
+});
 
 // Privacy policy page (Meta needs a public URL to publish the app)
 app.get('/privacy', (_req, res) => {
