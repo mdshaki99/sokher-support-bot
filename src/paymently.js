@@ -4,8 +4,8 @@
 // It never clicks, approves or changes anything — only GET requests after login.
 
 const BASE = (process.env.PAYMENTLY_URL || 'https://paymently.space').replace(/\/+$/, '');
-const USER = process.env.PAYMENTLY_USERNAME || process.env.PAYMENTLY_EMAIL || '';
-const PASS = process.env.PAYMENTLY_PASSWORD || '';
+const USER = (process.env.PAYMENTLY_USERNAME || process.env.PAYMENTLY_EMAIL || '').trim();
+const PASS = (process.env.PAYMENTLY_PASSWORD || '').trim();
 const SEARCH_URL = process.env.PAYMENTLY_SEARCH_URL || ''; // e.g. https://paymently.space/transactions?search={trx}
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Mobile Safari/537.36';
 const SESSION_MS = 20 * 60 * 1000;
@@ -51,33 +51,130 @@ const strip = (h) => decode(h.replace(/<script[\s\S]*?<\/script>/gi, ' ').replac
 const attr = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(2).find((x) => x !== undefined);
 const looksLikeLogin = (html) => /<input[^>]+type\s*=\s*["']?password/i.test(html);
 
+const titleOf = (html) => strip(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+let lastDiag = '';
+export const diagnostics = () => lastDiag;
+
+// is the session logged in? (dashboard / home without a password box)
+let protectedPaths = ['/dashboard'];
+async function findProtected() {
+  const out = [];
+  for (const path of ['/dashboard', '/home', '/admin', '/user/dashboard', '/panel', '/merchant/dashboard']) {
+    const r = await http(BASE + path).catch(() => null);
+    if (r && (looksLikeLogin(r.html) || /\/login/.test(r.url))) out.push(path);
+  }
+  if (out.length) protectedPaths = out;
+  return out;
+}
+async function sessionWorks() {
+  for (const path of protectedPaths) {
+    const r = await http(BASE + path).catch(() => null);
+    if (r && r.status < 400 && !looksLikeLogin(r.html) && !/\/login/.test(r.url)) return r;
+  }
+  return null;
+}
+
+// collect endpoints that scripts use for login (AJAX logins)
+async function scriptEndpoints(html, from) {
+  const sources = [html];
+  const srcs = [...html.matchAll(/<script[^>]+src\s*=\s*["']([^"']+)["']/gi)].map((m) => new URL(m[1], from))
+    .filter((u) => u.origin === new URL(BASE).origin && !/jquery|bootstrap|vendor|\.min\.js$/i.test(u.pathname)).slice(0, 8);
+  for (const u of srcs) {
+    const r = await http(u.href).catch(() => null);
+    if (r && r.status < 400) sources.push(r.html);
+  }
+  const out = [];
+  for (const src of sources) {
+    for (const m of src.matchAll(/["'`]((?:https?:\/\/[^"'`\s]+|\/?[\w./-]*))["'`]/g)) {
+      const v = m[1];
+      if (!/(login|signin|sign-in|auth)/i.test(v) || /\.(png|jpe?g|svg|css|ico|gif|webp|js)$/i.test(v) || /forgot|logout|google|facebook/i.test(v) || v.length > 120) continue;
+      try { out.push(new URL(v, from).href); } catch {}
+    }
+  }
+  return [...new Set(out)].filter((u) => u.startsWith(new URL(BASE).origin));
+}
+
 async function doLogin() {
   jar = new Map();
-  const page = await http(`${BASE}/login`);
-  const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
-  const form = forms.find((f) => /type\s*=\s*["']?password/i.test(f));
-  if (!form) throw new Error('লগইন ফর্ম পাওয়া যায়নি');
-  const action = new URL(attr(form.match(/<form[^>]*>/i)[0], 'action') || page.url, page.url).href;
-  const body = new URLSearchParams();
-  let userSet = false;
-  for (const tag of form.match(/<input[^>]*>/gi) || []) {
-    const name = attr(tag, 'name');
-    if (!name) continue;
-    const type = (attr(tag, 'type') || 'text').toLowerCase();
-    if (type === 'password') body.set(name, PASS);
-    else if (type === 'checkbox') body.set(name, attr(tag, 'value') || 'on');
-    else if (type === 'hidden') body.set(name, attr(tag, 'value') || '');
-    else if (['text', 'email', 'tel'].includes(type) && !userSet) { body.set(name, USER); userSet = true; }
+  const diag = [];
+  const hide = (t) => (PASS ? t.split(PASS).join('***') : t);
+  try {
+    const page = await http(`${BASE}/login`);
+    diag.push(`login পেজ: ${page.status} "${titleOf(page.html)}"`);
+    if (/just a moment|cf-chl|challenge-platform/i.test(page.html)) throw new Error('Cloudflare বাধা দিচ্ছে');
+    const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
+    const form = forms.find((f) => /type\s*=\s*["']?password/i.test(f)) || page.html;
+    const formTag = form.match(/<form[^>]*>/i)?.[0] || '';
+    const actionAttr = formTag ? attr(formTag, 'action') : '';
+    const method = (formTag && attr(formTag, 'method')) || '';
+    const body = new URLSearchParams();
+    const names = [];
+    let userSet = false;
+    for (const tag of form.match(/<input[^>]*>/gi) || []) {
+      const name = attr(tag, 'name') || attr(tag, 'id');
+      if (!name) continue;
+      const type = (attr(tag, 'type') || 'text').toLowerCase();
+      if (type === 'password') body.set(name, PASS);
+      else if (type === 'checkbox') body.set(name, attr(tag, 'value') || 'on');
+      else if (type === 'hidden') body.set(name, attr(tag, 'value') || '');
+      else if (['text', 'email', 'tel'].includes(type) && !userSet) { body.set(name, USER); userSet = true; }
+      else continue;
+      names.push(`${name}(${type})`);
+    }
+    const csrfMeta = page.html.match(/<meta[^>]+name=["']csrf-token["'][^>]*>/i)?.[0];
+    const csrf = csrfMeta ? attr(csrfMeta, 'content') : '';
+    diag.push(`ফর্ম: ${forms.length ? 'আছে' : 'নেই'} action="${actionAttr || '-'}" method="${method || '-'}" ঘর: ${names.join(', ') || 'নাম নেই'}`);
+
+    const targets = [];
+    if (actionAttr && !/^javascript|^#/.test(actionAttr)) targets.push({ url: new URL(actionAttr, page.url).href, ajax: false });
+    for (const u of await scriptEndpoints(page.html, page.url)) targets.push({ url: u, ajax: true });
+    if (!targets.some((t) => t.url === page.url)) targets.push({ url: page.url, ajax: false });
+
+    const prot = await findProtected();
+    diag.push(`সুরক্ষিত পেজ: ${prot.join(', ') || 'পাওয়া যায়নি'}`);
+    const xsrf = jar.get('XSRF-TOKEN');
+    const seen = new Set();
+    for (const t of targets) {
+      if (seen.has(t.url)) continue;
+      seen.add(t.url);
+      // try the field names from the page, and common name sets if the page had none
+      const bodies = names.length ? [body] : [
+        new URLSearchParams({ email: USER, password: PASS }),
+        new URLSearchParams({ username: USER, password: PASS }),
+        new URLSearchParams({ login: USER, password: PASS }),
+      ];
+      for (const b of bodies) {
+        const res = await http(t.url, {
+          method: 'POST',
+          body: b.toString(),
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded', Referer: page.url, Origin: BASE,
+            ...(t.ajax ? { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/javascript, */*' } : {}),
+            ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+            ...(xsrf ? { 'X-XSRF-TOKEN': decodeURIComponent(xsrf) } : {}),
+          },
+        }).catch((e) => ({ url: t.url, status: 0, html: e.message }));
+        const snippet = hide(strip(res.html)).slice(0, 160);
+        diag.push(`POST ${t.url.replace(BASE, '')}: ${res.status} → ${res.url.replace(BASE, '') || '/'} | ${snippet}`);
+        // JSON with a redirect link?
+        const redirect = res.html.match(/"(?:redirect|url|location|redirect_url)"\s*:\s*"([^"]+)"/i)?.[1];
+        if (redirect) await http(new URL(redirect.replace(/\\\//g, '/'), BASE).href).catch(() => {});
+        const ok = prot.length
+          ? await sessionWorks()
+          : (!looksLikeLogin(res.html) && !/\/login/.test(res.url) && res.status < 400 && !/"(status|success)"\s*:\s*("error"|false)/i.test(res.html) ? res : null);
+        if (ok) {
+          loggedInAt = Date.now();
+          lastDiag = diag.join('\n');
+          return ok;
+        }
+      }
+    }
+    throw new Error('লগইন হয়নি');
+  } catch (e) {
+    lastDiag = diag.join('\n');
+    console.error('[paymently login]\n' + lastDiag);
+    throw e;
   }
-  const xsrf = jar.get('XSRF-TOKEN');
-  const res = await http(action, {
-    method: 'POST',
-    body: body.toString(),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: page.url, Origin: BASE, ...(xsrf ? { 'X-XSRF-TOKEN': decodeURIComponent(xsrf) } : {}) },
-  });
-  if (looksLikeLogin(res.html) || /\/login/.test(res.url)) throw new Error('লগইন হয়নি — ইউজারনেম/পাসওয়ার্ড ঠিক আছে কিনা দেখুন');
-  loggedInAt = Date.now();
-  return res;
 }
 
 async function ensureLogin(force = false) {
@@ -174,7 +271,7 @@ export async function lookup(trxRaw) {
     } catch (e) {
       if (e.relogin && attempt === 0) continue;
       console.error('[paymently]', e.message);
-      return { ok: false, error: e.message === 'session' ? 'লগইন টিকছে না' : e.message };
+      return { ok: false, error: e.message === 'session' ? 'লগইন টিকছে না' : e.message, diag: lastDiag };
     }
   }
   return { ok: false, error: 'লগইন টিকছে না' };
@@ -183,7 +280,7 @@ export async function lookup(trxRaw) {
 // Telegram-ready text (HTML). esc = telegram escape function
 export function formatResult(trx, r, esc) {
   const head = `💳 <b>Paymently চেক</b> · <code>${esc(trx)}</code>`;
-  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}`;
+  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.slice(0, 1500))}</pre>` : '');
   if (!r.found) {
     return `${head}\n❌ <b>Paymently-তে এই TrxID পাওয়া যায়নি</b>` +
       (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '');

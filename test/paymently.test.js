@@ -6,6 +6,22 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const cookie = req.headers.cookie || '';
   const authed = cookie.includes('sess=ok');
+  const AJAX = process.env.MODE === 'ajax';
+  if (AJAX && u.pathname === '/login' && req.method === 'GET') {
+    res.setHeader('Set-Cookie', ['PHPSESSID=guest; path=/']);
+    return res.end(`<title>Login - Paymently</title><form id="f"><input type="text" id="username"><input type="password" id="password"><button>Sign in</button></form><script src="/assets/js/auth.js"></script>`);
+  }
+  if (AJAX && u.pathname === '/assets/js/auth.js') return res.end(`$('#f').submit(()=>$.post('/ajax/login.php',{username:$('#username').val(),password:$('#password').val()}))`);
+  if (AJAX && u.pathname === '/ajax/login.php' && req.method === 'POST') {
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      const p = new URLSearchParams(b);
+      const good = p.get('username') === 'owner' && p.get('password') === 'pw' && req.headers['x-requested-with'];
+      if (good) res.setHeader('Set-Cookie', 'sess=ok; path=/');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(good ? { status: 'success', redirect: '\/dashboard' } : { status: 'error', message: 'Invalid' }));
+    });
+    return;
+  }
   if (u.pathname === '/login' && req.method === 'GET') {
     res.setHeader('Set-Cookie', ['XSRF-TOKEN=abc; path=/', 'sess=guest; path=/']);
     return res.end(`<form method="POST" action="/login"><input type="hidden" name="_token" value="tok123">
@@ -51,4 +67,5 @@ r = await pm.lookup('NOTHERE123');
 assert(r.ok && !r.found);
 console.log(pm.formatResult('NOTHERE123', r, esc));
 server.close();
-console.log('paymently টেস্ট পাস ✅');
+process.env.PAYMENTLY_PASSWORD = 'wrong';
+console.log(`paymently টেস্ট পাস (${process.env.MODE || 'form'}) ✅`);
