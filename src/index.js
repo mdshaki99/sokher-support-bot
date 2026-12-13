@@ -668,9 +668,10 @@ async function epsCheck(trx, chatId) {
   if (!eps.isLoggedIn()) { epsAfterLogin = trx; await tg.sendMessage('🔐 আগে EPS-এ লগইন করতে হবে…'); return epsLogin(chatId); }
   const wait = await tg.sendMessage(`🏦 <code>${tg.esc(trx)}</code> EPS-এ খুঁজছি…`);
   const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
+  const t0 = Date.now();
   try {
     const { text, diag } = await epsSearchText(trx);
-    await say(text);
+    await say(`${text}\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`);
     if (diag && /পাওয়া যায়নি|অনুমতি/.test(text)) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
   } catch (e) {
     if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
@@ -1398,6 +1399,9 @@ if (process.env.NODE_ENV !== 'test') {
   });
   kb.load().finally(() => tg.startPolling(onTelegramUpdate));
   site.warmup();
+  paymently.warmup();
+  // keep the logins fresh so a check never has to wait for a login
+  setInterval(() => { site.warmup(); paymently.warmup(); }, 15 * MIN).unref?.();
   tg.call('setMyCommands', { commands: BOT_COMMANDS }).catch((e) => console.error('[commands]', e.message));
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। নিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard }).catch((e) => console.error('[telegram]', e.message));
 }

@@ -56,6 +56,7 @@ export async function startLogin() {
   if (!configured()) throw new Error('Render-এ EPS_URL, EPS_USERNAME, EPS_PASSWORD দেওয়া হয়নি');
   jar = new Map();
   loggedIn = false;
+  if (jsCache) { const fast = await apiCaptcha({ html: '', url: LOGIN_URL }).catch(() => null); if (fast) return fast; }
   const page = await http(LOGIN_URL);
   if (page.status >= 400) throw new Error(`লগইন পেজ খোলেনি (HTTP ${page.status})`);
   const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
@@ -218,7 +219,18 @@ async function jsonReq(url, opts = {}) {
   return { status: r.status, json, text };
 }
 
+let jsCache = null; // { js, base, at }
 async function apiCaptcha(page) {
+  // fast path: we already know the API server → just get a new captcha
+  if (jsCache && Date.now() - jsCache.at < 12 * 3600e3) {
+    const r = await jsonReq(jsCache.base + 'Auth/captcha').catch(() => null);
+    const c = r?.json?.data || r?.json;
+    if (c && c.a !== undefined && c.token) {
+      api = { base: jsCache.base, jwt: null, js: jsCache.js };
+      pending = { api: true, token: c.token, at: Date.now() };
+      return { question: `${c.a} + ${c.b} = ?`, image: null, diag: `API: ${jsCache.base}` };
+    }
+  }
   const js = await appJs(page);
   // candidate API bases: from the app code, plus the usual ones
   const fromJs = [...new Set([...js.matchAll(/["'`](https?:\/\/[^"'`\s$]{6,100}?\/(?:api\/?)?)["'`]/g)].map((m) => m[1]))]
@@ -235,6 +247,7 @@ async function apiCaptcha(page) {
     const c = r.json?.data || r.json;
     if (c && c.a !== undefined && c.b !== undefined && c.token) {
       api = { base, jwt: null, js };
+      jsCache = { js, base, at: Date.now() };
       pending = { api: true, token: c.token, at: Date.now() };
       return { question: `${c.a} + ${c.b} = ?`, image: null, diag: `API: ${base}` };
     }

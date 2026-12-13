@@ -727,3 +727,6 @@ export function summary(r, ticket = {}) {
   if (ticket.amount && amount && Math.abs(num(ticket.amount) - num(amount)) >= 1) warns.push(`⚠️ কাস্টমার বলেছে ${ticket.amount} টাকা, Paymently-তে ${amount}`);
   return { line: `${r.mark} ${parts.join(' · ')}`, warn: warns.join('\n') };
 }
+
+// Log in ahead of time so the first check is fast
+export const warmup = () => (configured() ? ensureLogin().catch((e) => console.error('[paymently warmup]', e.message)) : null);

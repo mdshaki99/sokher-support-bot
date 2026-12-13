@@ -274,15 +274,24 @@ const q = (obj) => new URLSearchParams(obj).toString();
 
 // Search/filter a Filament table the way the page itself does it (Livewire), not via the URL.
 // path: '/orders' | '/users' | ... ; search: text ; filters: { status: 'looking' }
+const pageCache = new Map(); // path → { page, at } (the list page only holds the table's starting state)
 async function tableQuery(path, { search = '', filters = {} } = {}) {
-  const page = await get(`${PANEL}${path}`);
+  let page = pageCache.get(path)?.at > Date.now() - 10 * 60e3 ? pageCache.get(path).page : null;
+  if (!page) { page = await get(`${PANEL}${path}`); pageCache.set(path, { page, at: Date.now() }); }
   const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
   if (!comp) return rows(page.html); // no Livewire table → plain page
   const updates = {};
   if (search) updates.tableSearch = search;
   for (const [k, v] of Object.entries(filters)) updates[`tableFilters.${k}.value`] = v;
   if (!Object.keys(updates).length) return rows(page.html);
-  const { json, res } = await livewireCall(page.html, comp, updates, []);
+  let { json, res } = await livewireCall(page.html, comp, updates, []);
+  if (res.status === 419 || res.status === 401 || res.status >= 500) { // stale snapshot/session → reload once
+    pageCache.delete(path);
+    const fresh = await get(`${PANEL}${path}`);
+    pageCache.set(path, { page: fresh, at: Date.now() });
+    const c2 = components(fresh.html).find((c) => /\.pages\.list-/.test(c.name));
+    ({ json, res } = await livewireCall(fresh.html, c2, updates, []));
+  }
   const html = json?.components?.[0]?.effects?.html;
   if (res.status >= 400 || !html) throw new Error(`সার্চ হয়নি (HTTP ${res.status})`);
   return rows(html);
@@ -342,44 +351,27 @@ export async function transactionByTrx(trx) {
 }
 
 export async function orderByTrx(trx) {
-  const up = trx.toUpperCase();
-  // 0) Transactions page
-  const txs = await transactionByTrx(trx).catch(() => []);
+  const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
+  // payments and deposits at the same time
+  const [txs, deps] = await Promise.all([transactionByTrx(trx).catch(() => []), depositByTrx(trx).catch(() => [])]);
   if (txs.length) {
     const t = txs[0];
-    const orderCol = Object.entries(t).find(([k, v]) => /order/i.test(k) && /\d{3,}/.test(v))?.[1]?.match(/\d{3,}/)?.[0] ||
-      Object.values(t).map((v) => String(v).match(/Order\s*(?:ID|No|#)?\s*[:#]?\s*(\d{3,})/i)?.[1]).find(Boolean);
-    const oid = t._orderLink || orderCol;
+    const oid = Object.entries(t).find(([k, v]) => /order/i.test(k) && /\d{3,}/.test(v))?.[1]?.match(/\d{3,}/)?.[0] ||
+      Object.values(t).map((v) => String(v).match(/Order\s*(?:ID|No|#)?\s*[:#]?\s*(\d{3,})/i)?.[1]).find(Boolean) || t._orderLink;
     if (oid) return { how: 'transaction', transaction: t, txCount: txs.length, order: await order(oid), row: null };
-    // no order link: same user + same amount
     const userKey = Object.keys(t).find((k) => /user|customer/i.test(k));
     const amtKey = Object.keys(t).find((k) => /amount/i.test(k));
-    const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
     if (userKey && t[userKey]) {
-      const list = await orders({ search: t[userKey] }).catch(() => []);
-      const same = list.find((o) => amtKey && Math.abs(num(o.Amount) - num(t[amtKey])) < 1);
+      const same = (await orders({ search: t[userKey] }).catch(() => [])).find((o) => amtKey && Math.abs(num(o.Amount) - num(t[amtKey])) < 1);
       if (same?._id) return { how: 'transaction-amount', transaction: t, txCount: txs.length, order: await order(same._id), row: same };
     }
     return { how: 'transaction-only', transaction: t, txCount: txs.length, order: null, row: null };
   }
-  const cands = (await orders({ search: trx }).catch(() => [])).slice(0, 4);
-  for (const c of cands) {
-    if (!c._id) continue;
-    const r = await get(`${PANEL}/orders/${c._id}/edit`).catch(() => null);
-    // only the visible text — the page's hidden data also holds the search URL with the TrxID
-    const visible = strip(r?.html.match(/<main[\s\S]*?<\/main>/i)?.[0] || '').toUpperCase();
-    if (visible.includes(up)) return { how: 'trx', order: await order(c._id), row: c, ...(await depositInfo(trx)) };
-  }
-  const { deposit: d, depositCount } = await depositInfo(trx);
-  if (!d) return { how: 'none' };
-  const deps = { length: depositCount };
-  const num = (x) => parseFloat(String(x || '').replace(/[^\d.]/g, ''));
-  const list = d.User ? await orders({ search: d.User }).catch(() => []) : [];
-  const same = list.find((o) => Math.abs(num(o.Amount) - num(d.Amount)) < 1);
-  const pick = same || null;
-  return { how: same ? 'amount' : 'deposit-only', deposit: d, depositCount: deps.length, order: pick?._id ? await order(pick._id) : null, row: pick };
+  if (!deps.length) return { how: 'none' };
+  const d = deps[0];
+  const same = d.User ? (await orders({ search: d.User }).catch(() => [])).find((o) => Math.abs(num(o.Amount) - num(d.Amount)) < 1) : null;
+  return { how: same ? 'amount' : 'deposit-only', deposit: d, depositCount: deps.length, order: same?._id ? await order(same._id) : null, row: same };
 }
-
 
 // ---------------- Users & balance (owner confirms every change in Telegram) ----------------
 const num2 = (x) => parseFloat(String(x ?? '').replace(/[^\d.-]/g, ''));
