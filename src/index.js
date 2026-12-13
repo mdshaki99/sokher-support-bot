@@ -833,7 +833,7 @@ async function balanceApply(p, who) {
         return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `<code>${tg.esc(lockTrx)}</code> Paymently-তে <b>আগেই Used</b> — কাস্টমার সম্ভবত ওয়েবসাইটে এটা দিয়ে টাকা নিয়ে নিয়েছে।`, 'ওয়েবসাইটে কাস্টমারের ডিপোজিট/ব্যালেন্স দেখে নিন। দরকার হলে "মেলেনি" দিন।') };
       }
       if (!m.ok && !m.notFound) {
-        return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `Paymently-তে <code>${tg.esc(lockTrx)}</code> Used করা যায়নি: ${tg.esc(m.error || '')}`, 'নিরাপত্তার জন্য আগে Used না করে টাকা দিই না। একটু পরে আবার চেষ্টা করুন, নয়তো Paymently-তে হাতে Used করে তারপর মেনুর 💰 দিয়ে যোগ করুন।') };
+        return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `Paymently-তে <code>${tg.esc(lockTrx)}</code> Used করা যায়নি: ${tg.esc(m.error || '')}${m.diag ? `\n<i>${tg.esc(String(m.diag).slice(0, 300))}</i>` : ''}`, 'নিরাপত্তার জন্য আগে Used না করে টাকা দিই না। একটু পরে আবার চেষ্টা করুন, নয়তো Paymently-তে হাতে Used করে তারপর মেনুর 💰 দিয়ে যোগ করুন।') };
       }
       if (m.ok) { meta0.pmLocks[K] = { at: Date.now(), userId: p.userId, credited: false }; store.save(); }
       pmNote = m.notFound ? `ℹ️ Paymently-তে <code>${tg.esc(lockTrx)}</code> নেই (EPS পেমেন্ট হলে ঠিক আছে)` : `🔒 Paymently-তে <code>${tg.esc(lockTrx)}</code> <b>Used</b> করা হয়েছে — ওয়েবসাইটে আর কাজ করবে না`;
@@ -1131,7 +1131,7 @@ function suggestFor(t, f = {}) {
 function suggestButtons(t, sg) {
   if (!sg) return [];
   const b = {
-    balance: { text: sg.amount ? `💰 ${sg.amount} টাকা ব্যালেন্সে যোগ করুন` : '💰 ব্যালেন্সে যোগ করুন', callback_data: `a:${t.ref}:${sg.amount || 0}:${String(sg.trx || '').slice(0, 30)}`, style: 'success' },
+    balance: { text: `💰 ${sg.amount ? `${sg.amount} টাকা ` : ''}যোগ + 🔒 Paymently-তে Used`, callback_data: `a:${t.ref}:${sg.amount || 0}:${String(sg.trx || '').slice(0, 30)}`, style: 'success' },
     order: { text: `✅ অর্ডার #${sg.orderId} কমপ্লিট করুন`, callback_data: `oc:${t.ref}:${sg.orderId}`, style: 'success' },
     done: { text: '✅ সমাধান — কাস্টমারকে জানান', callback_data: `t:${t.ref}:done`, style: 'success' },
     info: { text: '❓ কাস্টমারের কাছে তথ্য চান', callback_data: `t:${t.ref}:info`, style: 'primary' },
@@ -1671,6 +1671,14 @@ ${fmt.LINE}
   if (/^\/blocked\b/.test(text)) {
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
+  }
+  const pmI = text.match(/^\/pminfo(?:@\w+)?\s*(\S*)/);
+  if (pmI) {
+    if (!pmI[1]) return tg.sendMessage('লিখুন: <code>/pminfo TrxID</code> — Paymently ওই TrxID-র কী তথ্য দেয় দেখাবে (কিছু বদলাবে না)।');
+    const wait = await tg.sendMessage(`🔎 <code>${tg.esc(pmI[1])}</code>-এর তথ্য Paymently থেকে পড়ছি (শুধু দেখছি, কিছু বদলাচ্ছি না)…`);
+    const out = await paymently.infoDebug(pmI[1]);
+    await tg.editMessage(wait.message_id, '✅ নিচের পুরোটা কপি করে Claude-কে পাঠান।').catch(() => {});
+    return sendChunks('<b>Paymently info:</b>', out);
   }
   const pmU = text.match(/^\/pmused(?:@\w+)?\s*(\S*)/);
   if (pmU) {

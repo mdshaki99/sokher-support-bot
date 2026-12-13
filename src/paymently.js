@@ -835,3 +835,32 @@ export function markUsed(trxRaw) {
   queue = run.catch(() => {});
   return Promise.race([run, new Promise((r) => setTimeout(() => r({ ok: false, error: '৪০ সেকেন্ডে উত্তর আসেনি' }), 40000).unref())]);
 }
+
+// ---- Read-only: show exactly what Paymently returns for one TrxID (list row + item info). Changes nothing. ----
+export function infoDebug(trxRaw) {
+  const trx = String(trxRaw || '').trim();
+  const mask = (x) => String(x).replace(/[a-f0-9]{20,}/gi, '•••');
+  const run = queue.then(async () => {
+    try {
+      await ensureLogin();
+      if (!recipe) { const r = await lookupNow(trx); if (!r.ok || !r.found) return `লিস্টে TrxID পাওয়া যায়নি: ${r.error || 'নেই'}`; }
+      const body = Object.fromEntries(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v]));
+      delete body.csrf_token;
+      const list = await panelPost(body);
+      const rows = Array.isArray(list.j?.response) ? list.j.response : [];
+      const T = trx.toUpperCase();
+      const row = rows.find((o) => o && typeof o === 'object' && JSON.stringify(o).toUpperCase().includes(T));
+      const out = [`LIST keys: ${list.j ? Object.keys(list.j).join(',') : '(JSON না)'} · rows: ${rows.length}`, `ROW: ${mask(JSON.stringify(row ?? (list.raw || '').slice(0, 1500)))}`];
+      let id = row?.id ?? row?.ID ?? row?.item_id ?? row?.itemid;
+      if (id === undefined) { const raw = (list.raw || '').replace(/\\"/g, '"'); const i = raw.toUpperCase().indexOf(T); const near = raw.slice(Math.max(0, i - 1500), i + 1500); id = near.match(/openEditModel\(\s*['"]?(\d+)/)?.[1] || near.match(/data-id=["'](\d+)/)?.[1]; }
+      out.push(`ID: ${id ?? '(পাওয়া যায়নি)'}`);
+      if (id !== undefined) {
+        const info = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
+        out.push(`INFO (${info.status}): ${mask(String(info.raw).slice(0, 2500))}`);
+      }
+      return out.join('\n\n');
+    } catch (e) { return `ত্রুটি: ${e.message}`; }
+  });
+  queue = run.catch(() => {});
+  return run;
+}

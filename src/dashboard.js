@@ -294,7 +294,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const hid = `${hidden(key)}<input type="hidden" name="back" value="${esc(backTo)}">`;
     const act = (a, label, cls, ask) => `<form method="post" action="/admin/r/${esc(t.ref)}" onsubmit="return confirm('${ask}')">${hid}<input type="hidden" name="a" value="${a}"><button class="${cls}">${label}</button></form>`;
     const B = {
-      balance: t.support_pin ? `<a class="sbtn" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(sg.amount || '')}&ref=${t.ref}&trx=${encodeURIComponent(sg.trx || t.trx_id || '')}`)}#balance">💰 ${sg.amount ? `${esc(sg.amount)} টাকা ` : ''}ব্যালেন্সে যোগ করুন</a>` : '',
+      balance: t.support_pin ? `<a class="sbtn" href="/admin/tools${qs(key, `&pin=${encodeURIComponent(t.support_pin)}&amount=${encodeURIComponent(sg.amount || '')}&ref=${t.ref}&trx=${encodeURIComponent(sg.trx || t.trx_id || '')}`)}#balance">💰 ${sg.amount ? `${esc(sg.amount)} টাকা ` : ''}যোগ + 🔒 Paymently-তে Used</a>` : '',
       order: sg.orderId ? `<form method="post" action="/admin/tools/order-status">${hidden(key)}<input type="hidden" name="id" value="${esc(sg.orderId)}"><input type="hidden" name="status" value="completed"><input type="hidden" name="ref" value="${esc(t.ref)}"><button class="sbtn">✅ অর্ডার #${esc(sg.orderId)} কমপ্লিট করুন</button></form>` : '',
       done: act('done', '✅ সমাধান — কাস্টমারকে জানান', 'sbtn', 'কাস্টমারকে জানানো হবে যে সমাধান হয়েছে। নিশ্চিত?'),
       info: act('info', '❓ কাস্টমারের কাছে তথ্য চান', 'sbtn blue', 'কাস্টমারের কাছে আরও তথ্য চাওয়া হবে। নিশ্চিত?'),
