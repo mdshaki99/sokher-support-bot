@@ -466,14 +466,22 @@ async function siteTrxText(trx) {
     const d = deps[0];
     let out = `🌐 <b>ওয়েবসাইটের ডিপোজিট</b>\n• ইউজার: <b>${tg.esc(d.User)}</b>\n• ${tg.esc(d.Amount)} টাকা · ${tg.esc(d['Payment Method'] || '')}\n• স্ট্যাটাস: <b>${tg.esc(d.Status)}</b>${d['Manual review'] && d['Manual review'] !== 'No' ? ` · রিভিউ: ${tg.esc(d['Manual review'])}` : ''}`;
     if (deps.length > 1) out += `\n⚠️ একই TrxID দিয়ে ${deps.length}টা ডিপোজিট!`;
-    if (d.User) {
-      const os = (await site.orders({ search: d.User }).catch(() => [])).slice(0, 5);
-      out += os.length ? `\n\n📦 <b>${tg.esc(d.User)}-এর সাম্প্রতিক অর্ডার</b>\n${os.map(fmtOrder).join('\n')}` : `\n📦 এই ইউজারের কোনো অর্ডার পাওয়া যায়নি।`;
-    }
-    return out;
+    return out + '\n<i>অর্ডারের অবস্থা দেখতে 📦 অর্ডার ভিউ চাপুন</i>';
   } catch (e) {
     return `🌐 ওয়েবসাইট চেক করা যায়নি: ${tg.esc(e.message)}`;
   }
+}
+
+// Only the order that belongs to this TrxID
+async function orderByTrxText(trx) {
+  const r = await site.orderByTrx(trx);
+  if (r.how === 'none') return `📦 <code>${tg.esc(trx)}</code>\n❌ এই TrxID দিয়ে ওয়েবসাইটে কোনো ডিপোজিট বা অর্ডার পাওয়া যায়নি।`;
+  const dep = r.deposit ? `💰 ডিপোজিট: <b>${tg.esc(r.deposit.User)}</b> · ${tg.esc(r.deposit.Amount)} টাকা · ${tg.esc(r.deposit.Status)}${r.depositCount > 1 ? `\n⚠️ একই TrxID দিয়ে ${r.depositCount}টা ডিপোজিট!` : ''}\n` : '';
+  if (!r.order) return `📦 <code>${tg.esc(trx)}</code>\n${dep}❓ এই টাকার সমান কোনো অর্ডার পাওয়া যায়নি — হয়তো এখনো অর্ডার করেনি, বা ব্যালেন্স অন্যভাবে খরচ করেছে।`;
+  const o = r.order;
+  const f = o.fields.map(([k, v]) => `• ${tg.esc(k)}: <code>${tg.esc(v)}</code>`).join('\n');
+  const note = r.how === 'amount' ? '\n<i>(ডিপোজিটের সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : '';
+  return `📦 <code>${tg.esc(trx)}</code>\n${dep}\n🧾 <b>অর্ডার #${tg.esc(o.id)}</b>${note}\n• প্রোডাক্ট: ${tg.esc(r.row?.Variation || r.row?.Product || '')}\n• স্ট্যাটাস: <b>${tg.esc(o.status || r.row?.Status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || r.row?.Amount || '')}\n• সময়: ${tg.esc(o.date || '')}${f ? `\n${f}` : ''}`;
 }
 
 async function queueText() {
@@ -505,7 +513,7 @@ async function orderView(raw) {
   let text;
   try {
     text = await Promise.race([
-      /^\d{3,8}$/.test(v) ? orderText(v) : siteTrxText(v),
+      /^\d{3,8}$/.test(v) ? orderText(v) : orderByTrxText(v),
       new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000)),
     ]);
   } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
