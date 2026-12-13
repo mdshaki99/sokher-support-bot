@@ -2,7 +2,8 @@
 // Credentials only from Render env: SITE_EMAIL, SITE_PASSWORD. Nothing here changes any order.
 
 const BASE = (process.env.SITE_URL || 'https://sokhertopup.com').replace(/\/+$/, '');
-const PANEL = '/' + (process.env.SITE_ADMIN_PATH || 'admin').replace(/^\/+|\/+$/g, '');
+let PANEL = '/' + (process.env.SITE_ADMIN_PATH || 'admin').replace(/^\/+|\/+$/g, '');
+const LOGIN_PATH = process.env.SITE_LOGIN_PATH || '';
 const USER = (process.env.SITE_EMAIL || '').trim();
 const PASS = (process.env.SITE_PASSWORD || '').trim();
 const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Mobile Safari/537.36';
@@ -71,8 +72,18 @@ async function livewireCall(pageHtml, comp, updates, calls) {
 export async function login() {
   const diag = [];
   jar = new Map();
-  const page = await http(`${BASE}${PANEL}/login`);
-  diag.push(`login পেজ: ${page.status} "${titleOf(page.html)}"`);
+  // find the login page: env → /login → where /admin sends us → /admin/login
+  let page = null;
+  for (const path of [LOGIN_PATH, '/login', null, `${PANEL}/login`].filter((x) => x !== '')) {
+    const r = path === null ? await http(BASE + PANEL).catch(() => null) : await http(BASE + path).catch(() => null);
+    if (r && r.status < 400 && /type=["']?password/i.test(r.html)) { page = r; break; }
+  }
+  if (!page) {
+    const g = await http(BASE + '/login').catch(() => null);
+    const google = g && /google/i.test(g.html) ? ' (শুধু Google দিয়ে লগইন দেখা যাচ্ছে)' : '';
+    throw Object.assign(new Error('পাসওয়ার্ড দিয়ে লগইনের পেজ পাওয়া যায়নি' + google), { diag });
+  }
+  diag.push(`login পেজ: ${page.url.replace(BASE, '')} ${page.status} "${titleOf(page.html)}"${/google/i.test(page.html) ? ' (Google লগইনও আছে)' : ''}`);
   if (/just a moment|cf-chl/i.test(page.html)) throw Object.assign(new Error('Cloudflare বাধা দিচ্ছে'), { diag });
   const comps = components(page.html);
   const loginComp = comps.find((c) => /login/i.test(c.name)) || comps[0];
@@ -94,11 +105,32 @@ export async function login() {
     if (eff.redirect) await http(new URL(eff.redirect, BASE).href).catch(() => {});
   } else {
     // plain HTML form
-    const form = page.html.match(/<form[\s\S]*?<\/form>/i)?.[0] || '';
-    const body = new URLSearchParams({ _token: csrfOf(page.html), email: USER, password: PASS, remember: 'on' });
-    const action = new URL(form.match(/action=["']([^"']+)/)?.[1] || `${PANEL}/login`, BASE).href;
+    const form = (page.html.match(/<form[\s\S]*?<\/form>/gi) || []).find((f) => /type=["']?password/i.test(f)) || '';
+    const body = new URLSearchParams({ _token: csrfOf(page.html) });
+    let userSet = false;
+    for (const tag of form.match(/<input[^>]*>/gi) || []) {
+      const name = tag.match(/name=["']([^"']+)/)?.[1];
+      if (!name) continue;
+      const type = (tag.match(/type=["']?([\w-]+)/)?.[1] || 'text').toLowerCase();
+      if (type === 'password') body.set(name, PASS);
+      else if (type === 'hidden') body.set(name, decode(tag.match(/value=["']([^"']*)/)?.[1] || ''));
+      else if (type === 'checkbox') body.set(name, 'on');
+      else if (['text', 'email', 'tel'].includes(type) && !userSet) { body.set(name, USER); userSet = true; }
+    }
+    diag.push(`ফর্মের ঘর: ${[...body.keys()].join(', ')}`);
+    const action = new URL(decode(form.match(/action=["']([^"']+)/)?.[1] || page.url), page.url).href;
     const r = await http(action, { method: 'POST', body: body.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     diag.push(`form login: ${r.status} → ${r.url.replace(BASE, '')}`);
+  }
+  if (!process.env.SITE_ADMIN_PATH) {
+    for (const path of ['/', '/dashboard', '/user/dashboard', '/profile']) {
+      const r = await http(BASE + path).catch(() => null);
+      const link = r && [...r.html.matchAll(/<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)].find((m) => /admin/i.test(strip(m[2]) + ' ' + m[1]));
+      if (link) {
+        const u = new URL(decode(link[1]), BASE);
+        if (u.origin === BASE) { PANEL = u.pathname.replace(/\/+$/, '') || PANEL; diag.push(`"${strip(link[2])}" বাটন → ${PANEL}`); break; }
+      }
+    }
   }
   const home = await http(BASE + PANEL);
   const ok = home.status < 400 && !isLogin(home.html, home.url);

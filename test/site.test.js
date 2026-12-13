@@ -5,6 +5,15 @@ const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const authed = (req.headers.cookie || '').includes('laravel_session=ok');
+  if (process.env.MODE === 'site') {
+    if (u.pathname === '/login' && req.method === 'GET') { res.setHeader('Set-Cookie', 'laravel_session=guest; path=/'); return res.end(`<title>Login</title><a href="/auth/google">Login with Google</a><form method="POST" action="/login"><input type="hidden" name="_token" value="t1"><input type="email" name="email"><input type="password" name="password"></form>`); }
+    if (u.pathname === '/login' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const p = new URLSearchParams(b); const ok = p.get('_token') === 't1' && p.get('email') === 'a@b.c' && p.get('password') === 'pw'; if (ok) res.setHeader('Set-Cookie', 'laravel_session=ok; path=/'); res.statusCode = 302; res.setHeader('Location', ok ? '/' : '/login'); res.end(); }); return; }
+    if (u.pathname === '/') return res.end(authed ? `<a href="/wallet">Wallet</a><a href="/control-room">Admin Panel</a><a href="/logout">Logout</a>` : `<a href="/login">Login</a>`);
+    if (!authed) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
+    if (u.pathname === '/control-room') return res.end(`<title>Admin</title><a href="/control-room/orders">Orders</a>logout`);
+    if (u.pathname === '/control-room/orders') return res.end(`<table><thead><tr><th>ID</th></tr></thead><tbody><tr><td>5</td><td>Looking</td></tr></tbody></table>`);
+    res.statusCode = 404; return res.end();
+  }
   if (u.pathname === '/admin/login') {
     res.setHeader('Set-Cookie', ['XSRF-TOKEN=x; path=/', 'laravel_session=guest; path=/']);
     const snap = JSON.stringify({ data: { data: [{ email: null, password: null, remember: false }, { s: 'arr' }] }, memo: { id: 'abc', name: 'filament.pages.auth.login' }, checksum: 'c' });
@@ -30,7 +39,9 @@ process.env.SITE_EMAIL = 'a@b.c'; process.env.SITE_PASSWORD = 'pw';
 const site = await import('../src/site.js');
 const out = await site.explore();
 console.log(out);
-assert.match(out, /✓ ঢুকেছে/); assert.match(out, /Orders → \/admin\/orders/); assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/);
+assert.match(out, /✓ ঢুকেছে/);
+if (process.env.MODE === 'site') { assert.match(out, /Admin Panel" বাটন → \/control-room/); assert.match(out, /5 \| Looking/); }
+else { assert.match(out, /Orders → \/admin\/orders/); assert.match(out, /complete, cancelAndRefund/); assert.match(out, /991 \| Looking/); }
 assert.ok(!out.includes('pw'));
 server.close();
 console.log('site টেস্ট পাস ✅');
