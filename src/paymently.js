@@ -250,9 +250,15 @@ function discoverLists(html, from) {
       } catch {}
     }
   }
+  for (const m of html.matchAll(/load_content\(\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]+)['"]/g)) {
+    if (/sms|stor|transaction|payment/i.test(m[1] + ' ' + m[2])) {
+      try { out.unshift(new URL(m[2], from).origin + new URL(m[2], from).pathname); } catch {}
+    }
+  }
   const uniq = [...new Set(out)];
   // "Store Data" first
-  return uniq.sort((a, b) => (/stor/i.test(b) ? 1 : 0) - (/stor/i.test(a) ? 1 : 0));
+  const rank = (u) => (/sms-data/i.test(u) ? 2 : /stor/i.test(u) ? 1 : 0);
+  return uniq.sort((a, b) => rank(b) - rank(a));
 }
 
 // Use the page's own search box (GET or POST form) to search the TrxID
@@ -311,7 +317,8 @@ async function ajaxEndpoints(page) {
     }
   }
   lastJs = sources.join('\n');
-  return [...new Set(out)].slice(0, 15);
+  const nav = new Set([...lastJs.matchAll(/load_content\(\s*['"][^'"]*['"]\s*,\s*['"]([^'"]+)['"]/g)].map((m) => { try { return new URL(m[1], page.url).href; } catch { return ''; } }));
+  return [...new Set(out)].filter((u) => !nav.has(u)).slice(0, 15);
 }
 
 function jsContext(endpoint) {
@@ -379,7 +386,14 @@ async function searchViaAjax(page, trx) {
       }
     }
   }
-  const detail = endpoints.filter((e) => !/brand-setting|api-setting/.test(e)).slice(0, 2)
+  const ctx = (re, before, after, max) => [...lastJs.matchAll(re)].slice(0, max)
+    .map((m) => lastJs.slice(Math.max(0, m.index - before), m.index + after).replace(/\s+/g, ' '));
+  const extra = [
+    ...ctx(/function\s+load_content|load_content\s*=/g, 0, 700, 1).map((x) => `load_content: ${x}`),
+    ...ctx(/Search invoice|placeholder=["'][^"']*search/gi, 200, 700, 1).map((x) => `সার্চ বক্স: ${x}`),
+    ...ctx(/\$\.(ajax|post|get)\(|fetch\(|ajax\s*:/g, 80, 420, 3).map((x) => `AJAX: ${x}`),
+  ].join('\n');
+  const detail = (extra ? extra + '\n' : '') + endpoints.filter((e) => !/brand-setting|api-setting/.test(e)).slice(0, 2)
     .map((e) => `▶ ${e.replace(BASE, '')}\nউত্তর: ${samples[e] || '-'}\nJS: ${jsContext(e)}`).join('\n');
   return { notFound: true, endpoints, tried: [...new Set(tried)], detail };
 }
@@ -497,7 +511,7 @@ export function formatResult(trx, r, esc) {
   if (!r.found) {
     return `${head}\n❌ <b>Paymently-তে এই TrxID পাওয়া যায়নি</b>` +
       (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '') +
-      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
+      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3400))}</pre>` : '');
   }
   const lines = r.cells
     .map((c, i) => [r.headers[i] || '', c])
