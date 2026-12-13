@@ -256,6 +256,9 @@ function appHash(js, data) {
 }
 
 function defaultHashKey(js) {
+  // generateHash(n="Default Payload",w="Default Hash Key"){ w==="Default Hash Key"&&(w="HashSecretKeygoeshere") ...
+  const swap = js.match(/===\s*"Default Hash Key"\s*&&\s*\(\s*[\w$]+\s*=\s*"([^"]+)"/)?.[1];
+  if (swap) return swap;
   return js.match(/generateHash\(\s*[\w$]+\s*=\s*"[^"]*"\s*,\s*[\w$]+\s*=\s*"([^"]+)"/)?.[1] ||
     js.match(/generateHash\([^,()]+,\s*["'`]([^"'`]+)["'`]\)/)?.[1] || 'HashSecretKeygoeshere';
 }
