@@ -204,6 +204,32 @@ await onTelegramUpdate({ message: { message_id: 9200, chat: { id: -100500 }, fro
 assert.ok(!kbm.list().some((k) => k.id === 1));
 console.log('✔ training (/learn, learn button, /forget)');
 
+// 9e) Dashboard
+{
+  const { dashboardKey } = await import('../src/dashboard.js');
+  const srv = app.listen(0); const port2 = srv.address().port;
+  const http = (await import('node:http')).default;
+  const req = (method, path, body) => new Promise((res) => {
+    const r = http.request({ host: '127.0.0.1', port: port2, path, method, headers: body ? { 'content-type': 'application/x-www-form-urlencoded' } : {} }, (resp) => { let d=''; resp.on('data', c=>d+=c); resp.on('end', ()=>res({ status: resp.statusCode, body: d, loc: resp.headers.location })); });
+    if (body) r.write(body); r.end();
+  });
+  const key = dashboardKey();
+  assert.equal((await req('GET', '/admin?key=wrong')).status, 403);
+  const list = await req('GET', `/admin?key=${key}`);
+  assert.equal(list.status, 200); assert.match(list.body, /Rahim/); assert.match(list.body, /মোট কাস্টমার/);
+  const chat = await req('GET', `/admin/c/${W4}?key=${key}`);
+  assert.match(chat.body, /like package koto\?/); assert.match(chat.body, /549 taka/);
+  store.getConvo(W4).lastInbound = Date.now();
+  const before = calls.wa.length;
+  const sent = await req('POST', `/admin/c/${W4}/send`, `key=${key}&text=${encodeURIComponent('dashboard theke')}`);
+  assert.equal(sent.status, 302); assert.match(sent.loc, /ok=1/);
+  assert.equal(calls.wa.length, before + 1); assert.equal(calls.wa.at(-1).text.body, 'dashboard theke');
+  const chat2 = await req('GET', `/admin/c/${W4}?key=${key}`);
+  assert.match(chat2.body, /dashboard theke/); assert.match(chat2.body, /আপনি কথা বলছেন/);
+  srv.close();
+  console.log('✔ dashboard');
+}
+
 // 10) /open command
 await onTelegramUpdate({ message: { message_id: 7000, chat: { id: -100500 }, from: { id: 1 }, text: '/open' } });
 assert.match(calls.tg.at(-1).body.text, /কোনো খোলা রিপোর্ট নেই/);

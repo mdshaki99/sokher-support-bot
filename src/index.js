@@ -5,12 +5,19 @@ import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
 import { runTurn, CATEGORIES } from './ai.js';
 import * as kb from './knowledge.js';
+import { mountDashboard, dashboardUrl } from './dashboard.js';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
 const WINDOW = 23.5 * HOUR; // WhatsApp free-reply window (24h) with a safety margin
 
 // ---------- helpers ----------
+/** Send a WhatsApp text and record it in the dashboard log. */
+async function sendAs(waId, text, who = 'bot') {
+  await wa.sendText(waId, text);
+  store.logMsg(waId, who, text);
+}
+
 const fmtTime = (ms) =>
   new Intl.DateTimeFormat('en-GB', {
     timeZone: config.timezone, day: '2-digit', month: 'short',
@@ -37,6 +44,7 @@ async function getImage(id) {
   return img;
 }
 
+const chatUrl = (wa) => dashboardUrl().replace('/admin?', `/admin/c/${wa}?`);
 const waLink = (wa) => `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>`;
 
 function reportText(t) {
@@ -77,7 +85,10 @@ function reportButtons(t) {
     ]);
     rows.push([{ text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject` }]);
   }
-  rows.push([{ text: '💬 হোয়াটসঅ্যাপে খুলুন', url: `https://wa.me/${t.wa}` }]);
+  rows.push([
+    { text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) },
+    { text: '💬 হোয়াটসঅ্যাপ', url: `https://wa.me/${t.wa}` },
+  ]);
   return rows;
 }
 
@@ -97,12 +108,13 @@ function rememberBotMessage(convo, text) {
 async function notifyCustomer(t, text, templateStatus) {
   const convo = store.getConvo(t.wa);
   if (Date.now() - convo.lastInbound < WINDOW) {
-    await wa.sendText(t.wa, text);
+    await sendAs(t.wa, text, 'admin');
     rememberBotMessage(convo, text);
     return true;
   }
   if (config.wa.updateTemplate) {
     await wa.sendTemplate(t.wa, config.wa.updateTemplate, config.wa.templateLang, [t.ref, templateStatus || text.slice(0, 200)]);
+    store.logMsg(t.wa, 'admin', text);
     rememberBotMessage(convo, text);
     return true;
   }
@@ -113,7 +125,7 @@ async function notifyCustomer(t, text, templateStatus) {
 async function sendToCustomer(waId, text) {
   const convo = store.getConvo(waId);
   if (Date.now() - convo.lastInbound >= WINDOW) return false;
-  await wa.sendText(waId, text);
+  await sendAs(waId, text, 'admin');
   rememberBotMessage(convo, text);
   return true;
 }
@@ -131,9 +143,10 @@ function setLive(convo, on) {
   store.save();
 }
 const liveButtons = (waId) => [
+  [{ text: '🤖 বটকে ফেরত দিন', callback_data: `h:${waId}:bot` }],
   [
-    { text: '🤖 বটকে ফেরত দিন', callback_data: `h:${waId}:bot` },
-    { text: '💬 হোয়াটসঅ্যাপে খুলুন', url: `https://wa.me/${waId}` },
+    { text: '📊 পুরো কথোপকথন', url: chatUrl(waId) },
+    { text: '💬 হোয়াটসঅ্যাপ', url: `https://wa.me/${waId}` },
   ],
 ];
 
@@ -283,13 +296,16 @@ function onWhatsAppMessage(m, profileName) {
 
 async function handleParts(waId, parts) {
   const convo = store.getConvo(waId);
+  for (const p of parts) {
+    store.logMsg(waId, 'customer', p.unsupported ? `(${p.unsupported} – বট বোঝে না)` : p.text, p.imageId);
+  }
   const texts = parts.map((p) => p.text).filter(Boolean);
   const imageIds = parts.map((p) => p.imageId).filter(Boolean);
   const unsupported = parts.filter((p) => p.unsupported);
 
   if (!texts.length && !imageIds.length) {
     if (unsupported.length) {
-      await wa.sendText(waId, 'দুঃখিত, ভয়েস/ভিডিও/স্টিকার বুঝতে পারি না। দয়া করে লিখে অথবা স্ক্রিনশট দিয়ে আপনার সমস্যা জানান। 🙏');
+      await sendAs(waId, 'দুঃখিত, ভয়েস/ভিডিও/স্টিকার বুঝতে পারি না। দয়া করে লিখে অথবা স্ক্রিনশট দিয়ে আপনার সমস্যা জানান। 🙏');
     }
     return;
   }
@@ -334,7 +350,7 @@ async function handleParts(waId, parts) {
     store.save();
     if (Date.now() - (convo.lastAck || 0) > 2 * MIN) {
       convo.lastAck = Date.now();
-      await wa.sendText(waId, 'ধন্যবাদ! আপনার তথ্য সাপোর্ট টিমের কাছে পাঠানো হয়েছে। তারা চেক করে জানাবে। ⏳');
+      await sendAs(waId, 'ধন্যবাদ! আপনার তথ্য সাপোর্ট টিমের কাছে পাঠানো হয়েছে। তারা চেক করে জানাবে। ⏳');
     }
     return;
   }
@@ -370,7 +386,7 @@ async function handleParts(waId, parts) {
       convo.offTopic = (convo.offTopic || 0) + 1;
       store.save();
       if (convo.offTopic === 1) {
-        await wa.sendText(waId, 'দয়া করে শুধু আপনার টপ-আপ, পেমেন্ট বা অর্ডারের সমস্যা নিয়ে কথা বলুন। 🙏');
+        await sendAs(waId, 'দয়া করে শুধু আপনার টপ-আপ, পেমেন্ট বা অর্ডারের সমস্যা নিয়ে কথা বলুন। 🙏');
       }
       return;
     }
@@ -382,7 +398,7 @@ async function handleParts(waId, parts) {
     tg.sendMessage(`⚠️ বটের AI সমস্যা: <code>${tg.esc(e.message.slice(0, 300))}</code>`).catch(() => {});
   }
   store.save();
-  await wa.sendText(waId, reply);
+  await sendAs(waId, reply, 'bot');
 }
 
 // ---------- Telegram (admin side) ----------
@@ -479,6 +495,13 @@ async function onTelegramUpdate(u) {
       `• <b>${t.ref}</b> · ${tg.esc(CATEGORIES[t.category] || t.category)} · TrxID <code>${tg.esc(t.trx_id)}</code> · ${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓' : ''}`);
     return tg.sendMessage(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>\n${lines.join('\n')}`);
   }
+  if (/^\/dashboard\b/.test(text)) {
+    return tg.sendMessage(
+      `📊 <b>আপনার ড্যাশবোর্ড</b>\n${tg.esc(dashboardUrl())}\n\nএই লিংক কাউকে দেবেন না। লিংক জানলে যে কেউ কথোপকথন দেখতে পারবে।`,
+      { buttons: [[{ text: '📊 ড্যাশবোর্ড খুলুন', url: dashboardUrl() }]] }
+    );
+  }
+
   // ----- training the bot -----
   const learnM = text.match(/^\/learn(?:@\w+)?\s*([\s\S]*)$/);
   if (learnM) {
@@ -529,7 +552,7 @@ async function onTelegramUpdate(u) {
   if (/^\/help\b/.test(text)) {
     return tg.sendMessage(
       'কমান্ড:\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
-        '/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
+        '/dashboard – সব কথোপকথন দেখার লিংক\n/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
         '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
         'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।'
     );
@@ -590,6 +613,8 @@ export const app = express();
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
+
+mountDashboard(app, { sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES });
 
 // Privacy policy page (Meta needs a public URL to publish the app)
 app.get('/privacy', (_req, res) => {
