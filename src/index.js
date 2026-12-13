@@ -8,6 +8,7 @@ import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as paymently from './paymently.js';
 import * as site from './site.js';
+import * as fmt from './format.js';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
@@ -446,50 +447,61 @@ async function autoPaymentlyCheck(t) {
 function trxHistoryText(trx) {
   const key = trx.toUpperCase();
   const list = store.ticketsWhere((t) => String(t.trx_id || '').toUpperCase() === key).sort((a, b) => a.createdAt - b.createdAt);
-  if (!list.length) return '📂 <b>বটের রিপোর্টে:</b> এই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
+  if (!list.length) return '<b>📂 হোয়াটসঅ্যাপ রিপোর্ট</b>\nএই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
   const lines = list.map((t) => {
     const c = store.getConvo(t.wa);
     return `• <b>${t.ref}</b> · ${fmtTime(t.createdAt)} · ${STATUS[t.status] || t.status}\n  👤 ${tg.esc(c.name || '')} ${waLink(t.wa)} · পিন <code>${tg.esc(t.support_pin || '-')}</code>${t.amount ? ` · ${tg.esc(String(t.amount))} টাকা` : ''}`;
   });
-  return `📂 <b>বটের রিপোর্টে: ${list.length} বার</b>${list.length > 1 ? ' ⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n')}`;
+  return `<b>📂 হোয়াটসঅ্যাপ রিপোর্ট: ${list.length} বার</b>${list.length > 1 ? '\n⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n')}`;
 }
 
 const ORDER_STATUS = { looking: '👀 Looking By Admin', critical: '🚨 Critical', pending: '⏳ Pending', hold: '✋ Hold', processing: '⚙️ Processing', 'auto-processing': '🤖 Auto Processing' };
-const fmtOrder = (o) => `• <b>#${tg.esc(o._id || o.ID)}</b> ${tg.esc(o.User || '')} · ${tg.esc(o.Variation || o.Product || '')} · ${tg.esc(o.Amount || '')} · <i>${tg.esc(o.Status || '')}</i>`;
+const fmtOrder = (o) => `${fmt.statusIcon(o.Status)} <b>#${tg.esc(o._id || o.ID)}</b> · ${tg.esc(o.User || '')}\n      ${tg.esc(o.Variation || o.Product || '')} · ${tg.esc(o.Amount || '')} টাকা`;
 
-// TrxID → deposit on the website → that user's latest orders
+// TrxID → website: direct payment (Transactions) or wallet deposit
 async function siteTrxText(trx) {
   if (!site.configured()) return '';
   try {
-    const deps = await site.depositByTrx(trx);
-    if (!deps.length) {
-      const txs = await site.transactionByTrx(trx).catch(() => []);
-      if (!txs.length) return '🌐 <b>ওয়েবসাইট:</b> এই TrxID দিয়ে কোনো ডিপোজিট বা পেমেন্ট নেই।';
+    const txs = await site.transactionByTrx(trx).catch(() => []);
+    if (txs.length) {
       const t = txs[0];
-      return `🌐 <b>ওয়েবসাইটে সরাসরি পেমেন্ট</b>\n${Object.entries(t).filter(([k, v]) => !k.startsWith('_') && v).slice(0, 7).map(([k, v]) => `• ${tg.esc(k)}: <b>${tg.esc(v)}</b>`).join('\n')}${txs.length > 1 ? `\n⚠️ একই TrxID ${txs.length} বার ব্যবহার হয়েছে!` : ''}\n<i>অর্ডারের অবস্থা দেখতে 📦 অর্ডার ভিউ চাপুন</i>`;
+      const oid = Object.values(t).map((v) => String(v).match(/Order\s*(?:ID|No|#)?\s*[:#]?\s*(\d{3,})/i)?.[1]).find(Boolean);
+      return `<b>🌐 ওয়েবসাইট — সরাসরি পেমেন্ট</b>\n` + fmt.fields(Object.entries(t).filter(([k]) => !/remark|transaction.?id/i.test(k))) +
+        (oid ? `\n🧾 অর্ডার: <b>#${oid}</b>` : '') + (txs.length > 1 ? `\n⚠️ <b>একই TrxID ${txs.length} বার ব্যবহার হয়েছে!</b>` : '');
     }
+    const deps = await site.depositByTrx(trx);
+    if (!deps.length) return '<b>🌐 ওয়েবসাইট</b>\n❌ এই TrxID দিয়ে কোনো পেমেন্ট বা ডিপোজিট নেই।';
     const d = deps[0];
-    let out = `🌐 <b>ওয়েবসাইটের ডিপোজিট</b>\n• ইউজার: <b>${tg.esc(d.User)}</b>\n• ${tg.esc(d.Amount)} টাকা · ${tg.esc(d['Payment Method'] || '')}\n• স্ট্যাটাস: <b>${tg.esc(d.Status)}</b>${d['Manual review'] && d['Manual review'] !== 'No' ? ` · রিভিউ: ${tg.esc(d['Manual review'])}` : ''}`;
-    if (deps.length > 1) out += `\n⚠️ একই TrxID দিয়ে ${deps.length}টা ডিপোজিট!`;
-    return out + '\n<i>অর্ডারের অবস্থা দেখতে 📦 অর্ডার ভিউ চাপুন</i>';
+    return `<b>🌐 ওয়েবসাইট — ওয়ালেট ডিপোজিট</b>\n` + fmt.fields([['User', d.User], ['Amount', d.Amount], ['Payment Method', d['Payment Method']], ['Status', d.Status]]) +
+      (deps.length > 1 ? `\n⚠️ <b>একই TrxID দিয়ে ${deps.length}টা ডিপোজিট!</b>` : '');
   } catch (e) {
-    return `🌐 ওয়েবসাইট চেক করা যায়নি: ${tg.esc(e.message)}`;
+    return `<b>🌐 ওয়েবসাইট</b>\n⚠️ চেক করা যায়নি: ${tg.esc(e.message)}`;
   }
 }
 
 // Only the order that belongs to this TrxID
+function orderSection(o, row) {
+  const pairs = [['Status', o.status || row?.Status], ['Product', row?.Variation || row?.Product], ['Amount', o.amount || row?.Amount], ['Created', o.date], ...o.fields];
+  return [`🧾 অর্ডার #${tg.esc(o.id)}`, fmt.fields(pairs)];
+}
 async function orderByTrxText(trx) {
   const r = await site.orderByTrx(trx);
-  if (r.how === 'none') return `📦 <code>${tg.esc(trx)}</code>\n❌ এই TrxID দিয়ে ওয়েবসাইটে কোনো ডিপোজিট বা অর্ডার পাওয়া যায়নি।`;
-  const tx = r.transaction
-    ? `💳 পেমেন্ট: ${Object.entries(r.transaction).filter(([k, v]) => !k.startsWith('_') && v && !/select\/deselect/i.test(k)).slice(0, 7).map(([k, v]) => `${tg.esc(k)}: <b>${tg.esc(v)}</b>`).join(' · ')}${r.txCount > 1 ? `\n⚠️ একই TrxID ${r.txCount} বার ব্যবহার হয়েছে!` : ''}\n`
-    : '';
-  const dep = tx || (r.deposit ? `💰 ডিপোজিট: <b>${tg.esc(r.deposit.User)}</b> · ${tg.esc(r.deposit.Amount)} টাকা · ${tg.esc(r.deposit.Status)}${r.depositCount > 1 ? `\n⚠️ একই TrxID দিয়ে ${r.depositCount}টা ডিপোজিট!` : ''}\n` : '');
-  if (!r.order) return `📦 <code>${tg.esc(trx)}</code>\n${dep}❓ এর সাথে যুক্ত অর্ডার খুঁজে পাইনি।`;
-  const o = r.order;
-  const f = o.fields.map(([k, v]) => `• ${tg.esc(k)}: <code>${tg.esc(v)}</code>`).join('\n');
-  const note = /amount/.test(r.how) ? '\n<i>(একই ইউজার, সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : '';
-  return `📦 <code>${tg.esc(trx)}</code>\n${dep}\n🧾 <b>অর্ডার #${tg.esc(o.id)}</b>${note}\n• প্রোডাক্ট: ${tg.esc(r.row?.Variation || r.row?.Product || '')}\n• স্ট্যাটাস: <b>${tg.esc(o.status || r.row?.Status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || r.row?.Amount || '')}\n• সময়: ${tg.esc(o.date || '')}${f ? `\n${f}` : ''}`;
+  const title = `📦 <b>অর্ডার ভিউ</b> · <code>${tg.esc(trx)}</code>`;
+  if (r.how === 'none') return fmt.card(title, '❌ এই TrxID দিয়ে ওয়েবসাইটে কোনো পেমেন্ট, ডিপোজিট বা অর্ডার নেই।');
+  let pay = null;
+  if (r.transaction) {
+    const t = r.transaction;
+    const pairs = Object.entries(t).filter(([k]) => !/remark|transaction.?id/i.test(k));
+    pay = ['💳 পেমেন্ট (সরাসরি)', fmt.fields(pairs) + (r.txCount > 1 ? `\n⚠️ <b>একই TrxID ${r.txCount} বার ব্যবহার হয়েছে!</b>` : '')];
+  } else if (r.deposit) {
+    const d = r.deposit;
+    pay = ['💰 ওয়ালেট ডিপোজিট', fmt.fields([['User', d.User], ['Amount', d.Amount], ['Payment Method', d['Payment Method']], ['Status', d.Status]]) +
+      (r.depositCount > 1 ? `\n⚠️ <b>একই TrxID দিয়ে ${r.depositCount}টা ডিপোজিট!</b>` : '')];
+  }
+  if (!r.order) return fmt.card(title, pay, '❓ এর সাথে যুক্ত অর্ডার খুঁজে পাইনি।');
+  const sec = orderSection(r.order, r.row);
+  if (/amount/.test(r.how)) sec[1] += '\n<i>⚠️ একই ইউজারের সমান টাকার অর্ডার — মিলিয়ে নিন</i>';
+  return fmt.card(title, pay, sec);
 }
 
 async function queueText() {
@@ -503,13 +515,12 @@ async function queueText() {
     counts.push(`${ORDER_STATUS[st]}: <b>${list.length}${list.length >= 10 ? '+' : ''}</b>`);
     if (st === 'looking' || st === 'critical') looking = looking.concat(list);
   }
-  return { text: `📊 <b>অর্ডার কিউ</b>\n${counts.join('\n')}${looking.length ? `\n\n<b>নজর দরকার:</b>\n${looking.slice(0, 15).map(fmtOrder).join('\n')}` : '\n\n🎉 Looking বা Critical-এ কোনো অর্ডার নেই।'}`, list: looking.slice(0, 15) };
+  return { text: fmt.card('⏳ <b>অর্ডার কিউ</b>', ['অবস্থা', counts.join('\n')], looking.length ? ['🔔 নজর দরকার', looking.slice(0, 15).map(fmtOrder).join('\n')] : '🎉 Looking বা Critical-এ কোনো অর্ডার নেই।'), list: looking.slice(0, 15) };
 }
 
 async function orderText(id) {
   const o = await site.order(id);
-  const f = o.fields.map(([k, v]) => `• ${tg.esc(k)}: <code>${tg.esc(v)}</code>`).join('\n');
-  return `📦 <b>অর্ডার #${tg.esc(o.id)}</b>\n• স্ট্যাটাস: <b>${tg.esc(o.status || '?')}</b>\n• টাকা: ${tg.esc(o.amount || '?')}\n• সময়: ${tg.esc(o.date || '?')}${f ? `\n\n<b>তথ্য</b>\n${f}` : ''}`;
+  return fmt.card(`📦 <b>অর্ডার ভিউ</b> · #${tg.esc(o.id)}`, orderSection(o, null));
 }
 
 // "📦 অর্ডার ভিউ": TrxID → website deposit + that user's orders (or an order number → that order)
@@ -525,7 +536,7 @@ async function orderView(raw) {
       new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000)),
     ]);
   } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
-  text += `\n\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
+  text += `\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
   return tg.editMessage(wait.message_id, text).catch(() => tg.sendMessage(text));
 }
 
@@ -536,7 +547,7 @@ async function checkTrx(raw, { replyTo } = {}) {
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
   const [r, web] = await Promise.all([paymently.lookup(trx), siteTrxText(trx)]);
-  const text = `${paymently.formatResult(trx, r, tg.esc)}\n\n${web}${web ? '\n\n' : ''}${trxHistoryText(trx)}`;
+  const text = fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), web, trxHistoryText(trx));
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
     if (edited) return;

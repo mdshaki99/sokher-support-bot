@@ -273,7 +273,7 @@ console.log('✔ /open');
   await onTelegramUpdate({ message: { message_id: 7101, chat: { id: -100500 }, from: { id: 1 }, text: 'dlc4ptnyeo' } });
   const res = calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text;
   assert.ok(calls.tg.some((c) => /চেক করছি/.test(c.body.text || '')), 'instant "checking" message');
-  assert.match(res, /Paymently চেক/); assert.match(res, /PAYMENTLY_USERNAME/); assert.match(res, /R100\d/); assert.match(res, /4821/);
+  assert.match(res, /TrxID চেক/); assert.match(res, /Paymently/); assert.match(res, /PAYMENTLY_USERNAME/); assert.match(res, /R100\d/); assert.match(res, /4821/);
   await onTelegramUpdate({ message: { message_id: 7102, chat: { id: -100500 }, from: { id: 1 }, text: '/check ZZZ99999' } });
   assert.match(calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text, /কেউ রিপোর্ট করেনি/);
   console.log('✔ TrxID check');

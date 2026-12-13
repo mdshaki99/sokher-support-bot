@@ -310,7 +310,8 @@ export async function orderByTrx(trx) {
   const txs = await transactionByTrx(trx).catch(() => []);
   if (txs.length) {
     const t = txs[0];
-    const orderCol = Object.entries(t).find(([k, v]) => /order/i.test(k) && /\d{3,}/.test(v))?.[1]?.match(/\d{3,}/)?.[0];
+    const orderCol = Object.entries(t).find(([k, v]) => /order/i.test(k) && /\d{3,}/.test(v))?.[1]?.match(/\d{3,}/)?.[0] ||
+      Object.values(t).map((v) => String(v).match(/Order\s*(?:ID|No|#)?\s*[:#]?\s*(\d{3,})/i)?.[1]).find(Boolean);
     const oid = t._orderLink || orderCol;
     if (oid) return { how: 'transaction', transaction: t, txCount: txs.length, order: await order(oid), row: null };
     // no order link: same user + same amount

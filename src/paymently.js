@@ -699,21 +699,17 @@ async function lookupNow(trxRaw) {
   return { ok: false, error: 'লগইন টিকছে না' };
 }
 
-// Telegram-ready text (HTML). esc = telegram escape function
-export function formatResult(trx, r, esc) {
-  const head = `💳 <b>Paymently চেক</b> · <code>${esc(trx)}</code>`;
-  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.slice(0, 1500))}</pre>` : '');
+// Telegram-ready text (HTML). inCard=true → section without the TrxID title
+import * as fmt from './format.js';
+export function formatResult(trx, r, esc, inCard = false) {
+  const head = inCard ? '<b>🏦 Paymently</b>' : `🏦 <b>Paymently চেক</b> · <code>${esc(trx)}</code>\n${fmt.LINE}`;
+  if (!r.ok) return `${head}\n⚠️ চেক করা যায়নি: ${esc(r.error)}` + (r.diag ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
   if (!r.found) {
-    return `${head}\n❌ <b>Paymently-তে এই TrxID পাওয়া যায়নি</b>` +
-      (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '') +
-      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3400))}</pre>` : '');
+    return `${head}\n❌ <b>এই TrxID নেই</b> — টাকা আসেনি বা TrxID ভুল` +
+      (r.diag ? `\n<b>বিস্তারিত:</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
   }
-  const lines = r.cells
-    .map((c, i) => [r.headers[i] || '', c])
-    .filter(([, c]) => c && c.length < 400)
-    .map(([h, c]) => [h.replace(/_/g, ' ').replace(/\b\w/g, (x) => x.toUpperCase()), c])
-    .map(([h, c]) => (h ? `• <b>${esc(h)}:</b> ${esc(c)}` : `• ${esc(c)}`));
-  return `${head}\n${r.mark} <b>${MARK_TEXT[r.mark] || 'পাওয়া গেছে'}</b>\n${lines.join('\n')}`;
+  const pairs = r.cells.map((c, i) => [r.headers[i] || '', c]).filter(([h, c]) => c && c.length < 200 && !/transaction.?id|updated/i.test(h));
+  return `${head}\n${r.mark} <b>${MARK_TEXT[r.mark] || 'পাওয়া গেছে'}</b>\n${fmt.fields(pairs)}`;
 }
 
 // One-line summary for the support report + a warning if something looks wrong
