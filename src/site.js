@@ -457,3 +457,23 @@ export async function setOrderStatus(id, status) {
   const after = await order(id);
   return { before, after: after.status, ok: new RegExp(status.replace('-', '.?'), 'i').test(after.status || ''), order: after };
 }
+
+// ---- Read-only: where does the order page keep "Bot Processing Results"? ----
+export async function orderDebug(id) {
+  const out = [];
+  for (const path of [`${PANEL}/orders/${encodeURIComponent(id)}/edit`, `${PANEL}/orders/${encodeURIComponent(id)}`]) {
+    const r = await get(path).catch((e) => ({ html: '', status: e.message }));
+    const html = r.html || '';
+    const text = strip(html);
+    out.push(`▶ ${path} (${html.length}b)`);
+    for (const w of ['Bot Processing', 'Failure Reason', 'Additional Note', 'Invalid', 'Retry', 'Refund']) {
+      const i = text.indexOf(w);
+      out.push(`  "${w}": ${i < 0 ? 'নেই' : text.slice(Math.max(0, i - 80), i + 260)}`);
+    }
+    const acts = [...new Set([...html.matchAll(/mountAction\(\s*'([\w-]+)'/g), ...html.matchAll(/mountAction\(\s*&#039;([\w-]+)&#039;/g), ...html.matchAll(/mountTableAction\(\s*(?:'|&#039;)([\w-]+)/g)].map((m) => m[1]))];
+    out.push(`  actions: ${acts.join(', ') || '-'}`);
+    const htmlI = html.search(/Failure Reason|Bot Processing/);
+    if (htmlI >= 0) out.push(`  HTML: ${html.slice(Math.max(0, htmlI - 400), htmlI + 600).replace(/\s+/g, ' ')}`);
+  }
+  return out.join('\n');
+}

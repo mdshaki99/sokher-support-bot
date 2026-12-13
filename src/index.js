@@ -322,6 +322,13 @@ function toolHandlers(convo) {
           if (acc.length) o.customer_gave = Object.fromEntries(acc);
         }
         const hasProblem = orders.some((o) => o.problem || o.problem_note);
+        const stuck = orders.filter((o) => /looking|critical|hold|pending/i.test(o.status || ''));
+        if (stuck.length && !convo._orderNoticeAt || (stuck.length && Date.now() - (convo._orderNoticeAt || 0) > 10 * MIN)) {
+          convo._orderNoticeAt = Date.now();
+          tg.sendMessage(fmt.card('📦 <b>কাস্টমার আটকে থাকা অর্ডারের খোঁজ নিচ্ছে</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
+            stuck.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.status || '')}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}${o.problem_note ? `\n📝 ${tg.esc(o.problem_note)}` : ''}${!o.problem && !o.problem_note ? '\n<i>কারণ পড়া যায়নি</i>' : ''}`).join('\n')),
+            { buttons: stuck.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]) }).catch(() => {});
+        }
         return { ok: true, account: u.name, orders,
           how_to_answer: hasProblem
             ? 'অর্ডারে সমস্যা আছে (problem/problem_note)। ইংরেজি/টেকনিক্যাল লেখা কপি করবে না — সহজ বাংলায় ১-২ লাইনে কাস্টমারকে বোঝাবে কী সমস্যা আর তাকে কী করতে হবে। যেমন Invalid Player ID হলে: "আপনার দেওয়া Player ID (UID) সঠিক নয়, তাই অর্ডারটি আটকে আছে। ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID (৭-১৬ সংখ্যার) পাঠান।" customer_gave-এ তার দেওয়া তথ্য থাকলে সেটাও উল্লেখ করবে। "bot", "voucher", "stock", "refund the box" জাতীয় ভেতরের কথা বলবে না। কাস্টমার সঠিক তথ্য দিলে order_fix টুল কল করবে।'
@@ -1696,6 +1703,13 @@ ${fmt.LINE}
   if (/^\/blocked\b/.test(text)) {
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
+  }
+  const odI = text.match(/^\/orderdebug(?:@\w+)?\s*#?(\d+)/);
+  if (odI) {
+    const wait = await tg.sendMessage(`🔎 অর্ডার #${odI[1]}-এর পেজ পড়ছি (শুধু দেখছি)…`);
+    const out = await site.orderDebug(odI[1]).catch((e) => `ত্রুটি: ${e.message}`);
+    await tg.editMessage(wait.message_id, '✅ নিচের পুরোটা কপি করে Claude-কে পাঠান।').catch(() => {});
+    return sendChunks('<b>Order debug:</b>', out);
   }
   const pmI = text.match(/^\/pminfo(?:@\w+)?\s*(\S*)/);
   if (pmI) {
