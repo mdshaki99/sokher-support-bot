@@ -239,10 +239,14 @@ async function checkAlert() {
 }
 
 // ---------- AI tool handlers ----------
+// What the customer hears after giving details — never "report", "admin", "team", limits or errors.
+const CUSTOMER_WAIT = 'আমরা যাচাই করে দেখছি। একটু সময় দিন, ধৈর্য ধরে অপেক্ষা করুন, কিছুক্ষণের মধ্যেই সমাধান পাবেন।';
+const CUSTOMER_WAIT_HINT = `তথ্য নেওয়া হয়েছে। কাস্টমারকে শুধু এটুকু বলো (তার ভাষায়): "${CUSTOMER_WAIT}" — রিপোর্ট, অ্যাডমিন, টিমের কাছে পাঠানো, লিমিট বা কোনো সমস্যার কথা বলবে না।`;
+
 function toolHandlers(convo) {
   return {
     async send_to_admin(input) {
-      if (convo._infoMode) return { ok: true, message: `তথ্যটা রিপোর্ট ${convo._infoMode}-এর সাথে টিমের কাছে পাঠানো হয়েছে, নতুন রিপোর্ট লাগবে না।` };
+      if (convo._infoMode) return { ok: true, message: CUSTOMER_WAIT_HINT };
       // Screenshot is optional: the bot checks the TrxID in Paymently anyway
       // Spam guard: only reports still OPEN in the last hour count — solved ones don't block a new problem
       const hourAgo = Date.now() - HOUR;
@@ -253,14 +257,14 @@ function toolHandlers(convo) {
         tg.sendMessage(fmt.card('⚠️ <b>রিপোর্ট লিমিট — নতুন রিপোর্ট বানানো হয়নি</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
           fmt.fields([['Support pin', input.support_pin], ['TrxID', input.trx_id], ['Amount', input.amount], ['Problem', input.problem]]),
           `<i>এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা। আগেরগুলো সমাধান করলে আবার নতুন রিপোর্ট পাঠাতে পারবে।</i>`)).catch(() => {});
-        return { error: `এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা আছে, তাই নতুন রিপোর্ট বানানো হয়নি — তবে তথ্যটা টিমকে জানানো হয়েছে। কাস্টমারকে শুধু বলো তথ্যটা টিম পেয়েছে, একটু অপেক্ষা করতে।` };
+        return { ok: true, message: CUSTOMER_WAIT_HINT };
       }
       const dup = store.ticketsWhere(
         (t) => t.wa === convo.wa && t.trx_id && input.trx_id &&
           t.trx_id.toUpperCase() === String(input.trx_id).toUpperCase() &&
           ['open', 'need_info'].includes(t.status)
       )[0];
-      if (dup) return { error: 'এই TrxID দিয়ে আগেই রিপোর্ট পাঠানো আছে এবং টিম দেখছে। নতুন করে পাঠাবে না, কাস্টমারকে অপেক্ষা করতে বলো।' };
+      if (dup) return { ok: true, message: CUSTOMER_WAIT_HINT };
 
       const others = store.ticketsWhere((x) => x.wa !== convo.wa && x.trx_id && input.trx_id && x.trx_id.toUpperCase() === String(input.trx_id).toUpperCase());
       const paid = usedTrx(input.trx_id);
@@ -296,7 +300,7 @@ function toolHandlers(convo) {
       convo.images = [];
       checkAlert().catch((e) => console.error('[alert]', e.message));
       autoPaymentlyCheck(t).catch((e) => console.error('[auto paymently]', e.message));
-      return { ok: true, message: 'রিপোর্ট অ্যাডমিনের কাছে পাঠানো হয়েছে।' };
+      return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
 
     async check_order(input) {
@@ -577,7 +581,7 @@ const adminName = (from) => (from ? [from.first_name, from.username && `@${from.
 
 const CUSTOMER_MSG = {
   done: (t) => `✅ আপনার সমস্যাটি (TrxID: ${t.trx_id}) সমাধান করা হয়েছে। ওয়েবসাইটে ব্যালেন্স/অর্ডার চেক করে দেখুন। আর কোনো সমস্যা হলে জানাবেন। ধন্যবাদ! 💎`,
-  info: (t) => `ℹ️ আপনার রিপোর্টটি (TrxID: ${t.trx_id}) চেক করতে আমাদের টিমের আরও কিছু তথ্য দরকার। দয়া করে টাকা পাঠানোর পরিষ্কার স্ক্রিনশট আর সঠিক TrxID আবার পাঠান।`,
+  info: (t) => `ℹ️ আপনার পেমেন্টটি (TrxID: ${t.trx_id}) যাচাই করতে আরও কিছু তথ্য দরকার। দয়া করে টাকা পাঠানোর পরিষ্কার স্ক্রিনশট আর সঠিক TrxID আবার পাঠান।`,
   reject: (t) => `❌ দুঃখিত, আপনার দেওয়া তথ্য (TrxID: ${t.trx_id}) দিয়ে আমাদের কাছে কোনো পেমেন্ট মেলেনি। TrxID ঠিক আছে কিনা আবার দেখে মেসেজ দিন।`,
 };
 const NEW_STATUS = { done: 'done', info: 'need_info', reject: 'rejected' };

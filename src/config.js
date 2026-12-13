@@ -40,7 +40,7 @@ export const config = {
     threshold: Number(process.env.ALERT_THRESHOLD || 5),
   },
   limits: {
-    maxTicketsPerHour: Number(process.env.MAX_TICKETS_PER_HOUR || 3),
+    maxTicketsPerHour: Number(process.env.MAX_TICKETS_PER_HOUR || 10),
     maxMessagesPerMinute: Number(process.env.MAX_MESSAGES_PER_MINUTE || 12),
   },
   timezone: process.env.TZ_NAME || 'Asia/Dhaka',
