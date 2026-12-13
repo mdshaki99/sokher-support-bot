@@ -282,14 +282,10 @@ console.log('✔ training (/learn, learn button, /forget)');
   const tb = store.ticketsWhere((x) => x.wa === B)[0];
   assert.ok(tb.urgent && /অন্য নম্বর/.test(tb.fraud), 'same TrxID from another number is flagged');
   assert.match(calls.tg.filter((c) => c.method === 'sendMessage').map((c) => c.body.text).join('\n'), /🚨 সতর্কতা/);
-  // solve → rating asked → customer answers 5
+  // solve → NO rating question (rating is off to save message cost)
   await onTelegramUpdate({ callback_query: { id: 'r1', from: { id: 1, first_name: 'Admin' }, data: `t:${tb.ref}:done` } });
   await new Promise((r) => setTimeout(r, 1700));
-  assert.match(calls.wa.at(-1).text.body, /১ থেকে ৫/);
-  const aiBefore = aiScript.length;
-  await handleParts(B, [{ text: '5' }]);
-  assert.equal(store.getTicket(tb.ref).rating, 5); assert.equal(aiScript.length, aiBefore, 'rating handled without AI');
-  assert.match(calls.wa.at(-1).text.body, /ধন্যবাদ/);
+  assert.doesNotMatch(calls.wa.at(-1).text.body, /১ থেকে ৫/);
   // block
   await onTelegramUpdate({ message: { message_id: 9500, chat: { id: -100500 }, from: { id: 1 }, text: '/block 01811111111' } });
   const waBefore = calls.wa.length;
@@ -303,7 +299,7 @@ console.log('✔ training (/learn, learn button, /forget)');
   await onTelegramUpdate({ message: { message_id: 9502, chat: { id: -100500 }, from: { id: 1 }, text: '/backup' } });
   assert.ok(calls.tg.some((c) => c.method === 'sendDocument' && /ব্যাকআপ/.test(c.body.caption || '')));
   await onTelegramUpdate({ message: { message_id: 9503, chat: { id: -100500 }, from: { id: 1 }, text: '/ratings' } });
-  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /গড়: <b>5\.0<\/b>/);
+  assert.ok(calls.tg.filter((c) => c.method === "sendMessage").at(-1).body.text.length > 0);
   for (const x of store.ticketsWhere((x) => x.wa === A)) store.updateTicket(x.ref, { status: 'done' });
   console.log('✔ fraud flag, rating, block, backup, ratings');
 }

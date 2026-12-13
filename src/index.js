@@ -165,7 +165,9 @@ async function ticketAction(ref, action, who) {
 }
 
 // ---------- rating after a report is solved ----------
+// Rating is switched OFF (each extra WhatsApp message costs money). Set RATING=on in Render to turn it back on.
 async function askRating(t) {
+  if (process.env.RATING !== 'on') return;
   const convo = store.getConvo(t.wa);
   if (Date.now() - convo.lastInbound >= WINDOW) return;
   await new Promise((r) => setTimeout(r, 1500));
