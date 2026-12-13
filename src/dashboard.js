@@ -82,6 +82,7 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
 .result{background:#fff;border-radius:12px;padding:12px;margin-bottom:10px;line-height:1.55;font-size:14.5px}
 .result hr{border:0;border-top:2px solid #e9edef;margin:8px 0}.result code{background:#f0f2f5;padding:1px 5px;border-radius:5px}
 .row{display:flex;gap:6px}.row>*{flex:1}
+.report button,.report .btn,.box form button{height:38px;line-height:38px;padding:0 14px;margin:3px 2px 3px 0;font-size:14px;border-radius:19px;vertical-align:middle}
 .chips{display:flex;gap:5px;overflow-x:auto;max-width:760px;margin:0 auto 6px}.chips button{height:30px;font-size:12.5px;background:#fff;color:#0b6e4f;border:1px solid #0b6e4f;white-space:nowrap}
 .flash{padding:10px 12px;border-radius:10px;margin-bottom:10px;font-size:14px}.flash.ok{background:#e7f3ef;color:#0b6e4f}.flash.bad{background:#fde8e8;color:#b42318}
 </style></head><body>${body}</body></html>`;
@@ -141,7 +142,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const isBlocked = Boolean(d.blocked()[c.wa]);
     const bar = `<div class="box" style="padding:8px">
 <form method="post" action="/admin/c/${esc(c.wa)}/pinvideo" style="display:inline">${`<input type="hidden" name="key" value="${key}">`}<button class="light" style="background:#e7f3ef;color:#0b6e4f">🔑 পিন ভিডিও পাঠান</button></form>
-<a class="btn light" href="/admin/tools?key=${key}#balance">💰 ব্যালেন্স</a>
+<a class="btn light" href="/admin/tools?key=${key}${tickets[0]?.support_pin ? `&pin=${encodeURIComponent(tickets[0].support_pin)}` : ''}#balance">💰 ব্যালেন্স</a>
 <form method="post" action="/admin/c/${esc(c.wa)}/block" style="display:inline"><input type="hidden" name="key" value="${key}"><button class="${isBlocked ? '' : 'red'}">${isBlocked ? '✅ আনব্লক' : '🚫 ব্লক'}</button></form></div>`;
     const who = { customer: '👤 কাস্টমার', bot: '🤖 বট', admin: '🧑‍💼 আপনি' };
     const msgs = (c.log || [])
