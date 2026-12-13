@@ -321,7 +321,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const tb = (href, label) => `<a class="tbtn" href="${href}">${label}</a>`;
     const isBlocked = Boolean(d.blocked()[t.wa]);
     return `<div class="rc">
-<div class="rc-h"><div><b>${esc(t.ref)}</b> <small>${time(t.createdAt)}</small></div><span class="pill ${pillCls}">${pillTxt}</span></div>
+<div class="rc-h"><div><b>🆘 Problem No #${Math.max(1, Number(String(t.ref).replace(/\D/g, '')) - 1000)}</b> <small>${esc(t.ref)} · ${time(t.createdAt)}</small></div><span class="pill ${pillCls}">${pillTxt}</span></div>
 ${suggestBox(t, key, backTo)}
 ${t.fraud ? `<div class="alert">🚨 ${esc(t.fraud.replace(/^🚨\s*/, ''))}</div>` : ''}
 <dl class="kv">

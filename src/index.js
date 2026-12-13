@@ -94,21 +94,25 @@ async function closeAutoMsgs(ref, note) {
   store.save();
 }
 
+// Problem No. — a simple running number for every report (R1001 → 1)
+const problemNo = (t) => Math.max(1, Number(String(t?.ref || '').replace(/\D/g, '')) - 1000);
+
 function reportText(t) {
   const v = (x) => (x === undefined || x === null || x === '' ? '' : x);
-  const row = (icon, label, val, code = false) => (v(val) ? `${icon} ${label}: ${code ? `<code>${tg.esc(val)}</code>` : `<b>${tg.esc(val)}</b>`}` : '');
-  const join = (...l) => l.filter(Boolean).join('\n');
-  const ch = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '' }[t.payment_channel] || '';
-  const head = `${t.urgent ? '🚨 ' : '🆕 '}<b>সাপোর্ট রিপোর্ট · ${t.ref}</b>${t.urgent ? ' · <b>জরুরি</b>' : ''}\n🕒 ${fmtTime(t.createdAt)} · ${STATUS[t.status]}`;
+  const kv = (icon, label, val, code = false) => (v(val) ? `${icon} ${label} : ${code ? `<code>${tg.esc(val)}</code>` : `<b>${tg.esc(val)}</b>`}` : '');
+  const ch = { eps_merchant: '🏦 EPS পেমেন্ট', send_money: '📲 Send Money', unknown: '' }[t.payment_channel] || '';
+  const head = `${t.urgent ? '🚨' : '🆘'} <b>PROBLEM NO #${problemNo(t)}</b> · ${t.ref}${t.urgent ? ' · <b>জরুরি</b>' : ''}\n` +
+    `├─ 📅 সময় : ${fmtTime(t.createdAt)}\n└─ 📌 অবস্থা : <b>${STATUS[t.status]}</b>`;
+  const checks = String(t.pm && t.pm !== '—' ? t.pm : '').split('\n').map((x) => x.replace(/^➕\s*/, '').trim()).filter(Boolean);
   return fmt.card(head,
-    ['👤 কাস্টমার', join(row('👤', 'নাম', t.name), `📱 হোয়াটসঅ্যাপ: ${waLink(t.wa)}`, row('🔑', 'সাপোর্ট পিন', t.support_pin, true))],
-    ['💳 পেমেন্ট', join(row('🧾', 'TrxID', t.trx_id, true), row('💰', 'টাকা', v(t.amount) && `${t.amount} টাকা`), row('💳', 'মেথড', t.payment_method), row('📞', 'পাঠানো নম্বর', t.sender_number, true), ch ? `🏷 ধরন: <b>${ch}</b>` : '')],
-    t.pm ? ['🔎 অটো চেক', join(tg.esc(t.pm), t.pmWarn ? `⚠️ <b>${tg.esc(t.pmWarn)}</b>` : '')] : '',
-    ['📝 সমস্যা', join(`📂 ${tg.esc(CATEGORIES[t.category] || t.category)}`, `💬 ${tg.esc(t.problem)}`, row('🧾', 'অর্ডার', t.order_id, true), row('🎮', 'UID', t.game_uid, true))],
-    t.fraud ? ['🚨 সতর্কতা', `<b>${tg.esc(t.fraud)}</b>`] : '',
-    t.rating ? ['⭐ কাস্টমারের রেটিং', `${'⭐'.repeat(t.rating)} (${t.rating}/5)`] : '',
-    ['🖼 স্ক্রিনশট', join(t.imageCount ? `${t.imageCount}টি ছবি (নিচে)` : 'কাস্টমার দেয়নি', t.screenshot_check ? `🔍 ${tg.esc(t.screenshot_check)}` : '')],
-    join(t.claimedBy ? `🙋 দেখছেন: <b>${tg.esc(t.claimedBy)}</b>` : '', t.handledBy ? `👨‍💼 শেষ করেছেন: ${tg.esc(t.handledBy)}` : '', '<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>'),
+    fmt.tree('👤 <b>কাস্টমার</b>', [kv('🏷', 'নাম', t.name), `📱 WhatsApp : ${waLink(t.wa)}`, kv('🔑', 'সাপোর্ট পিন', t.support_pin, true)]),
+    fmt.tree('💳 <b>পেমেন্ট</b>', [kv('🧾', 'TrxID', t.trx_id, true), kv('💰', 'টাকা', v(t.amount) && `${t.amount} টাকা`), kv('💳', 'মেথড', t.payment_method), kv('📞', 'পাঠানো নম্বর', t.sender_number, true), ch ? `🏷 ধরন : <b>${ch}</b>` : '']),
+    checks.length || t.pmWarn ? fmt.tree('🔎 <b>অটো চেক</b>', [...checks.map((x) => tg.esc(x)), t.pmWarn ? `⚠️ <b>${tg.esc(t.pmWarn)}</b>` : '']) : '',
+    t.suggest && ['open', 'need_info'].includes(t.status) ? fmt.tree('💡 <b>সাজেশন</b>', [`<b>${tg.esc(t.suggest.title)}</b>`]) : '',
+    fmt.tree('📝 <b>সমস্যা</b>', [`📂 ${tg.esc(CATEGORIES[t.category] || t.category)}`, `💬 ${tg.esc(t.problem)}`, kv('🧾', 'অর্ডার', t.order_id, true), kv('🎮', 'UID', t.game_uid, true)]),
+    t.fraud ? fmt.tree('🚨 <b>সতর্কতা</b>', t.fraud.split('\n').map((x) => `<b>${tg.esc(x)}</b>`)) : '',
+    fmt.tree('🖼 <b>স্ক্রিনশট</b>', [t.imageCount ? `${t.imageCount}টি ছবি (নিচে)` : 'কাস্টমার দেয়নি', t.screenshot_check ? `🔍 ${tg.esc(t.screenshot_check)}` : '']),
+    [t.claimedBy ? `🙋 দেখছেন : <b>${tg.esc(t.claimedBy)}</b>` : '', t.handledBy ? `👨‍💼 শেষ করেছেন : ${tg.esc(t.handledBy)}` : '', '<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>'].filter(Boolean).join('\n'),
   );
 }
 
@@ -117,14 +121,16 @@ function reportButtons(t) {
   if (t.status === 'open' || t.status === 'need_info') {
     if (!t.claimedBy) rows.push([{ text: '🙋 আমি দেখছি', callback_data: `c:${t.ref}`, style: 'primary' }]);
     rows.push([
-      { text: '✅ সমাধান হয়েছে', callback_data: `t:${t.ref}:done`, style: 'success' },
-      { text: '❓ আরও তথ্য', callback_data: `t:${t.ref}:info`, style: 'primary' },
-    ]);
-    rows.push([
+      { text: '✅ সমাধান', callback_data: `t:${t.ref}:done`, style: 'success' },
+      { text: '❓ তথ্য চাই', callback_data: `t:${t.ref}:info`, style: 'primary' },
       { text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' },
-      { text: '🔎 Paymently চেক', callback_data: `p:${t.ref}`, style: 'primary' },
     ]);
-    rows.push([{ text: '🚫 এই নম্বর ব্লক', callback_data: `x:${t.ref}:ask` }]);
+    if (t.trx_id) rows.push([{ text: '🔎 পেমেন্ট চেক', callback_data: `p:${t.ref}` }, { text: '🏦 EPS চেক', callback_data: `e:${t.ref}` }]);
+    const r4 = [];
+    if (t.support_pin) r4.push({ text: '💰 ব্যালেন্স', callback_data: `a:${t.ref}:0:${String(t.suggest?.trx || t.trx_id || '').slice(0, 30)}` });
+    if (t.trx_id) r4.push({ text: '📦 অর্ডার দেখুন', callback_data: `ov:${t.ref}` });
+    if (r4.length) rows.push(r4);
+    rows.push([...(t.trx_id ? [{ text: '🔄 আবার চেক', callback_data: `r:${t.ref}` }] : []), { text: '🚫 ব্লক', callback_data: `x:${t.ref}:ask` }]);
   }
   rows.push([
     { text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) },
@@ -889,6 +895,8 @@ async function balanceApply(p, who) {
     // 🔒 Lock first: mark the TrxID Used in Paymently BEFORE adding money, so the website can't accept it any more.
     const adding = p.next > p.old;
     const lockTrx = adding ? (p.trx || (p.ticketRef && (store.getTicket(p.ticketRef)?.suggest?.trx || store.getTicket(p.ticketRef)?.trx_id))) : null;
+    const paidBefore = lockTrx && usedTrx(lockTrx);
+    if (paidBefore && paidBefore.what !== 'resolved') return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `<code>${tg.esc(lockTrx)}</code> দিয়ে আগেই টাকা দেওয়া হয়েছে:\n${tg.esc(usedLine(paidBefore))}`) };
     let pmNote = '';
     if (lockTrx && paymently.configured()) {
       const meta0 = store.meta();
@@ -1249,7 +1257,7 @@ async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
   if (!parts.length && !sg) return;
   const sgBlock = sg ? `💡 <b>সাজেশন: ${tg.esc(sg.title)}</b>\n${tg.esc(sg.why)}` : '';
-  const cardText = fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts, sgBlock);
+  const cardText = fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · PROBLEM NO #${problemNo(t)}\n├─ 🧾 <code>${tg.esc(t.trx_id)}</code>\n└─ ${chTxt || '❔'}`, ...parts, sgBlock);
   const open = ['open', 'need_info'].includes(fresh.status);
   // older suggestion cards of this report lose their buttons — only the newest one can be used
   if (open) await closeAutoMsgs(t.ref, 'পুরনো চেক — নিচের নতুন চেক দেখুন');
@@ -1440,6 +1448,7 @@ const BOT_COMMANDS = [
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'balance', description: 'ব্যালেন্স: /balance পিন টাকা' },
+  { command: 'file', description: 'সব সমস্যার সুন্দর ফাইল (/file পিন/TrxID/খোলা দিয়ে খোঁজা)' },
   { command: 'eps', description: 'EPS চেক: /eps বিকাশTrxID' },
   { command: 'videos', description: 'কাস্টমারকে পাঠানোর ভিডিও' },
   { command: 'ratings', description: 'কাস্টমার রেটিং (৩০ দিন)' },
@@ -1530,6 +1539,13 @@ async function onTelegramUpdate(u) {
       if (!t?.trx_id) return tg.answerCallback(q.id, 'রিপোর্টে TrxID নেই');
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
+    }
+    if (kind === 'ov') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t?.trx_id) return tg.answerCallback(q.id, 'রিপোর্টে TrxID নেই');
+      await tg.answerCallback(q.id, '📦 অর্ডার খুঁজছি…');
+      return orderView(t.order_id || t.trx_id);
     }
     if (kind === 'bl') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -1745,6 +1761,8 @@ ${fmt.LINE}
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
   }
+  const fileM = text.match(/^\/file(?:@\w+)?\s*([\s\S]*)$/);
+  if (fileM) return sendProblemFile(fileM[1].trim()).catch((e) => tg.sendMessage(`⚠️ ফাইল বানানো যায়নি: ${tg.esc(e.message)}`));
   const odI = text.match(/^\/orderdebug(?:@\w+)?\s*#?(\d+)/);
   if (odI) {
     const wait = await tg.sendMessage(`🔎 অর্ডার #${odI[1]}-এর পেজ পড়ছি (শুধু দেখছি)…`);
@@ -1985,6 +2003,50 @@ function statsText(ms, label) {
     ['সংখ্যা', [`💬 কথা বলেছে: <b>${chats}</b> জন`, `🧾 রিপোর্ট: <b>${list.length}</b>`, `✅ সমাধান: <b>${by('done')}</b>`, `❌ মেলেনি: <b>${by('rejected')}</b>`, `⏳ এখনো খোলা: <b>${openNow.length}</b>`, fraud ? `🚨 সন্দেহজনক: <b>${fraud}</b>` : '', avg ? `⭐ গড় রেটিং: <b>${avg}</b>/5 (${rated.length} জন)` : ''].filter(Boolean).join('\n')],
     top.length ? ['📂 সবচেয়ে বেশি সমস্যা', top.slice(0, 4).map(([c, n]) => `• ${CATEGORIES[c] || c}: ${n}`).join('\n')] : '',
     openNow.length ? ['⏳ বাকি রিপোর্ট', openNow.slice(0, 8).map((t) => `• ${t.ref} · ${tg.esc(t.name || '')} · ${fmtTime(t.createdAt)}`).join('\n')] : '');
+}
+
+// ---------- /file: every problem, numbered, as one nice HTML file ----------
+async function sendProblemFile(query = '') {
+  const q = query.toLowerCase();
+  const statusWord = { open: ['open', 'খোলা', 'pending'], need_info: ['info', 'তথ্য'], done: ['done', 'সমাধান', 'solved'], rejected: ['reject', 'মেলেনি'] };
+  const stFilter = Object.entries(statusWord).find(([, w]) => w.includes(q))?.[0];
+  const list = store.ticketsWhere((t) => {
+    if (!q) return true;
+    if (stFilter) return t.status === stFilter;
+    return [t.ref, `#${problemNo(t)}`, t.trx_id, t.support_pin, t.wa, t.name, t.problem, t.order_id, ...(t.extraTrx || [])].some((v) => String(v || '').toLowerCase().includes(q));
+  }).sort((a, b) => b.createdAt - a.createdAt).slice(0, 1000);
+  if (!list.length) return tg.sendMessage(`🔎 <code>${tg.esc(query)}</code> দিয়ে কোনো সমস্যা পাওয়া যায়নি।`);
+  const e = (x) => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const pill = { open: ['⏳ অপেক্ষমাণ', '#fff4de', '#8a5300'], need_info: ['❓ তথ্য চাওয়া', '#e3efff', '#1d5fb8'], done: ['✅ সমাধান', '#e2f6ea', '#0b6e4f'], rejected: ['❌ মেলেনি', '#fde8e8', '#b42318'] };
+  const count = (st) => list.filter((t) => t.status === st).length;
+  const row = (icon, k, v, mono) => (v ? `<div class="r"><span class="k">${icon} ${k}</span><span class="v${mono ? ' m' : ''}">${e(v)}</span></div>` : '');
+  const cards = list.map((t) => {
+    const [pt, pb, pc] = pill[t.status] || [t.status, '#eee', '#333'];
+    const checks = String(t.pm && t.pm !== '—' ? t.pm : '').split('\n').map((x) => x.replace(/^➕\s*/, '').trim()).filter(Boolean);
+    return `<div class="c${t.fraud ? ' f' : ''}"><div class="h"><b>🆘 PROBLEM NO #${problemNo(t)}</b><span class="p" style="background:${pb};color:${pc}">${pt}</span></div>
+<div class="s">${e(t.ref)} · ${e(fmtTime(t.createdAt))}</div>
+${row('👤', 'কাস্টমার', t.name)}${row('📱', 'WhatsApp', '+' + t.wa, true)}${row('🔑', 'সাপোর্ট পিন', t.support_pin, true)}${row('🧾', 'TrxID', t.trx_id, true)}${row('💰', 'টাকা', t.amount ? t.amount + ' টাকা' : '')}
+${row('📂', 'ধরন', CATEGORIES[t.category] || t.category)}${row('💬', 'সমস্যা', t.problem)}
+${checks.length ? `<div class="ck">${checks.map((x) => `<div class="${/✅/.test(x) ? 'ok' : /❌|⚠️|🚨/.test(x) ? 'bad' : 'wait'}">🔎 ${e(x)}</div>`).join('')}</div>` : ''}
+${t.suggest ? `<div class="sg">💡 ${e(t.suggest.title)}</div>` : ''}${t.fraud ? `<div class="bad">🚨 ${e(t.fraud)}</div>` : ''}
+${row('👨‍💼', 'দেখেছেন', t.handledBy || t.claimedBy)}${t.autoResolved ? row('✅', 'ফল', t.autoResolved) : ''}</div>`;
+  }).join('\n');
+  const html = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sokhertopup সমস্যা</title>
+<style>body{margin:0;font-family:system-ui,"Noto Sans Bengali",sans-serif;background:#f0f2f5;color:#111b21}header{background:#0b6e4f;color:#fff;padding:14px 16px}header h1{margin:0;font-size:19px}header div{font-size:13px;opacity:.9;margin-top:4px}
+.sum{display:flex;gap:6px;flex-wrap:wrap;padding:10px 12px}.sum span{background:#fff;border-radius:14px;padding:5px 11px;font-size:13px}
+.w{max-width:720px;margin:0 auto;padding:0 10px 30px}.c{background:#fff;border-radius:14px;padding:12px 14px;margin:10px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}.c.f{border:2px solid #f3a59e}
+.h{display:flex;justify-content:space-between;align-items:center;font-size:16px}.p{font-size:12px;padding:3px 9px;border-radius:12px}.s{font-size:12px;color:#8696a0;margin:2px 0 8px}
+.r{display:flex;gap:8px;font-size:14px;padding:3px 0;border-bottom:1px dashed #eef0f2}.k{color:#667781;min-width:120px}.v{font-weight:500;word-break:break-word}.m{font-family:ui-monospace,monospace}
+.ck div,.sg,.bad{font-size:13px;padding:6px 9px;border-radius:8px;margin-top:6px}.ok{background:#effaf3;border-left:4px solid #1f9d55}.bad{background:#fef3f2;border-left:4px solid #d92d20}.wait{background:#fffaf0;border-left:4px solid #f0b429}.sg{background:#ecfdf3;border:1px solid #7bd3a3;font-weight:600}</style></head>
+<body><header><h1>📋 Sokhertopup — সমস্যার তালিকা</h1><div>${query ? `🔎 খোঁজা হয়েছে: ${e(query)} · ` : ''}মোট ${list.length}টি · তৈরি ${e(fmtTime(Date.now()))}</div></header>
+<div class="sum"><span>⏳ খোলা ${count('open')}</span><span>❓ তথ্য চাওয়া ${count('need_info')}</span><span>✅ সমাধান ${count('done')}</span><span>❌ মেলেনি ${count('rejected')}</span></div>
+<div class="w">${cards}</div></body></html>`;
+  const fd = new FormData();
+  fd.append('chat_id', config.tg.chatId);
+  fd.append('caption', `📋 <b>সমস্যার তালিকা</b>${query ? ` · 🔎 ${tg.esc(query)}` : ''}\n├─ মোট: <b>${list.length}</b>টি\n├─ ⏳ খোলা: ${count('open') + count('need_info')}\n└─ ✅ সমাধান: ${count('done')} · ❌ মেলেনি: ${count('rejected')}\n<i>ফাইলটা খুললে ব্রাউজারে সুন্দর করে দেখাবে।</i>`);
+  fd.append('parse_mode', 'HTML');
+  fd.append('document', new Blob([html], { type: 'text/html' }), `sokher-problems-${new Date().toISOString().slice(0, 10)}${query ? '-' + query.replace(/[^\w-]/g, '').slice(0, 20) : ''}.html`);
+  return tg.call('sendDocument', fd);
 }
 
 // ---------- backup ----------

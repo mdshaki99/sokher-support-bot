@@ -114,7 +114,7 @@ assert.equal(reports.length, 1);
 const t = reports[0];
 const sent = calls.tg.slice(tgBefore);
 assert.equal(sent[0].method, 'sendMessage');
-assert.match(sent[0].body.text, /সাপোর্ট পিন: <code>4821<\/code>/);
+assert.match(sent[0].body.text, /সাপোর্ট পিন : <code>4821<\/code>/); assert.match(sent[0].body.text, /PROBLEM NO #\d+/);
 assert.match(sent[0].body.text, /DLC4PTNYEO/);
 assert.equal(sent[1].method, 'sendPhoto');
 console.log('✔ report + screenshot sent to Telegram');
@@ -281,7 +281,7 @@ console.log('✔ training (/learn, learn button, /forget)');
   await handleParts(B, [{ text: 'trx sametrx123' }]);
   const tb = store.ticketsWhere((x) => x.wa === B)[0];
   assert.ok(tb.urgent && /অন্য নম্বর/.test(tb.fraud), 'same TrxID from another number is flagged');
-  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').map((c) => c.body.text).join('\n'), /🚨 সতর্কতা/);
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').map((c) => c.body.text).join('\n'), /🚨 <b>সতর্কতা<\/b>/);
   // solve → NO rating question (rating is off to save message cost)
   await onTelegramUpdate({ callback_query: { id: 'r1', from: { id: 1, first_name: 'Admin' }, data: `t:${tb.ref}:done` } });
   await new Promise((r) => setTimeout(r, 1700));
@@ -298,6 +298,15 @@ console.log('✔ training (/learn, learn button, /forget)');
   // backup + ratings
   await onTelegramUpdate({ message: { message_id: 9502, chat: { id: -100500 }, from: { id: 1 }, text: '/backup' } });
   assert.ok(calls.tg.some((c) => c.method === 'sendDocument' && /ব্যাকআপ/.test(c.body.caption || '')));
+  // /file → numbered problem list as HTML
+  await onTelegramUpdate({ message: { message_id: 9510, chat: { id: -100500 }, from: { id: 1 }, text: '/file' } });
+  const fdoc = calls.tg.filter((c) => c.method === 'sendDocument').at(-1);
+  assert.match(fdoc.body.caption || '', /সমস্যার তালিকা/);
+  const fhtml = await fdoc.body.document.text();
+  assert.match(fhtml, /PROBLEM NO #\d+/); assert.match(fhtml, /সাপোর্ট পিন/);
+  await onTelegramUpdate({ message: { message_id: 9511, chat: { id: -100500 }, from: { id: 1 }, text: '/file NOPE_NOTHING' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /পাওয়া যায়নি/);
+  console.log('✔ /file');
   await onTelegramUpdate({ message: { message_id: 9503, chat: { id: -100500 }, from: { id: 1 }, text: '/ratings' } });
   assert.ok(calls.tg.filter((c) => c.method === "sendMessage").at(-1).body.text.length > 0);
   for (const x of store.ticketsWhere((x) => x.wa === A)) store.updateTicket(x.ref, { status: 'done' });

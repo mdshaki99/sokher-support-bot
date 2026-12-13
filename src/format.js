@@ -52,3 +52,10 @@ export function card(title, ...sections) {
     .map((s) => (Array.isArray(s) ? `${s[0] ? `<b>${s[0]}</b>\n` : ''}${s[1]}` : s));
   return `${title}\n${LINE}\n${parts.join(`\n${LINE}\n`)}`;
 }
+
+// Tree-style block (like the log channels): heading, then ├─ … └─ rows
+export function tree(heading, rows) {
+  const r = rows.filter(Boolean);
+  if (!r.length) return '';
+  return `${heading}\n${r.map((x, i) => `${i === r.length - 1 ? '└─' : '├─'} ${x}`).join('\n')}`;
+}
