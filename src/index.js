@@ -242,10 +242,16 @@ function toolHandlers(convo) {
     async send_to_admin(input) {
       if (convo._infoMode) return { ok: true, message: `তথ্যটা রিপোর্ট ${convo._infoMode}-এর সাথে টিমের কাছে পাঠানো হয়েছে, নতুন রিপোর্ট লাগবে না।` };
       // Screenshot is optional: the bot checks the TrxID in Paymently anyway
+      // Spam guard: only reports still OPEN in the last hour count — solved ones don't block a new problem
       const hourAgo = Date.now() - HOUR;
       convo.ticketTimes = convo.ticketTimes.filter((x) => x > hourAgo);
-      if (convo.ticketTimes.length >= config.limits.maxTicketsPerHour) {
-        return { error: 'এই কাস্টমার গত ১ ঘণ্টায় অনেকগুলো রিপোর্ট পাঠিয়েছে। আর পাঠাবে না; কাস্টমারকে টিমের উত্তরের জন্য অপেক্ষা করতে বলো।' };
+      const openRecent = store.ticketsWhere((x) => x.wa === convo.wa && x.createdAt > hourAgo && ['open', 'need_info'].includes(x.status)).length;
+      if (openRecent >= config.limits.maxTicketsPerHour) {
+        // nothing gets lost: the owner still sees what the customer sent
+        tg.sendMessage(fmt.card('⚠️ <b>রিপোর্ট লিমিট — নতুন রিপোর্ট বানানো হয়নি</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
+          fmt.fields([['Support pin', input.support_pin], ['TrxID', input.trx_id], ['Amount', input.amount], ['Problem', input.problem]]),
+          `<i>এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা। আগেরগুলো সমাধান করলে আবার নতুন রিপোর্ট পাঠাতে পারবে।</i>`)).catch(() => {});
+        return { error: `এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা আছে, তাই নতুন রিপোর্ট বানানো হয়নি — তবে তথ্যটা টিমকে জানানো হয়েছে। কাস্টমারকে শুধু বলো তথ্যটা টিম পেয়েছে, একটু অপেক্ষা করতে।` };
       }
       const dup = store.ticketsWhere(
         (t) => t.wa === convo.wa && t.trx_id && input.trx_id &&
