@@ -73,11 +73,16 @@ export async function startLogin() {
     const paths = uniq(/["'`]([\w-]*\/?(?:api\/)?[\w/-]*(?:login|Login|Token|token|Auth|auth|Transaction|transaction|Partner|partner)[\w/-]*)["'`]/g)
       .filter((x) => x.includes('/') && x.length < 80 && !/\.(png|svg|css|js|jpg)$/i.test(x)).slice(0, 40);
     const httpCalls = ctx(/\.(?:post|get)\(\s*(?:this\.\w+\s*\+\s*)?["'`][^"'`]*(?:ogin|oken|ransaction)/g, 8).map((x) => x.slice(100, 300));
+    const allUrls = uniq(/["'`](https?:\/\/[^"'`\s$]{6,100})["'`]/g).filter((u) => !/w3\.org|angular|github|ag-grid|qrserver|frankfurter|google|bootstrap/i.test(u)).slice(0, 25);
+    const around = (word, n, b = 200, a = 350) => [...js.matchAll(new RegExp(word.replace(/[/]/g, '\\/'), 'g'))].slice(0, n)
+      .map((m) => js.slice(Math.max(0, m.index - b), m.index + a).replace(/\s+/g, ' '));
     const apis = [
-      ...bases.map((b) => `BASE ${b}`),
-      ...urlVars.map((v) => `VAR ${v}`),
-      ...paths.map((p) => `PATH ${p}`),
-      ...httpCalls.map((h) => `CALL … ${h}`),
+      ...allUrls.map((u) => `URL ${u}`),
+      ...around('Auth/captcha', 1).map((x) => `CAPTCHA-API … ${x}`),
+      ...around('Auth/GetToken', 1).map((x) => `TOKEN-API … ${x}`),
+      ...around('"transactions/', 2, 250, 300).map((x) => `TX-API … ${x}`),
+      ...around('partnerTransactionId', 2, 150, 250).map((x) => `PARTNER … ${x}`),
+      ...around('environment', 1, 50, 500).map((x) => `ENV … ${x}`),
     ];
     const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nকোড থেকে:\n${apis.join('\n') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
     throw Object.assign(new Error('লগইন ফর্ম পাওয়া যায়নি'), { diag: hide(diag) });
