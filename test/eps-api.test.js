@@ -1,13 +1,15 @@
 // Fake EPS Angular app: no HTML form, captcha + login over the JSON API
 import http from 'node:http';
 import assert from 'node:assert';
+import crypto from 'node:crypto';
+const HASH = crypto.createHmac('sha512', 'HashSecretKeygoeshere').update('m').digest('base64');
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (o, s = 200) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
   if (u.pathname === '/') return res.end(`<title>Log in- EPS User Panel</title><app-root>Loading...</app-root><script src="main-ABC.js"></script>`);
-  if (u.pathname === '/main-ABC.js') return res.end(`loadCaptcha(){this.http.Get("Auth/captcha")} this.http.Post("Transaction/GetTransactionList",this.oFilter); this.http.Get("Store/GetStores"); this.partnerTransactionId="";x;this.partnerTransactionId="";y;this.partnerTransactionId="";`);
+  if (u.pathname === '/main-ABC.js') return res.end(`loadCaptcha(){this.http.Get("Auth/captcha")} let t=yield this.http.generateHash(this.oLoginRequestDto.UserName,"HashSecretKeygoeshere"); generateHash(n="Default Payload",w="x"){let k=yield crypto.subtle.importKey("raw",e,{name:"HMAC",hash:{name:"SHA-512"}});return btoa(String.fromCharCode(...new Uint8Array(s)))} this.http.Post("Transaction/GetTransactionList",this.oFilter); this.http.Get("Store/GetStores"); this.partnerTransactionId="";x;this.partnerTransactionId="";y;this.partnerTransactionId="";`);
   if (u.pathname === '/api/Auth/captcha') return json({ a: 3, b: 4, token: 'cap-tok' });
-  if (u.pathname === '/api/Auth/GetToken' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const j = JSON.parse(b); const ok = j.userName === 'm' && j.password === 'pw' && j.captchaAnswer === 7 && j.captchaToken === 'cap-tok' && j.role === 'SystemMerchant'; json(ok ? { jwtToken: 'eyJa.b.c' } : { message: 'Invalid captcha' }, ok ? 200 : 400); }); return; }
+  if (u.pathname === '/api/Auth/GetToken' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const j = JSON.parse(b); const ok = req.headers['x-hash'] === HASH && j.id === 'm' && j.userName === 'm' && j.password === 'pw' && j.captchaAnswer === 7 && j.captchaToken === 'cap-tok' && j.role === 'SystemMerchant'; json(ok ? { jwtToken: 'eyJa.b.c' } : { message: 'Invalid captcha' }, ok ? 200 : 400); }); return; }
   res.statusCode = 404; res.end('nf');
 });
 await new Promise((r) => server.listen(0, r));

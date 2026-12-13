@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 // EPS merchant panel — the OWNER solves the captcha in Telegram, the bot never solves it itself.
 // Env: EPS_URL (login page), EPS_USERNAME, EPS_PASSWORD. Read-only: only searches Partner Transaction.
 
@@ -243,9 +244,21 @@ async function apiCaptcha(page) {
   throw Object.assign(new Error('EPS-এর API সার্ভার খুঁজে পাইনি'), { diag: `চেষ্টা:\n${tried.join('\n')}\nWRAP-Login: ${near(/Login\(\w+,\w+(?:,\w+)?\)\{/)}\nWRAP-Get: ${near(/[^.\w]Get\(\w+(?:,\w+)?\)\{/)}\nENV: ${near(/production\s*:/, 500)}\nBASE-VAR: ${near(/(?:apiUrl|baseUrl|BaseUrl|ApiUrl|apiBase)\s*[:=]/, 300)}\nHTTP-BASE: ${httpBase.join(', ') || '-'}\nকোড: ${Math.round(js.length / 1024)}KB, ফাইল ${js.split('\n').length}` });
 }
 
+// Same x-hash the EPS app makes: HMAC(username, key) — algorithm/encoding read from the app code
+function appHash(js, data) {
+  const at = js.indexOf('generateHash(');
+  const code = at >= 0 ? js.slice(at, at + 1200) : '';
+  const key = js.match(/generateHash\([^,()]+,\s*["'`]([^"'`]+)["'`]\)/)?.[1] || 'HashSecretKeygoeshere';
+  const bits = code.match(/SHA-?(1|256|384|512)/i)?.[1] || '512';
+  const hex = /padStart\(2|toString\(16\)/.test(code) && !/btoa\(/.test(code);
+  const mac = crypto.createHmac(`sha${bits}`, key).update(data).digest();
+  return { value: hex ? mac.toString('hex') : mac.toString('base64'), info: `HMAC-SHA${bits} ${hex ? 'hex' : 'base64'}` };
+}
+
 async function apiLogin(p, answer) {
-  const body = { userName: USER, password: PASS, name: USER, email: USER, phoneNumber: '', role: 'SystemMerchant', captchaAnswer: Number(String(answer).trim()), captchaToken: p.token };
-  const r = await jsonReq(api.base + 'Auth/GetToken', { method: 'POST', body: JSON.stringify(body) });
+  const hash = appHash(api.js || '', USER);
+  const body = { id: USER, userName: USER, password: PASS, name: USER, email: USER, phoneNumber: '', role: 'SystemMerchant', captchaAnswer: Number(String(answer).trim()), captchaToken: p.token };
+  const r = await jsonReq(api.base + 'Auth/GetToken', { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hash.value } });
   const j = r.json?.data || r.json || {};
   if (j.requiresTwoFactor) throw new Error('EPS 2-factor কোড চাইছে — এটা এখনো বানানো হয়নি, আমাকে জানান');
   if (!j.jwtToken) {
@@ -255,7 +268,7 @@ async function apiLogin(p, answer) {
     const wraps = [...js.matchAll(/[^\w.]Login\([\w$]+(?:\s*,\s*[\w$]+(?:=[^,)]{0,20})?){1,3}\)\s*\{/g)].slice(0, 2)
       .map((m) => js.slice(m.index, m.index + 500).replace(/\s+/g, ' '));
     throw Object.assign(new Error(`লগইন হয়নি (HTTP ${r.status}): ${softHide(r.text).slice(0, 160)}`), {
-      diag: softHide(`পাঠানো ঘর: ${Object.keys(body).join(', ')}\n\nLOGIN-CODE … ${before}\n\nWRAPPER … ${wraps.join('\n---\n') || '-'}`),
+      diag: softHide(`পাঠানো ঘর: ${Object.keys(body).join(', ')} · x-hash: ${hash.info}\nHASH-CODE … ${(api.js || '').slice(Math.max(0, (api.js || '').indexOf('generateHash(n')), (api.js || '').indexOf('generateHash(n') + 600).replace(/\s+/g, ' ')}\nHEADERS-CODE … ${(api.js || '').slice(Math.max(0, (api.js || '').indexOf('getHeaders(')), (api.js || '').indexOf('getHeaders(') + 400).replace(/\s+/g, ' ')}\n\nLOGIN-CODE … ${before}\n\nWRAPPER … ${wraps.join('\n---\n') || '-'}`),
     });
   }
   api.jwt = j.jwtToken;
