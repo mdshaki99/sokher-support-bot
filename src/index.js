@@ -439,10 +439,11 @@ const PIN_VIDEO = new URL('../assets/support-pin.mp4', import.meta.url);
 async function sendPinVideo(waId) {
   const meta = store.meta();
   // WhatsApp keeps uploaded media ~30 days → re-upload every 25 days
-  if (!meta.pinVideo || Date.now() - meta.pinVideo.at > 25 * 24 * HOUR) {
-    const fs = await import('node:fs/promises');
+  const fs = await import('node:fs/promises');
+  const size = (await fs.stat(PIN_VIDEO)).size; // a new video file → upload again
+  if (!meta.pinVideo || meta.pinVideo.size !== size || Date.now() - meta.pinVideo.at > 25 * 24 * HOUR) {
     const buf = await fs.readFile(PIN_VIDEO);
-    meta.pinVideo = { id: await wa.uploadMedia(buf, 'video/mp4', 'support-pin.mp4'), at: Date.now() };
+    meta.pinVideo = { id: await wa.uploadMedia(buf, 'video/mp4', 'support-pin.mp4'), at: Date.now(), size };
     store.save();
   }
   try {
