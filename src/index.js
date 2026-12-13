@@ -53,32 +53,18 @@ const chatUrl = (wa) => dashboardUrl().replace('/admin?', `/admin/c/${wa}?`);
 const waLink = (wa) => `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>`;
 
 function reportText(t) {
-  const line = (label, v, code = false) =>
-    v ? `${label}: ${code ? `<code>${tg.esc(v)}</code>` : tg.esc(v)}\n` : '';
-  const section = (title, body) => (body.trim() ? `\n<b>${title}</b>\n${body}` : '');
-  return (
-    `🆕 <b>সাপোর্ট রিপোর্ট · ${t.ref}</b>\n` +
-    (t.urgent ? '🚨 <b>জরুরি</b>\n' : '') +
-    `🕒 ${fmtTime(t.createdAt)}\n` +
-    section('👤 কাস্টমার', line('নাম', t.name) + `হোয়াটসঅ্যাপ: ${waLink(t.wa)}\n`) +
-    section(
-      '💳 পেমেন্ট',
-      line('সাপোর্ট পিন', t.support_pin, true) +
-        line('TrxID', t.trx_id, true) +
-        line('পরিমাণ', t.amount && `${t.amount} টাকা`) +
-        line('মেথড', t.payment_method) +
-        line('পাঠানো নম্বর', t.sender_number, true)
-    ) +
-    (t.pm ? section(`🔎 অটো চেক${t.payment_channel === 'eps_merchant' ? ' (EPS)' : t.payment_channel === 'send_money' ? ' (Send Money)' : ''}`, `${tg.esc(t.pm)}\n${t.pmWarn ? `<b>${tg.esc(t.pmWarn)}</b>\n` : ''}`) : '') +
-    section('📦 অর্ডার', line('অর্ডার আইডি', t.order_id, true) + line('গেম UID', t.game_uid, true)) +
-    section('📂 ধরন', `${tg.esc(CATEGORIES[t.category] || t.category)}\n`) +
-    section('📝 সমস্যা', `${tg.esc(t.problem)}\n`) +
-    section('🔍 স্ক্রিনশট চেক', t.screenshot_check ? `${tg.esc(t.screenshot_check)}\n` : '') +
-    (t.imageCount ? `\n🖼 স্ক্রিনশট: ${t.imageCount}টি (নিচে)\n` : '\n🖼 স্ক্রিনশট: কাস্টমার দেয়নি\n') +
-    `\n━━━━━━━━━━━━\n` +
-    `<b>স্ট্যাটাস:</b> ${STATUS[t.status]}` +
-    (t.handledBy ? `\n<b>দেখেছেন:</b> ${tg.esc(t.handledBy)}` : '') +
-    `\n\n<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>`
+  const v = (x) => (x === undefined || x === null || x === '' ? '' : x);
+  const row = (icon, label, val, code = false) => (v(val) ? `${icon} ${label}: ${code ? `<code>${tg.esc(val)}</code>` : `<b>${tg.esc(val)}</b>`}` : '');
+  const join = (...l) => l.filter(Boolean).join('\n');
+  const ch = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '' }[t.payment_channel] || '';
+  const head = `${t.urgent ? '🚨 ' : '🆕 '}<b>সাপোর্ট রিপোর্ট · ${t.ref}</b>${t.urgent ? ' · <b>জরুরি</b>' : ''}\n🕒 ${fmtTime(t.createdAt)} · ${STATUS[t.status]}`;
+  return fmt.card(head,
+    ['👤 কাস্টমার', join(row('👤', 'নাম', t.name), `📱 হোয়াটসঅ্যাপ: ${waLink(t.wa)}`, row('🔑', 'সাপোর্ট পিন', t.support_pin, true))],
+    ['💳 পেমেন্ট', join(row('🧾', 'TrxID', t.trx_id, true), row('💰', 'টাকা', v(t.amount) && `${t.amount} টাকা`), row('💳', 'মেথড', t.payment_method), row('📞', 'পাঠানো নম্বর', t.sender_number, true), ch ? `🏷 ধরন: <b>${ch}</b>` : '')],
+    t.pm ? ['🔎 অটো চেক', join(tg.esc(t.pm), t.pmWarn ? `⚠️ <b>${tg.esc(t.pmWarn)}</b>` : '')] : '',
+    ['📝 সমস্যা', join(`📂 ${tg.esc(CATEGORIES[t.category] || t.category)}`, `💬 ${tg.esc(t.problem)}`, row('🧾', 'অর্ডার', t.order_id, true), row('🎮', 'UID', t.game_uid, true))],
+    ['🖼 স্ক্রিনশট', join(t.imageCount ? `${t.imageCount}টি ছবি (নিচে)` : 'কাস্টমার দেয়নি', t.screenshot_check ? `🔍 ${tg.esc(t.screenshot_check)}` : '')],
+    join(t.handledBy ? `👨‍💼 দেখেছেন: ${tg.esc(t.handledBy)}` : '', '<i>↩️ কাস্টমারকে লিখতে এই মেসেজে Reply দিন</i>'),
   );
 }
 
@@ -748,9 +734,9 @@ function trxHistoryText(trx) {
   if (!list.length) return '<b>📂 হোয়াটসঅ্যাপ রিপোর্ট</b>\nএই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
   const lines = list.map((t) => {
     const c = store.getConvo(t.wa);
-    return `• <b>${t.ref}</b> · ${fmtTime(t.createdAt)} · ${STATUS[t.status] || t.status}\n  👤 ${tg.esc(c.name || '')} ${waLink(t.wa)} · পিন <code>${tg.esc(t.support_pin || '-')}</code>${t.amount ? ` · ${tg.esc(String(t.amount))} টাকা` : ''}`;
+    return [`🧾 <b>${t.ref}</b> · ${STATUS[t.status] || t.status}`, `🕒 ${fmtTime(t.createdAt)}`, `👤 ${tg.esc(c.name || '')} · ${waLink(t.wa)}`, `🔑 পিন <code>${tg.esc(t.support_pin || '-')}</code>${t.amount ? ` · 💰 ${tg.esc(String(t.amount))} টাকা` : ''}`].join('\n');
   });
-  return `<b>📂 হোয়াটসঅ্যাপ রিপোর্ট: ${list.length} বার</b>${list.length > 1 ? '\n⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n')}`;
+  return `<b>📂 হোয়াটসঅ্যাপ রিপোর্ট: ${list.length} বার</b>${list.length > 1 ? '\n⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n\n')}`;
 }
 
 const ORDER_STATUS = { looking: '👀 Looking By Admin', critical: '🚨 Critical', pending: '⏳ Pending', hold: '✋ Hold', processing: '⚙️ Processing', 'auto-processing': '🤖 Auto Processing' };
@@ -881,7 +867,8 @@ const menuKeyboard = {
     [{ text: MENU.live, style: 'primary' }, { text: MENU.help, style: 'danger' }],
   ],
   resize_keyboard: true,
-  is_persistent: true,
+  is_persistent: false,
+  one_time_keyboard: true,
   input_field_placeholder: 'মেনু থেকে বেছে নিন…',
 };
 const cancelKeyboard = { keyboard: [[{ text: MENU.cancel, style: 'danger' }]], resize_keyboard: true };
