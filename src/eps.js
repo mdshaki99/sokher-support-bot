@@ -248,7 +248,16 @@ async function apiLogin(p, answer) {
   const r = await jsonReq(api.base + 'Auth/GetToken', { method: 'POST', body: JSON.stringify(body) });
   const j = r.json?.data || r.json || {};
   if (j.requiresTwoFactor) throw new Error('EPS 2-factor কোড চাইছে — এটা এখনো বানানো হয়নি, আমাকে জানান');
-  if (!j.jwtToken) throw new Error(`লগইন হয়নি (HTTP ${r.status}): ${softHide(r.text).slice(0, 160)}`);
+  if (!j.jwtToken) {
+    const js = api.js || '';
+    const at = js.indexOf('Auth/GetToken');
+    const before = at > 0 ? js.slice(Math.max(0, at - 700), at + 120).replace(/\s+/g, ' ') : '-';
+    const wraps = [...js.matchAll(/[^\w.]Login\([\w$]+(?:\s*,\s*[\w$]+(?:=[^,)]{0,20})?){1,3}\)\s*\{/g)].slice(0, 2)
+      .map((m) => js.slice(m.index, m.index + 500).replace(/\s+/g, ' '));
+    throw Object.assign(new Error(`লগইন হয়নি (HTTP ${r.status}): ${softHide(r.text).slice(0, 160)}`), {
+      diag: softHide(`পাঠানো ঘর: ${Object.keys(body).join(', ')}\n\nLOGIN-CODE … ${before}\n\nWRAPPER … ${wraps.join('\n---\n') || '-'}`),
+    });
+  }
   api.jwt = j.jwtToken;
   loggedIn = true;
   return { title: 'EPS API', url: api.base };

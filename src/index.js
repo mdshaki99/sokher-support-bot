@@ -618,6 +618,7 @@ async function epsAnswer(answer) {
   } catch (e) {
     console.error('[eps login]', e.message);
     await say(`❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`);
+    if (e.diag) await sendChunks('<b>বিস্তারিত (কপি করে আমাকে দিন):</b>', e.diag);
   }
   await tg.sendMessage('মেনু 👇', { keyboard: menuKeyboard }).catch(() => {});
 }
