@@ -367,7 +367,10 @@ function toolHandlers(convo) {
       const m = await tg.sendMessage(fmt.card('🙋 <b>কাস্টমার সমস্যার কথা বলছে — দেখুন</b>',
         `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
         fmt.fields([['Support pin', input.support_pin], ['অর্ডার', id ? `#${id}` : ''], ['সমস্যা', input.problem], ['বট যা দেখেছে', input.bot_saw]])),
-        { buttons: [...(id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }]] : []), [{ text: '📊 পুরো কথোপকথন', url: chatUrl(convo.wa) }]] }).catch(() => null);
+        { buttons: [...(id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }]] : []),
+          ...(/^\d{4,8}$/.test(String(input.support_pin || '')) ? [[{ text: '💰 ব্যালেন্স দেখুন / ঠিক করুন', callback_data: `bl:${input.support_pin}` }]] : []),
+          [{ text: '💬 লাইভ চ্যাটে কথা বলুন', callback_data: `h:${convo.wa}:live` }],
+          [{ text: '📊 পুরো কথোপকথন', url: chatUrl(convo.wa) }]] }).catch(() => null);
       if (m?.message_id) store.mapTg(m.message_id, convo.wa);
       return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
@@ -1527,6 +1530,11 @@ async function onTelegramUpdate(u) {
       if (!t?.trx_id) return tg.answerCallback(q.id, 'রিপোর্টে TrxID নেই');
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
+    }
+    if (kind === 'bl') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      await tg.answerCallback(q.id, '💰 ইউজার খুঁজছি…');
+      return balanceLookup(ref);
     }
     if (kind === 'oc' || kind === 'oy') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
