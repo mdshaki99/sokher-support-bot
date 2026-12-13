@@ -273,6 +273,7 @@ async function apiLogin(p, answer) {
   }
   api.jwt = j.jwtToken;
   api.user = j;
+  api.loginAt = Date.now();
   api.hash = hash.value;
   loggedIn = true;
   return { title: 'EPS API', url: api.base };
@@ -380,7 +381,17 @@ export async function partnerSearch(trx) {
     }
     if (!fixed) break;
   }
-  if (r.status === 401) { api.jwt = null; loggedIn = false; throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true }); }
+  if (r.status === 401 || r.status === 403) {
+    const js = api.js || '';
+    const gh = js.indexOf('getHeaders(');
+    const defs = [...js.matchAll(/getHeaders\([\w$=", ]*\)\s*\{/g)].map((m) => js.slice(m.index, m.index + 600).replace(/\s+/g, ' '));
+    const callAt = js.indexOf('"' + rec.path + '"');
+    const diag = softHide(`API: POST ${rec.path} → ${r.status}\nউত্তর: ${String(r.text).slice(0, 300)}\nGETHEADERS … ${defs.join('\n---\n') || js.slice(gh, gh + 500)}\nCALL … ${callAt > 0 ? js.slice(callAt - 500, callAt + 200).replace(/\s+/g, ' ') : '-'}\nলগইনের উত্তরের ঘর: ${Object.keys(api.user || {}).join(', ')}`);
+    // Just logged in → it's not an expired session; don't loop on captchas
+    if (Date.now() - (api.loginAt || 0) < 5 * 60e3) return { found: false, diag, authError: true };
+    api.jwt = null; loggedIn = false;
+    throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
+  }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
   const diag = softHide(`সব TransectionHistory: ${rec.allPaths.join(', ')}\nAPI: POST ${rec.path} → ${r.status}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);

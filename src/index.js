@@ -613,6 +613,7 @@ let epsAfterLogin = null; // TrxID waiting for the login to finish
 async function epsSearchText(trx) {
   const r = await eps.partnerSearch(trx);
   const title = `🏦 <b>EPS চেক</b> · <code>${tg.esc(trx)}</code>`;
+  if (r.authError) return { text: fmt.card(title, '⚠️ লগইন হয়েছে, কিন্তু খোঁজার অনুমতি দিচ্ছে না (EPS 401)। নিচের বিস্তারিত আমাকে দিন।'), diag: r.diag };
   if (!r.found) return { text: fmt.card(title, '❌ EPS-এর Partner Transaction-এ এই TrxID পাওয়া যায়নি।'), diag: r.diag };
   const f = r.fields;
   const pretty = f.filter(([k]) => !/^(id|merchantId|storeId|userId|bankId|.*Hash.*|.*token.*)$/i.test(k)).slice(0, 14)
