@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
     if (u.pathname === '/assets/js/app.js') return res.end(`$.post('/author', data, r => { document.cookie='session_token='+r.session_token; location=r.target })`);
     if (u.pathname === '/author') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const p = new URLSearchParams(b); const good = p.get('username') === 'owner' && p.get('password') === 'pw' && p.get('csrf_token') === 'c1'; res.end(good ? '{"status":"true","target":"admin\\/dashboard","session_token":"s3ss10n","csrf_token":"abcdef0123456789abcdef"}' : '{"status":"false"}'); }); return; }
     if (!ok) { res.statusCode = 302; res.setHeader('Location', '/login'); return res.end(); }
-    if (u.pathname === '/admin/dashboard') return res.end(`<a href="/admin/stored-data">Stored Data</a>`);
+    if (u.pathname === "/admin/dashboard") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
     if (u.pathname === '/admin/stored-data') return res.end(`<script>$('#t').DataTable({ajax:{url:"/admin/stored-data/datatable"}})</script>`);
     if (u.pathname === '/admin/stored-data/datatable') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: (u.searchParams.get('search') === 'BKA1B2C3D4' && u.searchParams.get('status') === 'all') ? [{ gateway: 'bKash', transaction_id: 'BKA1B2C3D4', amount: 'BDT 620.00', status: 'Approved' }] : [] })); }
     res.statusCode = 404; return res.end();

@@ -50,7 +50,10 @@ const decode = (s) =>
   s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n));
 const strip = (h) => decode(h.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 const attr = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(2).find((x) => x !== undefined);
-const looksLikeLogin = (html) => /<input[^>]+type\s*=\s*["']?password/i.test(html);
+// a login page: title says Login, or a password box on a page with no logout / admin menu
+const looksLikeLogin = (html) =>
+  /<title[^>]*>[^<]*(log\s*in|sign\s*in)[^<]*<\/title>/i.test(html) ||
+  (/<input[^>]+type\s*=\s*["']?password/i.test(html) && !/logout|log-out|signout|sign-out|stored\s*data|admin\/dashboard/i.test(html));
 
 const titleOf = (html) => strip(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
 let lastDiag = '';
@@ -185,7 +188,7 @@ async function doLogin() {
           if (tu.origin === new URL(BASE).origin) {
             if (!protectedPaths.includes(tu.pathname)) protectedPaths.unshift(tu.pathname);
             const tr = await http(tu.href).catch(() => null);
-            diag.push(`target ${tu.pathname}: ${tr?.status} → ${tr?.url.replace(BASE, '')} "${tr ? titleOf(tr.html) : ''}"`);
+            diag.push(`target ${tu.pathname}: ${tr?.status} → ${tr?.url.replace(BASE, '')} "${tr ? titleOf(tr.html) : ''}" ${tr ? (looksLikeLogin(tr.html) ? 'লগইন পেজ' : 'ভেতরের পেজ ✓') + ' | ' + strip(tr.html).slice(0, 120) : ''}`);
             if (tr && tr.status < 400 && !looksLikeLogin(tr.html) && !/\/login/.test(tr.url)) {
               loggedInAt = Date.now();
               lastDiag = diag.join('\n');
