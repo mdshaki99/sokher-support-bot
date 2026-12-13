@@ -616,7 +616,10 @@ const MARK_TEXT = {
 let queue = Promise.resolve();
 export function lookup(trxRaw) {
   // one at a time: Paymently changes its csrf token after every request
-  const run = queue.then(() => lookupNow(trxRaw));
+  const run = queue.then(() => Promise.race([
+    lookupNow(trxRaw),
+    new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'Paymently ৪০ সেকেন্ডে উত্তর দেয়নি' }), 40000).unref()),
+  ]));
   queue = run.catch(() => {});
   return run;
 }

@@ -62,7 +62,8 @@ export async function startPolling(onUpdate) {
       });
       for (const u of updates) {
         offset = u.update_id + 1;
-        try { await onUpdate(u); } catch (e) { console.error('[telegram update]', e.message); }
+        // don't wait: one slow job (e.g. a Paymently check) must not freeze the whole bot
+        Promise.resolve().then(() => onUpdate(u)).catch((e) => console.error('[telegram update]', e.message));
       }
     } catch (e) {
       console.error('[telegram poll]', e.message);
