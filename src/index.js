@@ -446,8 +446,14 @@ async function checkTrx(raw, { replyTo } = {}) {
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
     return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
   }
+  const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
   const r = await paymently.lookup(trx);
-  return tg.sendMessage(`${paymently.formatResult(trx, r, tg.esc)}\n\n${trxHistoryText(trx)}`, { replyTo });
+  const text = `${paymently.formatResult(trx, r, tg.esc)}\n\n${trxHistoryText(trx)}`;
+  if (wait?.message_id) {
+    const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
+    if (edited) return;
+  }
+  return tg.sendMessage(text, { replyTo });
 }
 
 // ---------- Telegram menu (coloured reply keyboard) ----------

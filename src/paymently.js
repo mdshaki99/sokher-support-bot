@@ -36,7 +36,7 @@ async function http(url, opts = {}, hops = 0) {
     ...opts,
     redirect: 'manual',
     headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', Cookie: cookieHeader(), ...authHeaders, ...(opts.headers || {}) },
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(12000),
   });
   keepCookies(res);
   const loc = res.headers.get('location');
@@ -402,6 +402,7 @@ async function searchViaAjax(page, trx) {
 
 // ----- Paymently's own page loader: POST / { root: 'sms-data', params: '{"search":"…"}' } -----
 let rootName = '';
+let recipe = null; // { url, type, pairs:[[k,v]] } with v === '{TRX}' for the TrxID
 async function loadRoot(root, params) {
   const r = await http(BASE + '/', {
     method: 'POST',
@@ -409,6 +410,20 @@ async function loadRoot(root, params) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: BASE + '/admin/dashboard', 'X-Requested-With': 'XMLHttpRequest' },
   });
   return r;
+}
+
+async function viaRecipe(trx) {
+  if (!recipe) return null;
+  const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v])).toString();
+  const r = recipe.type === 'GET'
+    ? await http(`${recipe.url}${recipe.url.includes('?') ? '&' : '?'}${body}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    : await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+  if (looksLikeLogin(r.html)) throw Object.assign(new Error('session'), { relogin: true });
+  try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
+  const m = rowFromJson(r.html, trx) || (r.html.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(r.html.replace(/\\"/g, '"').replace(/\\\//g, '/'), trx) : null);
+  if (m && !m.headers?.length) m.headers = recipe.headers;
+  // recipe answered normally but no row → TrxID really not there
+  return { found: Boolean(m), m, url: recipe.url };
 }
 
 async function searchViaRoot(trx) {
@@ -515,7 +530,9 @@ async function callDataList(fn, html, trx) {
     try { const j = JSON.parse(text); if (j && typeof j === 'object') { for (const [k, v] of Object.entries(j)) if (typeof v === 'string' && /csrf/i.test(k)) jar.set(k, v); } } catch {}
     const m = rowFromJson(text, trx) || (text.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(text.replace(/\\"/g, '"').replace(/\\\//g, '/'), trx) : null);
     if (m) {
+      recipe = { url: full, type, pairs: c.map(([k, v]) => [k, v === trx ? '{TRX}' : /csrf/i.test(k) ? '{CSRF}' : v]), headers: [] };
       if (!m.headers?.length) m.headers = (html.match(/<thead[\s\S]*?<\/thead>/i)?.[0].match(/<th[\s\S]*?<\/th>/gi) || []).map(strip).filter((h) => h);
+      recipe.headers = m.headers;
       return { match: m, url: full };
     }
   }
@@ -582,11 +599,20 @@ export async function lookup(trxRaw) {
       lists.push(...['/admin/stored-data', '/admin/stored_data', '/stored-data', '/store-data', '/store_data', '/storedata', '/store/data', '/stored-data', '/transactions', '/transaction', '/payments', '/deposits', '/sms', '/reports', '/history'].map((p) => BASE + p));
       lists = [...new Set(lists)].slice(0, 12);
 
+      // fast path: the recipe that worked last time (1 request)
+      if (recipe) {
+        const fr = await viaRecipe(trx);
+        if (fr?.found) return { ok: true, found: true, url: fr.url, headers: fr.m.headers, cells: fr.m.cells, mark: guessStatus(fr.m.cells.join(' ')) };
+        if (fr) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+      }
       const tried = [];
       const ajaxNotes = [];
       const viaRoot = await searchViaRoot(trx).catch((e) => ({ notFound: true, note: e.message }));
       if (!viaRoot.notFound) return { ok: true, found: true, url: viaRoot.url, headers: viaRoot.headers, cells: viaRoot.cells, mark: guessStatus(viaRoot.cells.join(' ')) };
+      if (recipe) return { ok: true, found: false, tried: ['Stored Data (All)'] };
       ajaxNotes.push('▶ root: ' + viaRoot.note);
+      // the panel loads pages via POST / — old page guessing only wastes time then
+      if (rootName) return { ok: true, found: false, tried: ['sms-data'], diag: ajaxNotes.join('\n') };
       for (const list of lists) {
         if (!list.includes('{trx}')) {
           const page = await http(list).catch(() => null);
