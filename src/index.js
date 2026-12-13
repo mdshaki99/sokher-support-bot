@@ -616,8 +616,21 @@ async function epsSearchText(trx) {
   if (r.authError) return { text: fmt.card(title, '⚠️ লগইন হয়েছে, কিন্তু খোঁজার অনুমতি দিচ্ছে না (EPS 401)। নিচের বিস্তারিত আমাকে দিন।'), diag: r.diag };
   if (!r.found) return { text: fmt.card(title, '❌ EPS-এর Partner Transaction-এ এই TrxID পাওয়া যায়নি।'), diag: r.diag };
   const f = r.fields;
-  const pretty = f.filter(([k]) => !/^(id|merchantId|storeId|userId|bankId|.*Hash.*|.*token.*)$/i.test(k)).slice(0, 14)
-    .map(([k, v]) => `▫️ ${tg.esc(k)}: <code>${tg.esc(String(v))}</code>`).join('\n');
+  const get = (re) => f.find(([k]) => re.test(k))?.[1];
+  const statusTxt = get(/^transitionStatus$|^transactionStatus$|statusName/i) || ({ 1: 'Success', 2: 'Failed', 3: 'Pending', 4: 'Cancelled' }[get(/transitionStatusId/i)] ?? '');
+  const amount = get(/^(totalAmount|transactionAmount|amount)$/i);
+  const when = get(/date|time|created/i);
+  const phone = get(/phone|mobile|msisdn|customerAccount/i);
+  const pretty = [
+    `🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>`,
+    get(/merchantTransactionId/i) ? `🏷 Merchant ID: <code>${tg.esc(get(/merchantTransactionId/i))}</code>` : '',
+    `💳 মেথড: <b>${tg.esc(get(/^financialEntity$/i) || '-')}</b>`,
+    amount ? `💰 টাকা: <b>${tg.esc(amount)}</b>` : '',
+    get(/storeAmount/i) ? `🏪 স্টোর পাবে: ${tg.esc(get(/storeAmount/i))}` : '',
+    statusTxt ? `📌 স্ট্যাটাস: ${fmt.status(statusTxt)}` : '',
+    phone ? `📞 নম্বর: <code>${tg.esc(phone)}</code>` : '',
+    when ? `🕒 সময়: ${tg.esc(String(when).replace('T', ' ').slice(0, 19))}` : '',
+  ].filter(Boolean).join('\n');
   // EPS's own (big) IDs → look them up on the website
   const ids = f.filter(([k, v]) => /transaction(id|code)|merchanttransactionid|paymentreferance/i.test(k) && String(v).length >= 8 && String(v).toUpperCase() !== trx.toUpperCase()).map(([, v]) => String(v));
   let web = '';
@@ -626,11 +639,22 @@ async function epsSearchText(trx) {
       const dep = await site.depositByTrx(id).catch(() => []);
       const tx = dep.length ? [] : await site.transactionByTrx(id).catch(() => []);
       const hit = dep[0] || tx[0];
-      if (hit) { web = `<b>🌐 ওয়েবসাইটে পাওয়া গেছে</b> (EPS আইডি <code>${tg.esc(id)}</code>)\n${fmt.fields(Object.entries(hit).filter(([k]) => !/remark|transaction.?id/i.test(k)))}\n<i>অর্ডার দেখতে 📦 অর্ডার ভিউতে <code>${tg.esc(id)}</code> দিন</i>`; break; }
+      if (hit) { web = [`🌐 ওয়েবসাইট (ডিপোজিট)`, `${fmt.fields(Object.entries(hit).filter(([k]) => !/remark|transaction.?id|stale|reconciliation/i.test(k)))}\n<i>অর্ডার দেখতে 📦 অর্ডার ভিউতে <code>${tg.esc(id)}</code> দিন</i>`]; break; }
     }
-    if (!web) web = `<b>🌐 ওয়েবসাইট</b>\n❓ EPS আইডি (${ids.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) দিয়ে ওয়েবসাইটে ডিপোজিট পাইনি।`;
+    if (!web) web = ['🌐 ওয়েবসাইট', `❓ EPS আইডি (${ids.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) দিয়ে ওয়েবসাইটে ডিপোজিট পাইনি।`];
   }
-  return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web) };
+  return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web || '') };
+}
+
+// Short EPS section for other cards (only if EPS is already logged in — never asks for a captcha)
+async function epsShort(trx) {
+  if (!eps.configured() || !eps.isLoggedIn()) return '';
+  try {
+    const r = await eps.partnerSearch(trx);
+    if (!r.found) return '<b>🏦 EPS</b>\n❌ EPS-এ এই TrxID নেই';
+    const get = (re) => r.fields.find(([k]) => re.test(k))?.[1];
+    return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>`;
+  } catch { return ''; }
 }
 
 async function epsCheck(trx, chatId) {
@@ -641,7 +665,7 @@ async function epsCheck(trx, chatId) {
   try {
     const { text, diag } = await epsSearchText(trx);
     await say(text);
-    if (diag) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
+    if (diag && /পাওয়া যায়নি|অনুমতি/.test(text)) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
   } catch (e) {
     if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
     await say(`⚠️ EPS চেক করা যায়নি: ${tg.esc(e.message)}`);
@@ -673,7 +697,8 @@ async function autoPaymentlyCheck(t) {
   store.updateTicket(t.ref, { pm: sm.line, pmWarn: sm.warn });
   const fresh = store.getTicket(t.ref) || t;
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
-  const m = await tg.sendMessage(`${paymently.formatResult(t.trx_id, r, tg.esc)}${sm.warn ? `\n\n<b>${tg.esc(sm.warn)}</b>` : ''}`, { replyTo: fresh.tgMainId });
+  const ep = await epsShort(t.trx_id);
+  const m = await tg.sendMessage(`${paymently.formatResult(t.trx_id, r, tg.esc)}${sm.warn ? `\n\n<b>${tg.esc(sm.warn)}</b>` : ''}${ep ? `\n\n${ep}` : ''}`, { replyTo: fresh.tgMainId });
   if (m?.message_id) store.mapTg(m.message_id, t.wa);
 }
 
@@ -779,8 +804,8 @@ async function checkTrx(raw, { replyTo } = {}) {
     return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
-  const [r, web] = await Promise.all([paymently.lookup(trx), siteTrxText(trx)]);
-  const text = fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), web, trxHistoryText(trx));
+  const [r, web, ep] = await Promise.all([paymently.lookup(trx), siteTrxText(trx), epsShort(trx)]);
+  const text = fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), ep, web, trxHistoryText(trx));
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
     if (edited) return;
