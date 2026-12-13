@@ -212,3 +212,85 @@ export async function runTurn(convo, content, handlers, extra = '') {
   convo.history = trimHistory(stripImages(messages));
   return { reply: reply || 'দুঃখিত, একটু সমস্যা হচ্ছে। আপনার সমস্যাটি আরেকবার লিখে জানাবেন?', offTopic: false };
 }
+
+// ---------------- Training from a file ----------------
+const EXTRACT_PROMPT = `তুমি একটা সাপোর্ট বটের প্রশিক্ষক। মালিক একটা ফাইল দিয়েছে যেটা থেকে বট শিখবে।
+ফাইলের সব কাজের তথ্য আলাদা আলাদা পরিষ্কার নিয়ম/তথ্যে ভাগ করো:
+- প্রতিটা আইটেম নিজে নিজে বোঝা যায় এমন ১-৩ বাক্যের বাংলা লেখা (দরকারে ইংরেজি নাম/শব্দ রেখে দাও)।
+- দাম, সংখ্যা, সময়, প্যাকেজের নাম, লিংক, নম্বর হুবহু রাখবে — একটাও বদলাবে না বা বাদ দেবে না।
+- প্রশ্ন-উত্তর থাকলে "কাস্টমার যদি জিজ্ঞেস করে … তাহলে উত্তর: …" আকারে রাখবে।
+- কাস্টমারের সাথে কীভাবে আচরণ করতে হবে এমন নির্দেশ থাকলে "নিয়ম:" দিয়ে শুরু করবে।
+- একই কথা দুবার রাখবে না, অপ্রয়োজনীয় সাজসজ্জা বাদ দেবে, কিন্তু কোনো কাজের তথ্য বাদ দেবে না।
+- পাসওয়ার্ড, API key, ব্যক্তিগত গোপন তথ্য থাকলে সেগুলো বাদ দেবে।
+শেষে ৩টা ছোট প্রশ্ন বানাবে যা একজন কাস্টমার এই তথ্য নিয়ে হোয়াটসঅ্যাপে জিজ্ঞেস করতে পারে।
+শুধু save_knowledge টুল কল করবে।`;
+
+const saveKnowledgeTool = {
+  name: 'save_knowledge',
+  description: 'Save the extracted knowledge items and test questions.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      items: { type: 'array', items: { type: 'string' }, description: 'Self-contained knowledge items/rules in Bangla' },
+      test_questions: { type: 'array', items: { type: 'string' }, description: '3 short customer questions about this knowledge' },
+    },
+    required: ['items', 'test_questions'],
+  },
+};
+
+/**
+ * file: { name, mime, buffer }  → { items: string[], tests: string[] }
+ * Text-like files are read as text; PDF and images go to Claude directly.
+ */
+export async function extractKnowledge(file, textContent) {
+  const parts = [];
+  if (textContent != null) {
+    // long files in chunks
+    const chunks = String(textContent).match(/[\s\S]{1,60000}/g) || [];
+    const out = { items: [], tests: [] };
+    for (const c of chunks.slice(0, 6)) {
+      const r = await extractOnce([{ type: 'text', text: `ফাইল: ${file.name}\n\n${c}` }]);
+      out.items.push(...r.items);
+      if (!out.tests.length) out.tests = r.tests;
+    }
+    return out;
+  }
+  const b64 = file.buffer.toString('base64');
+  if (/pdf/i.test(file.mime) || /\.pdf$/i.test(file.name)) parts.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } });
+  else if (/^image\//.test(file.mime)) parts.push({ type: 'image', source: { type: 'base64', media_type: file.mime, data: b64 } });
+  else throw new Error('এই ধরনের ফাইল পড়তে পারি না');
+  parts.push({ type: 'text', text: `ফাইল: ${file.name}` });
+  return extractOnce(parts);
+}
+
+async function extractOnce(content) {
+  const res = await client.messages.create({
+    model: config.ai.model,
+    max_tokens: 16000,
+    system: EXTRACT_PROMPT,
+    tools: [saveKnowledgeTool],
+    tool_choice: { type: 'tool', name: 'save_knowledge' },
+    messages: [{ role: 'user', content }],
+  });
+  const t = res.content.find((b) => b.type === 'tool_use');
+  return { items: (t?.input?.items || []).map((x) => String(x).trim()).filter(Boolean), tests: t?.input?.test_questions || [] };
+}
+
+// Ask the real support prompt (with the taught knowledge) a few test questions
+export async function testAnswers(questions, extra) {
+  const convo = { name: '', history: [] };
+  const out = [];
+  for (const q of questions.slice(0, 3)) {
+    const res = await client.messages.create({
+      model: config.ai.model,
+      max_tokens: 1500,
+      system: systemPrompt(convo, extra),
+      tools,
+      messages: [{ role: 'user', content: q }],
+    });
+    const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    const tool = res.content.find((b) => b.type === 'tool_use')?.name;
+    out.push({ q, a: text || (tool === 'off_topic' ? '(চুপ থাকত — অফ-টপিক ভেবেছে ⚠️)' : tool ? `(${tool} টুল চালাত)` : '—') });
+  }
+  return out;
+}

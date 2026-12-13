@@ -22,6 +22,7 @@ globalThis.fetch = async (url, opts = {}) => {
     if (url.includes('/MEDIA1')) return json({ url: 'https://lookaside.fbsbx.com/img1', mime_type: 'image/jpeg' });
   }
   if (url.includes('lookaside')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+  if (url.includes('api.telegram.org/file/')) return new Response('Weekly package 156 taka, 1 minute e ase.\n\nMonthly 730 taka.');
   if (url.includes('api.telegram.org')) {
     const method = url.split('/').pop();
     const body = opts.body instanceof FormData ? Object.fromEntries(opts.body) : JSON.parse(opts.body || '{}');
@@ -209,6 +210,26 @@ assert.ok(kbm.list().some((k) => /level up pass/.test(k.text) && /24 ghontar/.te
 await onTelegramUpdate({ message: { message_id: 9200, chat: { id: -100500 }, from: { id: 1 }, text: '/forget 1' } });
 assert.ok(!kbm.list().some((k) => k.id === 1));
 console.log('✔ training (/learn, learn button, /forget)');
+
+// 9e) Training from a file: button → upload → AI extracts items → bot is tested on them
+{
+  await onTelegramUpdate({ message: { message_id: 9300, chat: { id: -100500 }, from: { id: 1 }, text: '📎 ফাইল থেকে শেখান' } });
+  assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /\.pdf, \.docx/);
+  aiScript.push(
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x1', name: 'save_knowledge', input: { items: ['Weekly প্যাকেজ ১৫৬ টাকা, ১ মিনিটে আসে।', 'Monthly প্যাকেজ ৭৩০ টাকা।'], test_questions: ['weekly koto?', 'monthly er dam?'] } }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Weekly ১৫৬ টাকা।' }] },
+    { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Monthly ৭৩০ টাকা।' }] },
+  );
+  await onTelegramUpdate({ message: { message_id: 9301, chat: { id: -100500 }, from: { id: 1 }, document: { file_id: 'F1', file_name: 'prices.txt', mime_type: 'text/plain', file_size: 100 } } });
+  const kbm2 = await import('../src/knowledge.js');
+  assert.ok(kbm2.list().some((k) => /Weekly প্যাকেজ ১৫৬/.test(k.text)), 'learned from file');
+  const extractCall = calls.ai.at(-3);
+  assert.match(JSON.stringify(extractCall.messages), /Weekly package 156 taka/);
+  assert.match(calls.ai.at(-1).system, /Weekly প্যাকেজ ১৫৬/, 'test answers use the new knowledge');
+  const final = calls.tg.filter((c) => c.method === 'editMessageText').at(-1).body.text;
+  assert.match(final, /2টা নতুন তথ্য/); assert.match(final, /পরীক্ষা/); assert.match(final, /Monthly ৭৩০ টাকা/);
+  console.log('✔ training from a file');
+}
 
 // 9e) Dashboard
 {

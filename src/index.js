@@ -3,12 +3,13 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES } from './ai.js';
+import { runTurn, CATEGORIES, extractKnowledge, testAnswers } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as paymently from './paymently.js';
 import * as site from './site.js';
 import * as fmt from './format.js';
+import mammoth from 'mammoth';
 
 const MIN = 60e3;
 const HOUR = 60 * MIN;
@@ -431,6 +432,46 @@ function lastCustomerText(convo) {
   return '';
 }
 
+// ---------- Training from an uploaded file ----------
+const TEXT_EXT = /\.(txt|md|csv|json|html?|xml|log|tsv)$/i;
+async function learnFromFile(msg) {
+  const doc = msg.document;
+  const photo = msg.photo?.at(-1);
+  const name = doc?.file_name || 'photo.jpg';
+  const mime = doc?.mime_type || 'image/jpeg';
+  const size = doc?.file_size || photo?.file_size || 0;
+  if (size > 20 * 1024 * 1024) return tg.sendMessage('⚠️ ফাইলটা ২০ MB-এর বেশি, টেলিগ্রাম বট এত বড় ফাইল নিতে পারে না। ছোট করে পাঠান।', { replyTo: msg.message_id });
+  if (/\.(xlsx?|pptx?|zip|rar|apk|mp4|mp3)$/i.test(name)) return tg.sendMessage('⚠️ এই ধরনের ফাইল পড়তে পারি না। .txt, .pdf, .docx বা ছবি পাঠান (Excel হলে PDF করে পাঠান)।', { replyTo: msg.message_id });
+  const wait = await tg.sendMessage(`📎 <b>${tg.esc(name)}</b> পড়ছি আর শিখছি… (বড় ফাইলে ১–২ মিনিট লাগতে পারে)`, { replyTo: msg.message_id });
+  const edit = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
+  try {
+    const buffer = await kb.downloadTelegramFile(doc ? doc.file_id : photo.file_id);
+    let text = null;
+    if (TEXT_EXT.test(name) || /^text\//.test(mime)) text = buffer.toString('utf8');
+    else if (/\.docx$/i.test(name) || /wordprocessingml/.test(mime)) text = (await mammoth.extractRawText({ buffer })).value;
+    if (text !== null && !text.trim()) throw new Error('ফাইলে কোনো লেখা নেই');
+    const { items, tests } = await extractKnowledge({ name, mime, buffer }, text);
+    if (!items.length) throw new Error('ফাইল থেকে শেখার মতো কোনো তথ্য পাইনি');
+    const added = await kb.add(items);
+    const preview = added.slice(0, 15).map((k) => `<b>#${k.id}</b> ${tg.esc(k.text.length > 180 ? k.text.slice(0, 180) + '…' : k.text)}`).join('\n');
+    let out = fmt.card(`📚 <b>ফাইল থেকে শেখা হয়েছে</b> · ${tg.esc(name)}`,
+      [`✅ ${added.length}টা নতুন তথ্য`, preview + (added.length > 15 ? `\n<i>…আরও ${added.length - 15}টা — সব দেখতে 📚 শেখানো তথ্য</i>` : '')]);
+    await edit(out + '\n\n🧪 <i>বট ঠিকমতো শিখেছে কিনা পরীক্ষা করছি…</i>');
+    // Prove it: ask the real support bot a few customer questions about the new knowledge
+    const qa = await testAnswers(tests, kb.promptBlock()).catch(() => []);
+    if (qa.length) {
+      out = fmt.card(`📚 <b>ফাইল থেকে শেখা হয়েছে</b> · ${tg.esc(name)}`,
+        [`✅ ${added.length}টা নতুন তথ্য`, preview + (added.length > 15 ? `\n<i>…আরও ${added.length - 15}টা — সব দেখতে 📚 শেখানো তথ্য</i>` : '')],
+        ['🧪 পরীক্ষা: কাস্টমার জিজ্ঞেস করলে বট যা বলবে', qa.map((x) => `👤 ${tg.esc(x.q)}\n🤖 ${tg.esc(x.a)}`).join('\n\n')]);
+      out += '\n<i>কোনো উত্তর ভুল হলে /forget নম্বর দিয়ে মুছে ঠিক তথ্যটা আবার শেখান।</i>';
+    }
+    return edit(out);
+  } catch (e) {
+    console.error('[learn file]', e.message);
+    return edit(`⚠️ ফাইল থেকে শেখা যায়নি: ${tg.esc(e.message)}`);
+  }
+}
+
 // ---------- TrxID check (Paymently + our own reports) ----------
 // Runs by itself after every new report: looks the TrxID up in Paymently and adds the result to the report
 async function autoPaymentlyCheck(t) {
@@ -563,9 +604,9 @@ const MENU = {
   msg: '✉️ কাস্টমারকে মেসেজ',
   rules: '📚 শেখানো তথ্য',
   learn: '➕ নতুন কিছু শেখান',
+  learnFile: '📎 ফাইল থেকে শেখান',
   live: '💬 লাইভ চ্যাট',
   check: '🔎 TrxID চেক',
-  queue: '⏳ অর্ডার কিউ',
   order: '📦 অর্ডার ভিউ',
   help: '❓ সাহায্য',
   cancel: '❌ বাতিল',
@@ -573,10 +614,11 @@ const MENU = {
 const menuKeyboard = {
   keyboard: [
     [{ text: MENU.check, style: 'success' }],
-    [{ text: MENU.queue, style: 'primary' }, { text: MENU.order, style: 'primary' }],
+    [{ text: MENU.order, style: 'primary' }],
     [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
+    [{ text: MENU.learnFile, style: 'success' }],
     [{ text: MENU.live, style: 'primary' }, { text: MENU.help, style: 'danger' }],
   ],
   resize_keyboard: true,
@@ -589,7 +631,6 @@ const adminState = new Map(); // chatId -> { step, wa, at }
 const BOT_COMMANDS = [
   { command: 'menu', description: 'মেনু দেখাও' },
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
-  { command: 'queue', description: 'Looking/Pending অর্ডারের অবস্থা' },
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'open', description: 'খোলা রিপোর্টের লিস্ট' },
   { command: 'dashboard', description: 'সব কথোপকথনের ড্যাশবোর্ড' },
@@ -660,18 +701,12 @@ async function onTelegramUpdate(u) {
   if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
 
-  // A .txt/.md file with caption /learn → learn its contents
-  if (msg.document && (/^\/learn\b/.test(msg.caption || '') || adminState.get(msg.chat.id)?.step === 'learn')) {
+  // A file (or photo) to learn from: after "📎 ফাইল থেকে শেখান", in learn mode, or with caption /learn
+  const learnStep = adminState.get(msg.chat.id)?.step;
+  if ((msg.document || msg.photo) && (/^\/learn\b/.test(msg.caption || '') || learnStep === 'learn' || learnStep === 'learn_file')) {
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
     adminState.delete(msg.chat.id);
-
-    try {
-      const content = await kb.readTelegramFile(msg.document.file_id);
-      const added = await kb.add(kb.splitText(content));
-      return tg.sendMessage(`📚 ফাইল থেকে ${added.length}টি অংশ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})।`, { replyTo: msg.message_id });
-    } catch (e) {
-      return tg.sendMessage(`⚠️ ফাইলটা পড়া যায়নি: ${tg.esc(e.message)}। শুধু .txt ফাইল পাঠান।`, { replyTo: msg.message_id });
-    }
+    return learnFromFile(msg);
   }
   if (!msg.text) return;
   let text = msg.text.trim();
@@ -728,14 +763,17 @@ async function onTelegramUpdate(u) {
     adminState.set(msg.chat.id, { step: 'order', at: Date.now() });
     return tg.sendMessage('📦 TrxID লিখে পাঠান। ওই TrxID-র অর্ডারটা কী অবস্থায় আছে দেখাব।\n<i>(অর্ডার নম্বর দিলেও হবে, যেমন 61705)</i>', { keyboard: menuKeyboard });
   }
-  if (text === MENU.queue) text = '/queue';
   if (text === MENU.check) {
     adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
     return tg.sendMessage('🔎 TrxID লিখে পাঠান। Paymently আর বটের রিপোর্ট দুই জায়গায় খুঁজে জানাব।', { keyboard: cancelKeyboard });
   }
+  if (text === MENU.learnFile) {
+    adminState.set(msg.chat.id, { step: 'learn_file', at: Date.now() });
+    return tg.sendMessage('📎 যে ফাইল থেকে শেখাতে চান সেটা পাঠান।\n\nচলবে: <b>.txt, .pdf, .docx</b>, বা লেখার <b>ছবি/স্ক্রিনশট</b>।\nবট পুরো ফাইল পড়ে আলাদা আলাদা তথ্য বানিয়ে শিখে নেবে, তারপর কয়েকটা প্রশ্ন দিয়ে পরীক্ষা করে দেখাবে।', { keyboard: cancelKeyboard });
+  }
   if (text === MENU.learn) {
     adminState.set(msg.chat.id, { step: 'learn', at: Date.now() });
-    return tg.sendMessage('📚 বটকে কী শেখাতে চান, লিখে পাঠান।\n\nউদাহরণ: <i>Weekly প্যাকেজ ১৫৬ টাকা, ১ মিনিটে আসে।</i>\n\nঅনেক বড় তথ্য হলে .txt ফাইল পাঠান, ক্যাপশনে লিখুন /learn', { keyboard: cancelKeyboard });
+    return tg.sendMessage('📚 বটকে কী শেখাতে চান, লিখে পাঠান।\n\nউদাহরণ: <i>Weekly প্যাকেজ ১৫৬ টাকা, ১ মিনিটে আসে।</i>\n\nঅনেক বড় তথ্য হলে 📎 ফাইল থেকে শেখান বাটন ব্যবহার করুন', { keyboard: cancelKeyboard });
   }
   if (text === MENU.msg) {
     adminState.set(msg.chat.id, { step: 'msg_num', at: Date.now() });

@@ -19,7 +19,12 @@ export function promptBlock() {
     if (out.length + line.length > MAX_PROMPT_CHARS) break;
     out += line;
   }
-  return `মালিকের শেখানো তথ্য (এগুলো সবসময় সঠিক; তোমার নিজের জানা তথ্যের চেয়ে এগুলোকে অগ্রাধিকার দেবে। এই তথ্য নিয়ে কাস্টমার প্রশ্ন করলে সেটা অফ-টপিক না, উত্তর দেবে):\n${out}`;
+  return `===== মালিকের শেখানো তথ্য (সবচেয়ে গুরুত্বপূর্ণ) =====
+- এগুলো সবসময় সঠিক ও সর্বশেষ। উপরের সাধারণ তথ্য বা তোমার নিজের জানার সাথে না মিললে এগুলোই মানবে।
+- "নিয়ম:" দিয়ে শুরু হওয়া নির্দেশ উপরের নিয়মের চেয়েও বেশি গুরুত্ব পাবে — তবে পাসওয়ার্ড/OTP/বিকাশ পিন না চাওয়া আর "যাচাই হয়েছে" না বলার নিয়ম সবসময় থাকবে।
+- এই তথ্যের কোনো বিষয়ে কাস্টমার জিজ্ঞেস করলে সেটা অফ-টপিক না; এখান থেকে সঠিক উত্তর দেবে, দাম/সংখ্যা হুবহু বলবে।
+- এখানে যা নেই তা বানিয়ে বলবে না।
+${out}=====`;
 }
 
 export async function load() {
@@ -100,7 +105,12 @@ export async function remove(id) {
 
 /** Read a .txt/.md file the owner sent on Telegram. */
 export async function readTelegramFile(fileId) {
+  return (await downloadTelegramFile(fileId)).toString('utf8');
+}
+
+/** Download any Telegram file as a Buffer (max 20 MB, Telegram's bot limit). */
+export async function downloadTelegramFile(fileId) {
   const file = await tg.call('getFile', { file_id: fileId });
   const r = await fetch(`https://api.telegram.org/file/bot${config.tg.token}/${file.file_path}`);
-  return r.text();
+  return Buffer.from(await r.arrayBuffer());
 }
