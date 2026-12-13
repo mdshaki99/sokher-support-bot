@@ -351,7 +351,8 @@ function toolHandlers(convo) {
             stuck.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.status || '')}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}${o.problem_note ? `\n📝 ${tg.esc(o.problem_note)}` : ''}${!o.problem && !o.problem_note ? '\n<i>কারণ পড়া যায়নি</i>' : ''}`).join('\n')),
             { buttons: stuck.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]) }).catch(() => {});
         }
-        return { ok: true, account: u.name, orders,
+        const wallet = await site.userInfo(u.id).then((x) => x.balance).catch(() => null);
+        return { ok: true, account: u.name, wallet_balance: wallet === null ? undefined : `${wallet.toFixed(2)} টাকা`, orders,
           how_to_answer: hasProblem
             ? 'অর্ডারে সমস্যা আছে (problem/problem_note)। ইংরেজি/টেকনিক্যাল লেখা কপি করবে না — সহজ বাংলায় ১-২ লাইনে কাস্টমারকে বোঝাবে কী সমস্যা আর তাকে কী করতে হবে। যেমন Invalid Player ID হলে: "আপনার দেওয়া Player ID (UID) সঠিক নয়, তাই অর্ডারটি আটকে আছে। ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID (৭-১৬ সংখ্যার) পাঠান।" customer_gave-এ তার দেওয়া তথ্য থাকলে সেটাও উল্লেখ করবে। "bot", "voucher", "stock", "refund the box" জাতীয় ভেতরের কথা বলবে না। কাস্টমার সঠিক তথ্য দিলে order_fix টুল কল করবে।'
             : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।',
@@ -360,6 +361,15 @@ function toolHandlers(convo) {
         console.error('[check_order]', e.message);
         return { ok: false, message: 'এখন অর্ডার দেখা যাচ্ছে না — কাস্টমারকে বলো একটু পর আবার জিজ্ঞেস করতে।' };
       }
+    },
+    async escalate(input) {
+      const id = String(input.order_id || '').replace(/\D/g, '');
+      const m = await tg.sendMessage(fmt.card('🙋 <b>কাস্টমার সমস্যার কথা বলছে — দেখুন</b>',
+        `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
+        fmt.fields([['Support pin', input.support_pin], ['অর্ডার', id ? `#${id}` : ''], ['সমস্যা', input.problem], ['বট যা দেখেছে', input.bot_saw]])),
+        { buttons: [...(id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }]] : []), [{ text: '📊 পুরো কথোপকথন', url: chatUrl(convo.wa) }]] }).catch(() => null);
+      if (m?.message_id) store.mapTg(m.message_id, convo.wa);
+      return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
     async order_fix(input) {
       const id = String(input.order_id || '').replace(/\D/g, '');
