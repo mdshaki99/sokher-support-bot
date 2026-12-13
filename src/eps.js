@@ -61,12 +61,20 @@ export async function startLogin() {
     // Probably a JavaScript app: show what the page is made of
     const scripts = [...page.html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]).slice(0, 8);
     let js = '';
-    for (const src of scripts.filter((x) => !/jquery|bootstrap|google|analytics|polyfill/i.test(x)).slice(0, 4)) {
+    for (const src of scripts.filter((x) => !/jquery|bootstrap|google|analytics|polyfill/i.test(x)).slice(0, 6)) {
       const r = await http(new URL(src, page.url).href).catch(() => null);
       if (r?.html) js += r.html;
     }
-    const apis = [...new Set([...js.matchAll(/["'`]((?:https?:\/\/[^"'`\s]{3,120})|(?:\/[\w./-]{2,80}))["'`]/g)].map((m) => m[1]).filter((u) => /login|auth|captcha|token|signin|api/i.test(u) && !/\.(png|svg|css|jpg|js)$/i.test(u)))].slice(0, 15);
-    const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nAPI: ${apis.join(', ') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
+    const bases = [...new Set([...js.matchAll(/https?:\/\/[\w.-]*eps\.com\.bd[\w./-]*/gi)].map((m) => m[0]))].slice(0, 12);
+    // what the app does around login / captcha / partner transaction
+    const ctx = (re, n) => [...js.matchAll(re)].slice(0, n).map((m) => js.slice(Math.max(0, m.index - 120), m.index + 220).replace(/\s+/g, ' '));
+    const apis = [
+      ...bases.map((b) => `BASE ${b}`),
+      ...ctx(/captcha/gi, 4).map((x) => `CAPTCHA … ${x}`),
+      ...ctx(/["'`][\w/-]*log-?in[\w/-]*["'`]/gi, 4).map((x) => `LOGIN … ${x}`),
+      ...ctx(/partner/gi, 4).map((x) => `PARTNER … ${x}`),
+    ];
+    const diag = `লিংক: ${page.url}\nশিরোনাম: "${titleOf(page.html)}" · আকার ${page.html.length}b · ফর্ম ${forms.length}টা\ninput: ${(page.html.match(/<input[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || attr(t, 'id') || '?'}(${attr(t, 'type') || 'text'})`).join(', ') || 'নেই'}\nscript: ${scripts.join(', ') || 'নেই'}\nকোড থেকে:\n${apis.join('\n') || 'পাওয়া যায়নি'}\nলেখা: ${strip(page.html).slice(0, 300)}`;
     throw Object.assign(new Error('লগইন ফর্ম পাওয়া যায়নি'), { diag: hide(diag) });
   }
   const inputs = form.match(/<input[^>]*>/gi) || [];

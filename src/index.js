@@ -603,7 +603,8 @@ async function epsLogin(chatId) {
     if (c.image) await tg.sendPhoto(c.image, 'image/png', ask);
     else await tg.sendMessage(ask, { keyboard: cancelKeyboard });
   } catch (e) {
-    await tg.sendMessage(`⚠️ EPS লগইন শুরু করা যায়নি: ${tg.esc(e.message)}${e.diag ? `\n<pre>${tg.esc(e.diag)}</pre>` : ''}`);
+    if (e.diag) await sendChunks(`⚠️ EPS লগইন শুরু করা যায়নি: ${tg.esc(e.message)}\n<b>বিস্তারিত (কপি করে আমাকে দিন):</b>`, e.diag);
+    else await tg.sendMessage(`⚠️ EPS লগইন শুরু করা যায়নি: ${tg.esc(e.message)}`);
   }
 }
 
