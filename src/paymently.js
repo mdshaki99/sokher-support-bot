@@ -351,6 +351,8 @@ function rowFromJson(text, trx) {
     const html = JSON.stringify(data).replace(/\\"/g, '"').replace(/\\\//g, '/');
     return re.test(html) ? extractMatch(html, trx) : null;
   }
+  const htmlVal = Object.values(row).find((v) => typeof v === 'string' && /</.test(v) && re.test(strip(v)));
+  if (htmlVal) return extractMatch(htmlVal, trx);
   if (Array.isArray(row)) return { headers: [], cells: row.map((v) => strip(String(v ?? ''))) };
   const skip = /^(id|_id|user_id|uuid|created_by|updated_at|deleted_at|token|password|api_key|secret|device_id|sms_body_raw)$/i;
   const entries = Object.entries(row).filter(([k, v]) => !skip.test(k) && v !== null && v !== '' && typeof v !== 'object');
@@ -437,12 +439,87 @@ async function searchViaRoot(trx) {
     const m = extractMatch(r.html, trx);
     if (m) return { ...m, url: `${BASE}/admin/${rootName.replace(/^\/?(admin\/)?/, '')}?${new URLSearchParams(v)}` };
   }
+  // The Search button calls load_data_list(1): read that function and call its AJAX the same way
+  const fnAt = base.html.search(/function\s+load_data_list\s*\(/);
+  const fn = fnAt >= 0 ? base.html.slice(fnAt, fnAt + 3000) : '';
+  if (fn) {
+    const r2 = await callDataList(fn, base.html, trx).catch((e) => ({ err: e.message }));
+    if (r2?.match) return { ...r2.match, url: r2.url };
+    const ctx2 = fn.replace(/\s+/g, ' ').slice(0, 1600);
+    return { notFound: true, note: `load_data_list: ${r2?.info || r2?.err || ''}\n${ctx2}` };
+  }
   const ctx = (re, b, a, n) => [...base.html.matchAll(re)].slice(0, n).map((m) => base.html.slice(Math.max(0, m.index - b), m.index + a).replace(/\s+/g, ' '));
   return {
     notFound: true,
     note: `root "${rootName}" লোড হয়েছে (${base.html.length}b)। শেখা param: ${[...learned].join(', ') || 'নেই'}\n` +
       [...ctx(/Search invoice|type=["']search/gi, 150, 500, 1), ...ctx(/load_content\([^)]*sms-data\?|getQueryParams|\.on\(['"]click|onclick=["'][^"']*search/gi, 120, 400, 3)].join('\n'),
   };
+}
+
+function jsValue(expr, html, trx, page) {
+  const e = expr.trim();
+  const lit = e.match(/^['"`]([^'"`]*)['"`]$/);
+  if (lit) return [lit[1]];
+  if (/^\d+$/.test(e)) return [e];
+  if (/search|keyword|query/i.test(e)) return [trx];
+  if (/^page$|page\b/i.test(e) && !/per_?page|limit/i.test(e)) return ['1'];
+  if (/limit|per_?page|length/i.test(e)) return ['20'];
+  const nameSel = e.match(/name\s*=\s*\\?["']?([\w-]+)/);
+  if (nameSel) {
+    const tag = html.match(new RegExp(`<input[^>]*name=["']${nameSel[1]}["'][^>]*>`, 'i'))?.[0];
+    if (tag) return [attr(tag, 'value') || ''];
+  }
+  if (/csrf/i.test(e)) {
+    const tag = html.match(/<input[^>]*name=["'](csrf_token[\w-]*)["'][^>]*>/i)?.[0];
+    return [tag ? attr(tag, 'value') || '' : jar.get('csrf_token') || ''];
+  }
+  if (/status|tab|filter|type/i.test(e)) return ['all', '', 'All'];
+  return [''];
+}
+
+async function callDataList(fn, html, trx) {
+  const url = fn.match(/url\s*:\s*['"`]([^'"`]+)['"`]/)?.[1] || BASE + '/';
+  const type = (fn.match(/type\s*:\s*['"](\w+)['"]/)?.[1] || fn.match(/method\s*:\s*['"](\w+)['"]/)?.[1] || 'POST').toUpperCase();
+  // data: { action: "x", page: page, search: $('.search_input').val(), ... }
+  const dataBlock = fn.match(/data\s*:\s*\{([\s\S]*?)\}\s*,/)?.[1] || fn.match(/URLSearchParams\(\s*\{([\s\S]*?)\}\s*\)/)?.[1] || '';
+  const pairs = [];
+  let depth = 0, cur = '';
+  for (const ch of dataBlock) {
+    if ('([{'.includes(ch)) depth++;
+    if (')]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { pairs.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) pairs.push(cur);
+  const fields = pairs.map((p) => {
+    const i = p.indexOf(':');
+    return i < 0 ? [p.trim(), p.trim()] : [p.slice(0, i).trim().replace(/['"]/g, ''), p.slice(i + 1)];
+  }).filter(([k]) => k);
+  // also variables defined in the function: let search = $('.search_input').val();
+  const vars = Object.fromEntries([...fn.matchAll(/(?:let|const|var)\s+(\w+)\s*=\s*([^;\n]+)/g)].map((m) => [m[1], m[2]]));
+  const options = fields.map(([k, v]) => [k, jsValue(vars[v.trim()] || v, html, trx)]);
+  if (!options.some(([, v]) => v.includes(trx))) options.push(['search', [trx]]);
+  // try combinations of the uncertain (status/tab) values
+  const combos = [[]];
+  for (const [k, vals] of options) {
+    const next = [];
+    for (const c of combos) for (const v of vals) next.push([...c, [k, v]]);
+    combos.splice(0, combos.length, ...next.slice(0, 9));
+  }
+  const full = new URL(url, BASE + '/').href;
+  for (const c of combos) {
+    const body = new URLSearchParams(c).toString();
+    const r = type === 'GET'
+      ? await http(`${full}${full.includes('?') ? '&' : '?'}${body}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      : await http(full, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+    let text = r.html;
+    try { const j = JSON.parse(text); if (j && typeof j === 'object') { for (const [k, v] of Object.entries(j)) if (typeof v === 'string' && /csrf/i.test(k)) jar.set(k, v); } } catch {}
+    const m = rowFromJson(text, trx) || (text.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(text.replace(/\\"/g, '"').replace(/\\\//g, '/'), trx) : null);
+    if (m) {
+      if (!m.headers?.length) m.headers = (html.match(/<thead[\s\S]*?<\/thead>/i)?.[0].match(/<th[\s\S]*?<\/th>/gi) || []).map(strip).filter((h) => h);
+      return { match: m, url: full };
+    }
+  }
+  return { info: `${type} ${full.replace(BASE, '') || '/'} ঘর: ${options.map(([k, v]) => `${k}=${v.map((x) => (x === trx ? 'TRX' : x.length > 12 ? '…' : x)).join('|')}`).join(', ')}` };
 }
 
 function withSearch(url, trx) {

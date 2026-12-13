@@ -16,7 +16,13 @@ const server = http.createServer((req, res) => {
     if (u.pathname === "/admin/dashboard") return res.end(`<title>Paymently</title><a href="/admin/stored-data">Stored Data</a><a href="/logout">Logout</a><div class="modal">Change password <input type="password" name="new"></div>`);
     if (u.pathname === '/' && req.method === 'POST') { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
       const p = new URLSearchParams(b); const prm = JSON.parse(p.get('params') || '{}');
+      if (p.get('action') === 'sms-data-list') {
+        const ok = p.get('search') === 'BKA1B2C3D4' && p.get('status') === '' && p.get('csrf_token') === 'k9';
+        return res.end(JSON.stringify({ status: 'true', csrf_token: 'k9', html: ok ? '<tr><td>bKash</td><td>BKA1B2C3D4</td><td>BDT 620.00</td><td>Approved</td></tr>' : '<tr><td>No data</td></tr>' }));
+      }
       if (p.get('root') !== 'sms-data') return res.end('<div>404</div>');
+      if (process.env.LDL) return res.end(`<h3>SMS Datas</h3><input type="hidden" name="csrf_token_sms" value="k9"><input class="search_input" placeholder="Search invoice or phone..."><button onclick="load_data_list(1)">Search</button><table><thead><tr><th>Gateway</th><th>Transaction ID</th><th>Amount</th><th>Status</th></tr></thead><tbody id="list"></tbody></table>
+        <script>let status_filter='';function load_data_list(page){ let search = $('.search_input').val(); $.ajax({ type: 'POST', url: '/', data: {action: "sms-data-list", page: page, search: search, status: status_filter, csrf_token: $('input[name="csrf_token_sms"]').val()}, dataType:'json', success: function(r){} }); }</script>`);
       const rows = prm.search === 'BKA1B2C3D4' && prm.status === 'all' ? '<tr><td>bKash</td><td>BKA1B2C3D4</td><td>BDT 620.00</td><td>Approved</td></tr>' : '';
       res.end(`<h3>SMS Datas</h3><input placeholder="Search invoice or phone"><script>btn.onclick=()=>load_content('SMS Data','https://x/admin/sms-data?status=all&search='+v,'n')</script><table><thead><tr><th>Gateway</th><th>Transaction ID</th><th>Amount</th><th>Status</th></tr></thead>${rows}</table>`);
     }); return; }
