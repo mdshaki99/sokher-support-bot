@@ -8,6 +8,7 @@ import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as paymently from './paymently.js';
 import * as site from './site.js';
+import * as eps from './eps.js';
 import * as fmt from './format.js';
 import mammoth from 'mammoth';
 
@@ -587,6 +588,36 @@ async function balanceConfirm(q, key, action) {
   }
 }
 
+// ---------- EPS (owner answers the captcha) ----------
+async function sendChunks(title, text) {
+  const chunks = String(text).match(/[\s\S]{1,3500}/g) || ['-'];
+  await tg.sendMessage(`${title}\n<pre>${tg.esc(chunks[0])}</pre>`);
+  for (const c of chunks.slice(1)) await tg.sendMessage(`<pre>${tg.esc(c)}</pre>`);
+}
+
+async function epsLogin(chatId) {
+  try {
+    const c = await eps.startLogin();
+    adminState.set(chatId, { step: 'eps_captcha', at: Date.now() });
+    const ask = `🔐 <b>EPS লগইন</b>\nক্যাপচার উত্তর লিখে পাঠান${c.question ? `:\n\n<b>${tg.esc(c.question)}</b>` : ' (ছবিতে যা আছে)'}\n\n<i>বট নিজে ক্যাপচা সমাধান করে না — আপনার উত্তর দিয়েই লগইন করবে।</i>`;
+    if (c.image) await tg.sendPhoto(c.image, 'image/png', ask);
+    else await tg.sendMessage(ask, { keyboard: cancelKeyboard });
+  } catch (e) {
+    await tg.sendMessage(`⚠️ EPS লগইন শুরু করা যায়নি: ${tg.esc(e.message)}${e.diag ? `\n<pre>${tg.esc(e.diag)}</pre>` : ''}`);
+  }
+}
+
+async function epsAnswer(answer) {
+  const wait = await tg.sendMessage('🔐 EPS-এ লগইন করছি…', { keyboard: menuKeyboard });
+  try {
+    const r = await eps.finishLogin(answer);
+    await tg.editMessage(wait.message_id, `✅ EPS-এ লগইন হয়েছে (${tg.esc(r.title)})\n🔎 প্যানেল দেখছি…`).catch(() => {});
+    await sendChunks('🏦 <b>EPS প্যানেল</b> (এটা কপি করে আমাকে দিন)', await eps.explore());
+  } catch (e) {
+    await tg.editMessage(wait.message_id, `❌ ${tg.esc(e.message)}\nআবার চেষ্টা করতে /eps লিখুন।`).catch(() => {});
+  }
+}
+
 // ---------- TrxID check (Paymently + our own reports) ----------
 // Runs by itself after every new report: looks the TrxID up in Paymently and adds the result to the report
 async function autoPaymentlyCheck(t) {
@@ -855,6 +886,10 @@ async function onTelegramUpdate(u) {
       const added = await kb.add(kb.splitText(text));
       return tg.sendMessage(`✅ শিখে নিয়েছি (#${added.map((k) => k.id).join(', #')})। এখন থেকে বট এটা মেনে উত্তর দেবে।`, { keyboard: menuKeyboard });
     }
+    if (st.step === 'eps_captcha') {
+      adminState.delete(msg.chat.id);
+      return epsAnswer(text);
+    }
     if (st.step === 'balance_amt') {
       adminState.delete(msg.chat.id);
       return balanceAmount(st.key, st.mode, text);
@@ -935,6 +970,13 @@ async function onTelegramUpdate(u) {
       await tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
     }
     return;
+  }
+  const epsM = text.match(/^\/eps(?:@\w+)?\s*(\S*)/);
+  if (epsM) {
+    if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
+    if (epsM[1] === 'login' || !eps.isLoggedIn()) return epsLogin(msg.chat.id);
+    try { return sendChunks('🏦 <b>EPS প্যানেল</b>', await eps.explore(epsM[1])); }
+    catch (e) { if (e.needLogin) return epsLogin(msg.chat.id); return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }
   }
   const balM = text.match(/^\/balance(?:@\w+)?\s*([\s\S]*)$/);
   if (balM) return balanceStart(balM[1], msg.message_id);

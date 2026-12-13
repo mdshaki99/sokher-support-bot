@@ -1,0 +1,147 @@
+// EPS merchant panel — the OWNER solves the captcha in Telegram, the bot never solves it itself.
+// Env: EPS_URL (login page), EPS_USERNAME, EPS_PASSWORD. Read-only: only searches Partner Transaction.
+
+const LOGIN_URL = (process.env.EPS_URL || '').trim();
+const USER = (process.env.EPS_USERNAME || '').trim();
+const PASS = (process.env.EPS_PASSWORD || '').trim();
+const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Mobile Safari/537.36';
+
+let jar = new Map();
+let loggedIn = false;
+let pending = null; // { page, form, action, captchaName, question, imageUrl, at }
+let lastHome = null;
+
+export const configured = () => Boolean(LOGIN_URL && USER && PASS);
+export const isLoggedIn = () => loggedIn;
+export const waitingForCaptcha = () => Boolean(pending && Date.now() - pending.at < 10 * 60e3);
+
+const origin = () => new URL(LOGIN_URL).origin;
+function keep(res) {
+  for (const c of res.headers.getSetCookie?.() || []) {
+    const [pair] = c.split(';');
+    const i = pair.indexOf('=');
+    if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+  }
+}
+async function http(url, opts = {}, hops = 0) {
+  const res = await fetch(url, {
+    ...opts,
+    redirect: 'manual',
+    headers: { 'User-Agent': UA, Accept: 'text/html,application/json;q=0.9,*/*;q=0.8', Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), ...(opts.headers || {}) },
+    signal: AbortSignal.timeout(20000),
+  });
+  keep(res);
+  const loc = res.headers.get('location');
+  if (res.status >= 300 && res.status < 400 && loc && hops < 6) return http(new URL(loc, url).href, {}, hops + 1);
+  const type = res.headers.get('content-type') || '';
+  if (/image\//.test(type)) return { url, status: res.status, buffer: Buffer.from(await res.arrayBuffer()), type };
+  return { url, status: res.status, html: await res.text() };
+}
+
+const decode = (s) => s.replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+const strip = (h) => decode(String(h).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+const attr = (tag, name) => tag.match(new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(2).find((x) => x !== undefined);
+const titleOf = (h) => strip(h.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+const isLogin = (h, url = '') => /login|signin/i.test(url) || (/type=["']?password/i.test(h) && !/logout|sign\s*out/i.test(h));
+const hide = (t) => (PASS ? String(t).split(PASS).join('***') : String(t)).replace(/[A-Za-z0-9+/=_-]{40,}/g, '•••');
+
+/**
+ * Step 1: open the login page and find the captcha.
+ * Returns { question } (text captcha) or { image: Buffer } (picture captcha) for the owner to answer.
+ */
+export async function startLogin() {
+  if (!configured()) throw new Error('Render-এ EPS_URL, EPS_USERNAME, EPS_PASSWORD দেওয়া হয়নি');
+  jar = new Map();
+  loggedIn = false;
+  const page = await http(LOGIN_URL);
+  if (page.status >= 400) throw new Error(`লগইন পেজ খোলেনি (HTTP ${page.status})`);
+  const forms = page.html.match(/<form[\s\S]*?<\/form>/gi) || [];
+  const form = forms.find((f) => /type\s*=\s*["']?password/i.test(f));
+  if (!form) throw new Error('লগইন ফর্ম পাওয়া যায়নি');
+  const inputs = form.match(/<input[^>]*>/gi) || [];
+  // captcha input = a text/number field that isn't the username
+  const textInputs = inputs.filter((t) => /type\s*=\s*["']?(text|number|tel|email)/i.test(t) || !/type\s*=/i.test(t)).filter((t) => attr(t, 'name'));
+  const capTag = textInputs.find((t) => /captcha|answer|result|sum|math|security|verify|code/i.test(`${attr(t, 'name')} ${attr(t, 'id')} ${attr(t, 'placeholder')}`)) || textInputs[1];
+  const captchaName = capTag ? attr(capTag, 'name') : null;
+  // the question: text like "2 + 2 =" near the captcha, or an <img> captcha
+  const text = strip(form);
+  const question = text.match(/(\d+\s*[+\-x×*÷/]\s*\d+(?:\s*[+\-x×*÷/]\s*\d+)*\s*=?\s*\??)/)?.[1] || '';
+  const imgSrc = (form.match(/<img[^>]*>/gi) || []).map((t) => attr(t, 'src')).find((s) => s && /captcha|code|verify|security/i.test(s));
+  let image = null;
+  if (!question && imgSrc) {
+    const r = await http(new URL(decode(imgSrc), page.url).href);
+    image = r.buffer || null;
+  }
+  const action = new URL(decode(attr(form.match(/<form[^>]*>/i)[0], 'action') || page.url), page.url).href;
+  pending = { form, inputs, action, captchaName, question, at: Date.now(), pageUrl: page.url };
+  const diag = `লগইন পেজ: ${titleOf(page.html)} · ঘর: ${inputs.map((t) => `${attr(t, 'name') || '?'}(${attr(t, 'type') || 'text'})`).join(', ')} · ক্যাপচা ঘর: ${captchaName || 'পাওয়া যায়নি'}`;
+  if (!captchaName) throw Object.assign(new Error('ক্যাপচার ঘর চিনতে পারিনি'), { diag });
+  if (!question && !image) throw Object.assign(new Error('ক্যাপচার প্রশ্ন খুঁজে পাইনি'), { diag: diag + `\nফর্মের লেখা: ${text.slice(0, 300)}` });
+  return { question, image, diag };
+}
+
+/** Step 2: the owner's answer → submit the login form. */
+export async function finishLogin(answer) {
+  if (!pending) throw new Error('আগে লগইন শুরু করুন');
+  const p = pending;
+  pending = null;
+  const body = new URLSearchParams();
+  let userSet = false;
+  for (const t of p.inputs) {
+    const name = attr(t, 'name');
+    if (!name) continue;
+    const type = (attr(t, 'type') || 'text').toLowerCase();
+    if (name === p.captchaName) body.set(name, String(answer).trim());
+    else if (type === 'password') body.set(name, PASS);
+    else if (type === 'hidden') body.set(name, decode(attr(t, 'value') || ''));
+    else if (type === 'checkbox') body.set(name, attr(t, 'value') || 'on');
+    else if (['text', 'email', 'tel', 'number'].includes(type) && !userSet) { body.set(name, USER); userSet = true; }
+  }
+  const res = await http(p.action, { method: 'POST', body: body.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: p.pageUrl, Origin: origin() } });
+  if (isLogin(res.html, res.url)) {
+    const err = strip(res.html).match(/(invalid|wrong|incorrect|captcha|ভুল)[^.]{0,80}/i)?.[0] || '';
+    throw new Error(`লগইন হয়নি${err ? `: ${err}` : ''}`);
+  }
+  loggedIn = true;
+  lastHome = res;
+  return { title: titleOf(res.html), url: res.url };
+}
+
+async function get(url) {
+  if (!loggedIn) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  const r = await http(url);
+  if (isLogin(r.html || '', r.url)) { loggedIn = false; throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true }); }
+  return r;
+}
+
+function links(html, from) {
+  const out = [];
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    try {
+      const u = new URL(decode(m[1]), from);
+      if (u.origin !== origin() || /logout/i.test(u.pathname)) continue;
+      const label = strip(m[2]).slice(0, 30);
+      if (label) out.push([label, u.href]);
+    } catch {}
+  }
+  return out;
+}
+
+/** After login: what does the panel look like? (to build the Partner Transaction search) */
+export async function explore(path = '') {
+  const home = path ? await get(new URL(path, origin()).href) : await get(lastHome?.url || origin());
+  const ls = links(home.html, home.url);
+  let out = `🏠 ${home.url.replace(origin(), '')} "${titleOf(home.html)}"\nমেনু:\n${ls.map(([l, u]) => `${l} → ${u.replace(origin(), '')}`).join('\n').slice(0, 1500)}`;
+  const partner = path ? null : ls.find(([l, u]) => /partner/i.test(l + u));
+  const pg = partner ? await get(partner[1]) : path ? home : null;
+  if (pg) {
+    const forms = (pg.html.match(/<form[\s\S]*?<\/form>/gi) || []).map((f) => {
+      const tag = f.match(/<form[^>]*>/i)[0];
+      return `ফর্ম ${attr(tag, 'method') || 'get'} ${attr(tag, 'action') || '-'}: ${(f.match(/<(input|select)[^>]*>/gi) || []).map((t) => `${attr(t, 'name') || '?'}(${attr(t, 'type') || t.slice(1, 7)})`).join(', ')}`;
+    });
+    const heads = (pg.html.match(/<th[\s\S]*?<\/th>/gi) || []).map(strip).filter(Boolean);
+    const ajax = [...pg.html.matchAll(/(?:url\s*:|fetch\(|\$\.(?:get|post|ajax)\()\s*['"`]([^'"`]+)/g)].map((m) => m[1]).slice(0, 6);
+    out += `\n\n▶ ${partner ? partner[0] : path} (${pg.url.replace(origin(), '')}) "${titleOf(pg.html)}"\n${forms.join('\n') || 'ফর্ম নেই'}\nকলাম: ${heads.join(', ') || '-'}\nAJAX: ${ajax.join(', ') || '-'}\nলেখা: ${strip(pg.html).slice(0, 600)}`;
+  }
+  return hide(out);
+}

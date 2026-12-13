@@ -34,6 +34,12 @@ services:
         sync: false
       - key: SITE_PASSWORD
         sync: false
+      - key: EPS_URL
+        sync: false
+      - key: EPS_USERNAME
+        sync: false
+      - key: EPS_PASSWORD
+        sync: false
       - key: DATA_FILE
         value: /var/data/db.json
       - key: AI_MODEL
