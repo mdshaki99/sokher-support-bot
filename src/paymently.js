@@ -801,25 +801,45 @@ async function markUsedNow(trx) {
     id = near.match(/openEditModel\(\s*['"]?(\d+)/)?.[1] || near.match(/data-id=["'](\d+)/)?.[1];
   }
   if (id === undefined || id === null || id === '') return { ok: false, error: 'সারির ID পাওয়া যায়নি', diag: `keys: ${Object.keys(row || {}).join(',')}` };
-  // 2) read the item exactly as the edit form does
-  const info = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
-  const item = findObj(info.j, (o) => 'transaction_id' in o);
-  if (!item) return { ok: false, error: 'আইটেমের তথ্য পড়া যায়নি', diag: String(info.raw).replace(/[a-f0-9]{20,}/gi, '•••').slice(0, 600) };
-  if (String(item.transaction_id).toUpperCase() !== T) return { ok: false, error: 'TrxID মিলছে না — কিছু বদলানো হয়নি' };
-  const missing = EDIT_KEYS.filter((k) => !(k in item));
-  if (missing.length) return { ok: false, error: `ফর্মের ঘর পাওয়া যায়নি (${missing.join(', ')}) — কিছু বদলানো হয়নি`, diag: `keys: ${Object.keys(item).join(',')}` };
-  const before = String(item.status || '').toLowerCase();
+  // 2) read the item exactly as the edit form does (sms-data-info-byID → flat JSON)
+  const item = await readItem(id);
+  if (!item.ok) return { ok: false, error: item.error, diag: item.diag };
+  if (String(item.f.transaction_id).toUpperCase() !== T) return { ok: false, error: 'TrxID মিলছে না — কিছু বদলানো হয়নি' };
+  const before = item.status;
   if (before === 'used') return { ok: true, already: true, before };
   // 3) save it back with only the status changed
-  const data = { action: 'sms-data-edit', itemid: String(id) };
-  for (const k of EDIT_KEYS) data[k] = item[k] === null || item[k] === undefined ? '' : String(item[k]);
-  data.status = 'used';
+  const data = { action: 'sms-data-edit', itemid: String(id), ...item.f, status: 'used' };
   const ed = await panelPost(data);
   if (ed.j && String(ed.j.status) === 'false') return { ok: false, error: `Paymently রাজি হয়নি: ${String(ed.j.message || '').slice(0, 120)}` };
   // 4) read back to prove it
-  const check = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
-  const after = String(findObj(check.j, (o) => 'transaction_id' in o)?.status || '').toLowerCase();
+  const check = await readItem(id);
+  const after = check.ok ? check.status : '';
   return { ok: after === 'used', before, after, id: String(id), error: after === 'used' ? '' : `সেভের পর স্ট্যাটাস "${after || '?'}"` };
+}
+
+// Paymently's info answer → the exact fields the edit form sends
+// e.g. {"status":"true","device_id":"…","sender_key":"nagad","number":"019…","amount":"10.00","currency":"BDT","trx_id":"76H8VHIL",
+//       "message":"…","type":"Personal","entry_type":"automatic","istatus":"approved",…}
+async function readItem(id) {
+  const info = await panelPost({ action: 'sms-data-info-byID', ItemID: String(id) });
+  const j = info.j;
+  if (!j || String(j.status) === 'false') return { ok: false, error: 'আইটেমের তথ্য পড়া যায়নি', diag: String(info.raw).replace(/[a-f0-9]{20,}/gi, '•••').slice(0, 400) };
+  const pick = (...keys) => { for (const k of keys) if (j[k] !== undefined && j[k] !== null) return String(j[k]); return undefined; };
+  const f = {
+    device: pick('device_id', 'device'),
+    entry_type: pick('entry_type'),
+    currency: pick('currency'),
+    sender_key: pick('sender_key'),
+    message: pick('message'),
+    type: pick('type'),
+    amount: pick('amount'),
+    phone_number: pick('number', 'phone_number', 'mobileNumber'),
+    transaction_id: pick('trx_id', 'transaction_id'),
+  };
+  const status = String(pick('istatus', 'item_status') ?? '').toLowerCase();
+  const missing = Object.entries(f).filter(([, v]) => v === undefined).map(([k]) => k);
+  if (missing.length || !status) return { ok: false, error: `ফর্মের ঘর পাওয়া যায়নি (${[...missing, status ? '' : 'istatus'].filter(Boolean).join(', ')}) — কিছু বদলানো হয়নি`, diag: `keys: ${Object.keys(j).join(',')}` };
+  return { ok: true, f, status };
 }
 export function markUsed(trxRaw) {
   const trx = String(trxRaw || '').trim();

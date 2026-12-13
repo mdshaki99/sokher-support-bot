@@ -18,10 +18,10 @@ const server = http.createServer((req, res) => {
       const p = new URLSearchParams(b); const prm = JSON.parse(p.get('params') || '{}');
       if (process.env.REAL && p.get('action') === 'sms-data-info-byID') {
         if (p.get('csrf_token') !== 'k9' || p.get('ItemID') !== '5') return res.end('{"status":"false","csrf_token":"k9"}');
-        return res.end(JSON.stringify({ status: 'true', csrf_token: 'k9', response: { id: 5, device: 'd1', entry_type: 'sms', currency: 'BDT', sender_key: 'bKash', status: globalThis.pmStatus || 'approved', message: 'You have received Tk 620.00', type: 'credit', amount: '620.00', phone_number: '01345049768', transaction_id: 'BKA1B2C3D4' } }));
+        return res.end(JSON.stringify({ status: 'true', device_id: '9974782037', sender_key: 'bKash', number: '01345049768', amount: '620.00', currency: 'BDT', trx_id: 'BKA1B2C3D4', balance: '24169.00', message: 'You have received Tk 620.00', type: 'Personal', entry_type: 'automatic', istatus: globalThis.pmStatus || 'approved', reason: '--', csrf_token: 'k9' }));
       }
       if (process.env.REAL && p.get('action') === 'sms-data-edit') {
-        const all = ['device','entry_type','currency','sender_key','message','type','amount','phone_number','transaction_id'].every((k) => p.get(k));
+        const all = ['device','entry_type','currency','sender_key','message','type','amount','phone_number','transaction_id'].every((k) => p.get(k)) && p.get('device') === '9974782037' && p.get('phone_number') === '01345049768' && p.get('transaction_id') === 'BKA1B2C3D4';
         globalThis.lastEdit = Object.fromEntries(p);
         if (all && p.get('itemid') === '5' && p.get('message') === 'You have received Tk 620.00') globalThis.pmStatus = p.get('status');
         return res.end('{"status":"true","csrf_token":"k9"}');
