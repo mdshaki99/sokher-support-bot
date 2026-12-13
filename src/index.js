@@ -692,7 +692,8 @@ const tk = (n) => `${Number(n).toFixed(2)} টাকা`;
 async function balanceStart(arg, chatMsgId, opts = {}) {
   const only = String(arg || '').trim().match(/^(\S+)$/);
   if (only) return balanceLookup(only[1], opts);
-  const m = String(arg || '').trim().match(/^(\S+)\s+([+-]?\d+(?:\.\d{1,2})?)(?:\s+([A-Za-z0-9-]{5,40}))?$/);
+  const m = String(arg || '').trim().replace(/\s+/g, ' ')
+    .match(/^(\S+) ([+-]?\d+(?:\.\d{1,2})?)(?: (?:(?:trx\s?id|trxid|trx|tx\s?id|txn)\s?[:=#-]?\s?)?([A-Za-z0-9-]{5,40}))?$/i);
   if (!m) return tg.sendMessage('লিখুন এভাবে:\n<code>151203 500</code> → ব্যালেন্স ঠিক ৫০০ করবে\n<code>151203 +500</code> → ৫০০ যোগ করবে\n<code>151203 -100</code> → ১০০ কমাবে\n<code>151203 +500 BKA1B2C3D4</code> → ৫০০ যোগ করে ওই TrxID Paymently-তে Used করবে\n(পিনের জায়গায় Gmail দিলেও হবে)', { replyTo: chatMsgId });
   if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
   const [, term, amt, trxTyped] = m;
