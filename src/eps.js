@@ -255,6 +255,11 @@ function appHash(js, data) {
   return { value: hex ? mac.toString('hex') : mac.toString('base64'), info: `HMAC-SHA${bits} ${hex ? 'hex' : 'base64'}` };
 }
 
+function defaultHashKey(js) {
+  return js.match(/generateHash\(\s*[\w$]+\s*=\s*"[^"]*"\s*,\s*[\w$]+\s*=\s*"([^"]+)"/)?.[1] ||
+    js.match(/generateHash\([^,()]+,\s*["'`]([^"'`]+)["'`]\)/)?.[1] || 'HashSecretKeygoeshere';
+}
+
 function hmac(js, data, key) {
   const at = js.indexOf('generateHash(');
   const code = at >= 0 ? js.slice(at, at + 1200) : '';
@@ -321,42 +326,41 @@ export async function apiExplore() {
 
 
 // ---------------- Partner Transaction search (bKash/Nagad TrxID → EPS transaction) ----------------
-// Read the app's own search request: the object with partnerTransactionId and the API call right after it
-function searchRecipe(js) {
-  const idx = js.indexOf('partnerTransactionId:this.');
-  if (idx < 0) return null;
-  // find the start of the object literal that holds it
-  let start = -1;
-  for (let i = idx; i > idx - 3000 && i > 0; i--) {
-    if (js[i] === '{' && /[=(,:]\s*$/.test(js.slice(i - 3, i)) && /^\{[\w$]+:/.test(js.slice(i, i + 40))) {
-      // make sure partnerTransactionId is inside this object (depth check)
-      let d = 0, j = i, inside = false;
-      for (; j < idx + 3000; j++) { if (js[j] === '{') d++; if (js[j] === '}') { d--; if (d === 0) break; } if (j === idx && d === 1) inside = true; }
-      if (inside) { start = i; break; }
-    }
-  }
-  if (start < 0) return null;
+// Read the app's own search request, anchored on the SearchTransactionHistory call:
+//   let t={...partnerTransactionId:...};this.http.generateHash(<data>).then(n=>{this.http.Post(`TransectionHistory/SearchTransactionHistory?pageNumber=${..}&UserId=${..}`,t,n)
+function parseObject(js, start) {
   let d = 0, end = start;
-  for (; end < start + 4000; end++) { if (js[end] === '{') d++; if (js[end] === '}') { d--; if (d === 0) break; } }
+  for (; end < start + 5000; end++) { if (js[end] === '{') d++; if (js[end] === '}') { d--; if (d === 0) break; } }
   const obj = js.slice(start, end + 1);
-  // top-level keys and their source expressions
-  const keys = [];
+  const parts = [];
   let depth = 0, cur = '';
   for (const ch of obj.slice(1, -1)) {
     if ('({['.includes(ch)) depth++;
     if (')}]'.includes(ch)) depth--;
-    if (ch === ',' && depth === 0) { keys.push(cur); cur = ''; } else cur += ch;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
   }
-  if (cur) keys.push(cur);
-  const fields = keys.map((k) => { const i = k.indexOf(':'); return [k.slice(0, i).trim(), k.slice(i + 1).trim()]; }).filter(([k]) => /^[\w$]+$/.test(k));
-  const after = js.slice(end, end + 8000);
-  // literal API paths after the object (skip exports/graphs), then any TransectionHistory path in the whole app
-  const isSearch = (p) => !/export|graph|dashboard|pdf|csv|download|refund/i.test(p);
-  const afterPaths = [...after.matchAll(/["'`]((?:TransectionHistory|TransactionHistory|Transaction|Transection)[\w/-]*)(?:\?|["'`])/g)].map((m) => m[1]).filter(isSearch);
+  if (cur) parts.push(cur);
+  return parts.map((k) => { const i = k.indexOf(':'); return [k.slice(0, i).trim(), k.slice(i + 1).trim()]; }).filter(([k]) => /^[\w$]+$/.test(k));
+}
+
+function searchRecipe(js) {
   const allPaths = [...new Set([...js.matchAll(/["'`]((?:TransectionHistory|TransactionHistory)\/[\w/-]+)/g)].map((m) => m[1]))];
-  const call = after.match(/\.(Post|Get|post|get|FromData)\(\s*["'`]([\w/-]+)["'`]/);
-  const path = (call && isSearch(call[2]) ? call[2] : null) || afterPaths[0] || allPaths.find(isSearch);
-  return { fields, path, allPaths, obj: obj.slice(0, 300), callCtx: after.slice(0, 400).replace(/\s+/g, ' ') };
+  const at = js.indexOf('TransectionHistory/SearchTransactionHistory');
+  if (at < 0) return { allPaths };
+  // URL template (with ${...} parts) up to the closing quote/backtick
+  const tpl = js.slice(at).match(/^[^`"']+/)[0];
+  // hash data: the generateHash(...) right before the call
+  const bStart = Math.max(0, at - 1500);
+  const before = js.slice(bStart, at);
+  const hashArg = [...before.matchAll(/generateHash\(([^)]*\)?)\)/g)].at(-1)?.[1] || '';
+  // the request object: last "={" object before the generateHash call that contains partnerTransactionId
+  const ghAt = before.lastIndexOf('generateHash(') >= 0 ? bStart + before.lastIndexOf('generateHash(') : at;
+  let objStart = -1;
+  for (let i = ghAt; i > ghAt - 5000 && i > 0; i--) {
+    if (js[i] === '{' && /[=(]\s*$/.test(js.slice(i - 2, i)) && js.slice(i, ghAt).includes('partnerTransactionId:')) { objStart = i; break; }
+  }
+  const fields = objStart > 0 ? parseObject(js, objStart) : [];
+  return { fields, path: tpl, hashArg, allPaths, obj: objStart > 0 ? js.slice(objStart, objStart + 300) : '', callCtx: js.slice(at - 300, at + 200).replace(/\s+/g, ' ') };
 }
 
 function fillValue(key, expr, trx) {
@@ -394,9 +398,16 @@ export async function partnerSearch(trx) {
   const rec = searchRecipe(api.js || '');
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
-  const url = api.base + rec.path;
+  const u = api.user || {};
+  const PAGE = 1, SIZE = 50;
+  const tplVal = (expr) => (/page(Index|Number|No)?\b/i.test(expr) && !/size/i.test(expr) ? PAGE : /size|rows|limit|take/i.test(expr) ? SIZE : /userId/i.test(expr) ? u.userId : /merchantId/i.test(expr) ? u.merchantId : '');
+  const path = rec.path.replace(/\$\{([^}]*)\}/g, (_, e) => encodeURIComponent(tplVal(e) ?? ''));
+  const url = api.base + path;
+  // the app hashes e.g. this.pageIndex.toString() → "1"
+  const hashData = /page/i.test(rec.hashArg) ? String(PAGE) : /userId/i.test(rec.hashArg) ? u.userId : /merchantId/i.test(rec.hashArg) ? u.merchantId : rec.hashArg ? null : 'Default Payload';
   let r;
-  const hc = hashCandidates(api.js || '', rec.path, body);
+  const hc = hashCandidates(api.js || '', 'TransectionHistory/SearchTransactionHistory', body);
+  if (hashData != null) hc.list.unshift({ label: `app: ${rec.hashArg || 'default'}`, data: String(hashData), value: hmac(api.js || '', hashData, defaultHashKey(api.js || '')) });
   let hi = 0;
   api.searchHash = api.searchHash ?? null; // remember which one worked
   const hashNow = () => api.searchHash || hc.list[hi]?.value || api.hash || '';
@@ -430,7 +441,7 @@ export async function partnerSearch(trx) {
   }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
-  const diag = softHide(`সব TransectionHistory: ${rec.allPaths.join(', ')}\nAPI: POST ${rec.path} → ${r.status}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
+  const diag = softHide(`API: POST ${path} → ${r.status}\nhash: ${rec.hashArg || '-'}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
   if (!row) return { found: false, diag };
   const pick = Object.entries(row).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object');
   return { found: true, row, fields: pick, diag };
