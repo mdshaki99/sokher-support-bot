@@ -3,7 +3,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES, extractKnowledge, testAnswers } from './ai.js';
+import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as paymently from './paymently.js';
@@ -332,8 +332,10 @@ async function handleParts(waId, parts) {
   // Admin asked for more info → forward straight to Telegram under that report.
   const waiting = convo.awaitingInfoFor && store.getTicket(convo.awaitingInfoFor);
   if (waiting && waiting.status === 'need_info') {
-    const head = `📩 <b>${waiting.ref}</b> · ${tg.esc(convo.name || '')} (${waLink(waId)}) নতুন তথ্য দিয়েছে:`;
-    const m = await tg.sendMessage(`${head}\n${tg.esc(texts.join('\n') || '(শুধু ছবি)')}`, { replyTo: waiting.tgMainId });
+    const m = await tg.sendMessage(fmt.card(`📩 <b>নতুন তথ্য · ${waiting.ref}</b>`,
+      `👤 ${tg.esc(convo.name || '')} · ${waLink(waId)}`,
+      ['💬 কাস্টমার লিখেছে', tg.esc(texts.join('\n') || '(শুধু ছবি)')],
+      '<i>🔎 TrxID থাকলে বট নিজে চেক করে নিচে জানাবে</i>'), { replyTo: waiting.tgMainId });
     waiting.tgMessageIds.push(m.message_id);
     store.mapTg(m.message_id, waId);
     for (const id of imageIds) {
@@ -346,6 +348,7 @@ async function handleParts(waId, parts) {
       convo.lastAck = Date.now();
       await sendAs(waId, 'ধন্যবাদ! আপনার তথ্য সাপোর্ট টিমের কাছে পাঠানো হয়েছে। তারা চেক করে জানাবে। ⏳');
     }
+    autoInfoCheck(waiting, texts, imageIds).catch((e) => console.error('[info check]', e.message));
     return;
   }
 
@@ -716,14 +719,38 @@ async function autoPaymentlyCheck(t) {
   return finishAuto(t, line, warn, parts, ch);
 }
 
+// New info on a report (after ❓ আরও তথ্য): find TrxIDs in the text/screenshot and check them by itself
+async function autoInfoCheck(t, texts, imageIds) {
+  if (!paymently.configured() && !eps.configured()) return;
+  const text = texts.join('\n');
+  const fromText = [...text.matchAll(/\b(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{8,20}\b/gi)].map((m) => m[0].toUpperCase());
+  let info = { trx_ids: [], payment_channel: 'unknown' };
+  if (imageIds.length) {
+    const imgs = [];
+    for (const id of imageIds.slice(0, 3)) { try { const img = await getImage(id); if (img.buffer.length < 4.5e6) imgs.push(img); } catch {} }
+    if (imgs.length) info = await readPayment(imgs, text).catch(() => info);
+  }
+  const already = new Set([String(t.trx_id || '').toUpperCase(), ...(t.extraTrx || [])]);
+  const trxs = [...new Set([...(info.trx_ids || []).map((x) => String(x).trim().toUpperCase()), ...fromText])].filter((x) => x && !already.has(x)).slice(0, 2);
+  if (!trxs.length) return;
+  store.updateTicket(t.ref, { extraTrx: [...(t.extraTrx || []), ...trxs], ...(info.amount && !t.amount ? { amount: info.amount } : {}) });
+  for (const trx of trxs) {
+    // same routing as a new report, but posted as its own card under the report
+    await autoPaymentlyCheck({ ...store.getTicket(t.ref), trx_id: trx, payment_channel: info.payment_channel || t.payment_channel, _extra: true });
+  }
+}
+
 async function finishAuto(t, line, warn, parts, ch) {
   const chTxt = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '❔ পেমেন্টের ধরন বোঝা যায়নি' }[ch] || '';
-  store.updateTicket(t.ref, { pm: line || '—', pmWarn: warn });
+  if (t._extra) {
+    const cur = store.getTicket(t.ref) || t;
+    store.updateTicket(t.ref, { pm: `${cur.pm && cur.pm !== '—' ? cur.pm + '\n' : ''}➕ ${t.trx_id}: ${line || '—'}`, pmWarn: [cur.pmWarn, warn].filter(Boolean).join('\n') });
+  } else store.updateTicket(t.ref, { pm: line || '—', pmWarn: warn });
   const fresh = store.getTicket(t.ref) || t;
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
   if (!parts.length) return;
   const needEps = parts.some((p) => p.includes('লগইন নেই'));
-  const m = await tg.sendMessage(fmt.card(`🔎 <b>অটো চেক</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts),
+  const m = await tg.sendMessage(fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts),
     { replyTo: fresh.tgMainId, buttons: needEps ? [[{ text: '🏦 EPS চেক করুন', callback_data: `e:${t.ref}`, style: 'success' }]] : undefined });
   if (m?.message_id) store.mapTg(m.message_id, t.wa);
 }

@@ -300,3 +300,32 @@ export async function testAnswers(questions, extra) {
   }
   return out;
 }
+
+// Read payment details from a screenshot (for info the customer sends later)
+export async function readPayment(images, text = '') {
+  const content = [
+    ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mime.split(';')[0], data: img.buffer.toString('base64') } })),
+    { type: 'text', text: `কাস্টমারের লেখা: ${text || '(নেই)'}\nছবি/লেখা থেকে পেমেন্টের তথ্য বের করো।` },
+  ];
+  const res = await client.messages.create({
+    model: config.ai.model,
+    max_tokens: 800,
+    tools: [{
+      name: 'payment',
+      description: 'Payment details found',
+      input_schema: {
+        type: 'object',
+        properties: {
+          trx_ids: { type: 'array', items: { type: 'string' }, description: 'bKash/Nagad/Rocket/EPS transaction IDs exactly as written' },
+          amount: { type: 'string' },
+          sender_number: { type: 'string' },
+          payment_channel: { type: 'string', enum: ['eps_merchant', 'send_money', 'unknown'], description: 'eps_merchant if paid to a company/merchant (e.g. "Optimum Payment Service", EPS); send_money if Send Money/Cash In to a personal number; else unknown' },
+        },
+        required: ['trx_ids', 'payment_channel'],
+      },
+    }],
+    tool_choice: { type: 'tool', name: 'payment' },
+    messages: [{ role: 'user', content }],
+  });
+  return res.content.find((b) => b.type === 'tool_use')?.input || { trx_ids: [], payment_channel: 'unknown' };
+}
