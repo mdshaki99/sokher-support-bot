@@ -311,11 +311,35 @@ function toolHandlers(convo) {
         const u = users[0];
         const list = (await site.orders({ search: u.name }).catch(() => [])).filter((o) => !o.User || o.User === u.name).slice(0, 3);
         if (!list.length) return { ok: true, message: 'এই অ্যাকাউন্টে সাম্প্রতিক কোনো অর্ডার পাওয়া যায়নি।' };
-        return { ok: true, account: u.name, orders: list.map((o) => ({ id: o._id || o.ID, product: o.Variation || o.Product, amount: o.Amount, status: o.Status })) };
+        const orders = list.map((o) => ({ id: o._id || o.ID, product: o.Variation || o.Product, amount: o.Amount, status: o.Status }));
+        // for orders that are not done, read WHY (Bot Processing Results on the order page)
+        for (const o of orders.filter((x) => !/complete/i.test(x.status || '')).slice(0, 2)) {
+          const d = await site.order(o.id).catch(() => null);
+          if (!d) continue;
+          if (d.failureReason) o.problem = d.failureReason;
+          if (d.note) o.problem_note = d.note;
+          const acc = (d.fields || []).filter(([k]) => /player|uid|game\s*id|account|name|server/i.test(k)).slice(0, 4);
+          if (acc.length) o.customer_gave = Object.fromEntries(acc);
+        }
+        const hasProblem = orders.some((o) => o.problem || o.problem_note);
+        return { ok: true, account: u.name, orders,
+          how_to_answer: hasProblem
+            ? 'অর্ডারে সমস্যা আছে (problem/problem_note)। ইংরেজি/টেকনিক্যাল লেখা কপি করবে না — সহজ বাংলায় ১-২ লাইনে কাস্টমারকে বোঝাবে কী সমস্যা আর তাকে কী করতে হবে। যেমন Invalid Player ID হলে: "আপনার দেওয়া Player ID (UID) সঠিক নয়, তাই অর্ডারটি আটকে আছে। ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID (৭-১৬ সংখ্যার) পাঠান।" customer_gave-এ তার দেওয়া তথ্য থাকলে সেটাও উল্লেখ করবে। "bot", "voucher", "stock", "refund the box" জাতীয় ভেতরের কথা বলবে না। কাস্টমার সঠিক তথ্য দিলে order_fix টুল কল করবে।'
+            : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।' };
       } catch (e) {
         console.error('[check_order]', e.message);
         return { ok: false, message: 'এখন অর্ডার দেখা যাচ্ছে না — কাস্টমারকে বলো একটু পর আবার জিজ্ঞেস করতে।' };
       }
+    },
+    async order_fix(input) {
+      const id = String(input.order_id || '').replace(/\D/g, '');
+      const m = await tg.sendMessage(fmt.card(`🛠 <b>অর্ডার ঠিক করার তথ্য</b>${id ? ` · #${id}` : ''}`,
+        `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
+        fmt.fields([['Support pin', input.support_pin], ['সমস্যা', input.problem], ['কাস্টমারের নতুন তথ্য', input.new_info]]),
+        '<i>প্যানেলে অর্ডারে তথ্যটা ঠিক করে Retry দিন, অথবা Cancel &amp; Refund।</i>'),
+        { buttons: id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] : undefined }).catch(() => null);
+      if (m?.message_id) store.mapTg(m.message_id, convo.wa);
+      return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
     async send_video(input) {
       try { await sendVideoTo(convo.wa, input.title); return { ok: true, message: 'ভিডিও পাঠানো হয়েছে। এক লাইনে বলো ভিডিওটা দেখতে।' }; }
@@ -1252,7 +1276,8 @@ async function siteTrxText(trx) {
 // Only the order that belongs to this TrxID
 function orderSection(o, row) {
   const pairs = [['Status', o.status || row?.Status], ['Product', row?.Variation || row?.Product], ['Amount', o.amount || row?.Amount], ['Created', o.date], ...o.fields];
-  return [`🧾 অর্ডার #${tg.esc(o.id)}`, fmt.fields(pairs)];
+  const prob = [o.failureReason && `❗ <b>সমস্যা:</b> ${tg.esc(o.failureReason)}`, o.note && `📝 ${tg.esc(o.note)}`].filter(Boolean).join('\n');
+  return [`🧾 অর্ডার #${tg.esc(o.id)}`, fmt.fields(pairs) + (prob ? `\n${prob}` : '')];
 }
 async function orderByTrxText(trx) {
   const r = await site.orderByTrx(trx);

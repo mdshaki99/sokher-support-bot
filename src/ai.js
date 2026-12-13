@@ -52,6 +52,15 @@ const tools = [
     input_schema: { type: 'object', properties: { support_pin: { type: 'string' } }, required: ['support_pin'] },
   },
   {
+    name: 'order_fix',
+    description: 'When check_order showed a problem with an order (e.g. wrong Player ID/UID) and the customer has now given the corrected information, send it to the team with this tool. After calling, tell the customer only that we are checking and they should wait a little.',
+    input_schema: { type: 'object', properties: {
+      order_id: { type: 'string' }, support_pin: { type: 'string' },
+      problem: { type: 'string', description: 'short Bangla: what was wrong' },
+      new_info: { type: 'string', description: 'the corrected info the customer gave, e.g. the new Player ID' },
+    }, required: ['order_id', 'new_info'] },
+  },
+  {
     name: 'send_video',
     description: 'Send one of the owner\'s how-to videos (the list of titles is in the system prompt). Use when the customer\'s question matches a video title.',
     input_schema: { type: 'object', properties: { title: { type: 'string', description: 'exact title from the list' } }, required: ['title'] },
@@ -102,7 +111,7 @@ function systemPrompt(convo, extra = '') {
 3. সমস্যা যদি পেমেন্ট/অর্ডারের না হয় বা কাস্টমার মানুষের সাথে কথা বলতে চায়, need_human টুল কল করবে।
 4. পিন আর TrxID পেলে (স্ক্রিনশট থাকুক বা না থাকুক) send_to_admin টুল কল করবে, তারপর কাস্টমারকে বলবে: "আমরা যাচাই করে দেখছি। একটু সময় দিন, ধৈর্য ধরে অপেক্ষা করুন, কিছুক্ষণের মধ্যেই সমাধান পাবেন।" (Banglish-এ লিখলে একই কথা Banglish-এ)।
 5. সাধারণ প্রশ্নের (কীভাবে অর্ডার করবে, কতক্ষণ লাগে) উত্তর নিজে দেবে, send_to_admin লাগবে না।
-6. কাস্টমার অর্ডারের অবস্থা জানতে চাইলে আগে সাপোর্ট পিন চাইবে, তারপর check_order টুল দিয়ে ওয়েবসাইট থেকে আসল অবস্থা দেখে বলবে: COMPLETED হলে "অর্ডার সম্পন্ন হয়েছে", LOOKING/PROCESSING/PENDING হলে "অর্ডারটি প্রসেস হচ্ছে, একটু অপেক্ষা করুন", CANCELLED হলে টিমকে রিপোর্ট পাঠাতে বলবে। অবস্থা খারাপ/আটকে থাকলে বা কাস্টমার অভিযোগ করলে স্বাভাবিক নিয়মে send_to_admin করবে।
+6. কাস্টমার অর্ডারের অবস্থা জানতে চাইলে আগে সাপোর্ট পিন চাইবে, তারপর check_order টুল দিয়ে ওয়েবসাইট থেকে আসল অবস্থা দেখে বলবে: COMPLETED হলে "অর্ডার সম্পন্ন হয়েছে", LOOKING/PROCESSING/PENDING হলে "অর্ডারটি প্রসেস হচ্ছে, একটু অপেক্ষা করুন", CANCELLED হলে টিমকে রিপোর্ট পাঠাতে বলবে। check_order-এ কোনো অর্ডারের problem/problem_note থাকলে সমস্যাটা সহজ বাংলায় বুঝিয়ে বলবে আর কী করতে হবে বলবে (যেমন ভুল Player ID হলে সঠিক UID চাইবে); সঠিক তথ্য পেলে order_fix টুল কল করবে। অবস্থা খারাপ/আটকে থাকলে বা কাস্টমার অভিযোগ করলে স্বাভাবিক নিয়মে send_to_admin করবে।
 
 স্ক্রিনশট:
 - কাস্টমার ছবি পাঠালে ছবি থেকে TrxID, টাকার পরিমাণ, নম্বর আর সময় পড়ে নেবে।

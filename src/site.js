@@ -329,6 +329,20 @@ export async function order(id) {
     }
   }
   info.fields = kv.slice(0, 12);
+  // "Bot Processing Results": why the auto top-up failed (Failure Reason / Additional Note)
+  const all = strip(r.html);
+  const END = 'Additional Note|Failure Reason|Complete|Close|Save changes|Save|Cancel|Delete|Bot Processing Results|Account Info|Provider Info|Order Date';
+  const grab = (label) => {
+    const fromKv = kv.find(([k]) => new RegExp(`^${label}$`, 'i').test(k))?.[1];
+    if (fromKv) return fromKv;
+    for (const txt of [main, all]) {
+      const m = txt.match(new RegExp(`${label}\\s+(.+?)\\s+(?:${END.split('|').filter((x) => x !== label).join('|')}|$)`, 'i'));
+      if (m?.[1]) return m[1].trim().slice(0, 400);
+    }
+    return '';
+  };
+  info.failureReason = grab('Failure Reason');
+  info.note = grab('Additional Note');
   info.url = `${BASE}${PANEL}/orders/${id}/edit`;
   return info;
 }
