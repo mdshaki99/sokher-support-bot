@@ -289,6 +289,7 @@ async function searchWithForm(page, trx) {
 }
 
 // ----- Pages that load their table with JavaScript (AJAX / DataTables) -----
+let lastJs = '';
 async function ajaxEndpoints(page) {
   const sources = [page.html];
   const srcs = [...page.html.matchAll(/<script[^>]+src\s*=\s*["']([^"']+)["']/gi)].map((m) => new URL(m[1], page.url))
@@ -309,7 +310,15 @@ async function ajaxEndpoints(page) {
       } catch {}
     }
   }
+  lastJs = sources.join('\n');
   return [...new Set(out)].slice(0, 15);
+}
+
+function jsContext(endpoint) {
+  const path = new URL(endpoint).pathname.replace(/^\//, '');
+  const i = lastJs.indexOf(path);
+  if (i < 0) return '';
+  return lastJs.slice(Math.max(0, i - 300), i + 500).replace(/\s+/g, ' ');
 }
 
 function findInJson(node, re, path = []) {
@@ -352,6 +361,7 @@ async function searchViaAjax(page, trx) {
     { q: trx, keyword: trx },
   ];
   const tried = [];
+  const samples = {};
   for (const ep of endpoints) {
     for (const v of variants) {
       const qs = new URLSearchParams(v).toString();
@@ -363,12 +373,15 @@ async function searchViaAjax(page, trx) {
         const r = await req().catch(() => null);
         if (!r || r.status >= 400) continue;
         tried.push(`${ep.replace(BASE, '')} ${r.status}`);
+        if (!samples[ep]) samples[ep] = `${r.status} ${r.html.length}b: ${strip(r.html).slice(0, 200)}`;
         const m = rowFromJson(r.html, trx) || (r.html.toLowerCase().includes(trx.toLowerCase()) ? extractMatch(r.html, trx) : null);
         if (m) return { ...m, url: ep };
       }
     }
   }
-  return { notFound: true, endpoints, tried: [...new Set(tried)] };
+  const detail = endpoints.filter((e) => !/brand-setting|api-setting/.test(e)).slice(0, 2)
+    .map((e) => `▶ ${e.replace(BASE, '')}\nউত্তর: ${samples[e] || '-'}\nJS: ${jsContext(e)}`).join('\n');
+  return { notFound: true, endpoints, tried: [...new Set(tried)], detail };
 }
 
 function withSearch(url, trx) {
@@ -449,7 +462,7 @@ export async function lookup(trxRaw) {
           if (/stor|sms|data|transaction|payment/i.test(list)) {
             const aj = await searchViaAjax(page, trx).catch((e) => ({ notFound: true, endpoints: [], tried: [e.message] }));
             if (!aj.notFound) { lastListPage = list; return { ok: true, found: true, url: aj.url, headers: aj.headers, cells: aj.cells, mark: guessStatus(aj.cells.join(' ')) }; }
-            ajaxNotes.push(`${list.replace(BASE, '')}: API ${aj.endpoints.map((e) => e.replace(BASE, '')).join(', ') || 'নেই'} | চেষ্টা ${aj.tried.join(', ') || '-'}`);
+            if (!ajaxNotes.length) ajaxNotes.push(`${list.replace(BASE, '')}: API ${aj.endpoints.map((e) => e.replace(BASE, '')).join(', ') || 'নেই'}\n${aj.detail || ''}`);
           }
         }
         for (const url of withSearch(list, trx)) {
@@ -484,7 +497,7 @@ export function formatResult(trx, r, esc) {
   if (!r.found) {
     return `${head}\n❌ <b>Paymently-তে এই TrxID পাওয়া যায়নি</b>` +
       (r.tried?.length ? `\n<i>দেখা হয়েছে: ${r.tried.map((u) => esc(u.replace(BASE, '') || '/')).join(', ')}</i>` : '') +
-      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.slice(0, 2500))}</pre>` : '');
+      (r.diag ? `\n\n<b>বিস্তারিত (আমাকে স্ক্রিনশট দিন):</b>\n<pre>${esc(r.diag.replace(/[a-f0-9]{16,}/gi, '•••').slice(0, 3000))}</pre>` : '');
   }
   const lines = r.cells
     .map((c, i) => [r.headers[i] || '', c])
