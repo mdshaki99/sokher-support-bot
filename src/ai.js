@@ -29,6 +29,11 @@ const tools = [
         problem: { type: 'string', description: 'ONE short Bangla sentence describing the problem for the admin (max ~15 words)' },
         amount: { type: 'string', description: 'Amount in taka, if known (from screenshot or customer)' },
         payment_method: { type: 'string', description: 'bKash / Nagad / Rocket etc., if known' },
+        payment_channel: {
+          type: 'string',
+          enum: ['eps_merchant', 'send_money', 'unknown'],
+          description: 'How the money was paid, from the screenshot/customer: "eps_merchant" if it was a merchant/gateway PAYMENT (recipient is a company like "Optimum Payment Service", "EPS", "Easy Payment", any merchant/store name, or the type says Payment/Merchant Pay); "send_money" if it was Send Money / Cash In to a personal phone number; "unknown" if not clear.',
+        },
         sender_number: { type: 'string', description: 'Number money was sent from, if known' },
         order_id: { type: 'string', description: 'Order ID, if the customer gave one' },
         game_uid: { type: 'string', description: 'Free Fire UID, if given' },
@@ -86,6 +91,7 @@ function systemPrompt(convo, extra = '') {
 স্ক্রিনশট:
 - কাস্টমার ছবি পাঠালে ছবি থেকে TrxID, টাকার পরিমাণ, নম্বর আর সময় পড়ে নেবে।
 - কাস্টমারের লেখা TrxID আর ছবির TrxID না মিললে ভদ্রভাবে আবার নিশ্চিত হয়ে নেবে, আর screenshot_check-এ সেটা লিখবে।
+- ছবিতে টাকা কাকে গেছে দেখবে: কোনো কোম্পানি/মার্চেন্টকে "Payment" (যেমন "Optimum Payment Service", EPS, কোনো স্টোরের নাম) হলে payment_channel="eps_merchant"; কোনো ব্যক্তিগত নম্বরে Send Money/Cash In হলে "send_money"; বোঝা না গেলে "unknown"।
 - ছবিটি টাকা পাঠানোর স্ক্রিনশট না হলে (অন্য কিছুর ছবি হলে) সঠিক স্ক্রিনশট চাইবে।
 
 কঠোর নিয়ম:

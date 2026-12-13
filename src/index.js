@@ -69,7 +69,7 @@ function reportText(t) {
         line('মেথড', t.payment_method) +
         line('পাঠানো নম্বর', t.sender_number, true)
     ) +
-    (t.pm ? section('🏦 Paymently চেক (অটো)', `${tg.esc(t.pm)}\n${t.pmWarn ? `<b>${tg.esc(t.pmWarn)}</b>\n` : ''}`) : '') +
+    (t.pm ? section(`🔎 অটো চেক${t.payment_channel === 'eps_merchant' ? ' (EPS)' : t.payment_channel === 'send_money' ? ' (Send Money)' : ''}`, `${tg.esc(t.pm)}\n${t.pmWarn ? `<b>${tg.esc(t.pmWarn)}</b>\n` : ''}`) : '') +
     section('📦 অর্ডার', line('অর্ডার আইডি', t.order_id, true) + line('গেম UID', t.game_uid, true)) +
     section('📂 ধরন', `${tg.esc(CATEGORIES[t.category] || t.category)}\n`) +
     section('📝 সমস্যা', `${tg.esc(t.problem)}\n`) +
@@ -690,15 +690,48 @@ async function epsAnswer(answer) {
 
 // ---------- TrxID check (Paymently + our own reports) ----------
 // Runs by itself after every new report: looks the TrxID up in Paymently and adds the result to the report
+// Runs by itself after every new report.
+//   eps_merchant (paid through EPS, e.g. "Optimum Payment Service") → EPS only
+//   send_money (bKash/Nagad/Rocket Send Money)                      → Paymently only
+//   unknown                                                         → Paymently, then EPS if not found
 async function autoPaymentlyCheck(t) {
-  if (!paymently.configured() || !t.trx_id) return;
-  const r = await paymently.lookup(t.trx_id);
-  const sm = paymently.summary(r, t);
-  store.updateTicket(t.ref, { pm: sm.line, pmWarn: sm.warn });
+  if (!t.trx_id || (!paymently.configured() && !eps.configured())) return;
+  const ch = t.payment_channel || 'unknown';
+  const parts = [];
+  let line = '', warn = '';
+  if (ch !== 'eps_merchant' && paymently.configured()) {
+    const r = await paymently.lookup(t.trx_id);
+    const sm = paymently.summary(r, t);
+    line = sm.line; warn = sm.warn;
+    parts.push(paymently.formatResult(t.trx_id, r, tg.esc, true) + (sm.warn ? `\n<b>${tg.esc(sm.warn)}</b>` : ''));
+    if (ch === 'send_money' || (r.ok && r.found)) return finishAuto(t, line, warn, parts, ch);
+  }
+  // EPS
+  if (eps.configured()) {
+    if (!eps.isLoggedIn()) {
+      parts.push('<b>🏦 EPS</b>\n🔐 EPS-এ লগইন নেই — চেক করতে নিচের বাটন চাপুন');
+      if (!line) line = '🔐 EPS চেক বাকি (লগইন নেই)';
+    } else {
+      const ep = await epsShort(t.trx_id);
+      if (ep) parts.push(ep);
+      const found = /✅/.test(ep);
+      const epsLine = found ? `✅ EPS-এ পাওয়া গেছে` : '❌ EPS-এ নেই';
+      line = line ? `${line} · ${epsLine}` : epsLine;
+      if (!found && ch === 'eps_merchant') warn = [warn, '❌ EPS পেমেন্ট বলছে, কিন্তু EPS-এ TrxID নেই'].filter(Boolean).join('\n');
+    }
+  }
+  return finishAuto(t, line, warn, parts, ch);
+}
+
+async function finishAuto(t, line, warn, parts, ch) {
+  const chTxt = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '❔ পেমেন্টের ধরন বোঝা যায়নি' }[ch] || '';
+  store.updateTicket(t.ref, { pm: line || '—', pmWarn: warn });
   const fresh = store.getTicket(t.ref) || t;
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
-  const ep = await epsShort(t.trx_id);
-  const m = await tg.sendMessage(`${paymently.formatResult(t.trx_id, r, tg.esc)}${sm.warn ? `\n\n<b>${tg.esc(sm.warn)}</b>` : ''}${ep ? `\n\n${ep}` : ''}`, { replyTo: fresh.tgMainId });
+  if (!parts.length) return;
+  const needEps = parts.some((p) => p.includes('লগইন নেই'));
+  const m = await tg.sendMessage(fmt.card(`🔎 <b>অটো চেক</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts),
+    { replyTo: fresh.tgMainId, buttons: needEps ? [[{ text: '🏦 EPS চেক করুন', callback_data: `e:${t.ref}`, style: 'success' }]] : undefined });
   if (m?.message_id) store.mapTg(m.message_id, t.wa);
 }
 
@@ -882,6 +915,13 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       setLive(store.getConvo(ref), action !== 'bot');
       return tg.answerCallback(q.id, action === 'bot' ? '🤖 বট আবার উত্তর দেবে' : '💬 লাইভ চ্যাট চালু');
+    }
+    if (kind === 'e') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      await tg.answerCallback(q.id, '🏦 EPS…');
+      if (t?.trx_id) return epsCheck(t.trx_id, config.tg.chatId);
+      return;
     }
     if (kind === 'b') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
