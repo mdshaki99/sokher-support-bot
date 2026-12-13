@@ -367,6 +367,27 @@ console.log('✔ training (/learn, learn button, /forget)');
   }
   srv.close();
   console.log('✔ dashboard');
+
+  // 💡 suggestions
+  const { suggestFor, suggestButtons } = await import('../src/index.js');
+  const T = { ref: 'R9', support_pin: '784460', amount: '155', trx_id: 'ABC12345' };
+  let sg = suggestFor(T, { money: { amount: 155, via: 'Paymently' } });
+  assert.equal(sg.kind, 'balance'); assert.equal(sg.amount, 155);
+  assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'a:R9:155');
+  sg = suggestFor(T, { money: { amount: 100, via: 'Paymently' } });
+  assert.equal(sg.amount, 100); assert.match(sg.why, /বলেছে 155/);
+  sg = suggestFor(T, { money: { amount: 155 }, site: { how: 'transaction', transaction: { Amount: '155' }, order: { id: '61705', status: 'Looking' } } });
+  assert.equal(sg.kind, 'order'); assert.equal(suggestButtons(T, sg)[0][0].callback_data, 'oc:R9:61705');
+  assert.equal(suggestFor(T, { site: { how: 'transaction', order: { id: '1', status: 'Completed' } } }).kind, 'done');
+  assert.equal(suggestFor(T, { site: { how: 'deposit-only', deposit: { Status: 'PAID', Amount: '155' } } }).kind, 'done');
+  assert.equal(suggestFor(T, { money: { amount: 155 }, site: { how: 'deposit-only', deposit: { Status: 'UNPAID' } } }).kind, 'balance');
+  assert.equal(suggestFor(T, { used: true }).kind, 'used');
+  assert.equal(suggestFor(T, { notFound: true }).kind, 'notfound');
+  assert.equal(suggestFor(T, { epsPending: true }).kind, 'eps');
+  assert.equal(suggestFor({ ...T, fraud: 'x' }, { money: { amount: 155 } }).kind, 'fraud');
+  assert.equal(suggestFor({ ...T, support_pin: '' }, { money: { amount: 155 } }).kind, 'info');
+  assert.equal(suggestFor(T, {}), null);
+  console.log('✔ suggestions');
 }
 
 // 9f) Menu buttons

@@ -824,6 +824,8 @@ async function epsLogin(chatId) {
 }
 
 let epsAfterLogin = null; // TrxID waiting for the login to finish
+let epsAfterLoginRef = null; // report to re-check (with a new suggestion) after the login
+const orderBusy = new Set();
 
 async function epsSearchText(trx) {
   const r = await eps.partnerSearch(trx);
@@ -851,12 +853,13 @@ async function epsSearchText(trx) {
 }
 
 // EPS IDs → website: deposit (user, amount, PAID/UNPAID) and the order made with it
-async function websiteForEps(fields, trx) {
+async function websiteForEps(fields, trx, facts) {
   if (!site.configured()) return '';
   const ids = [...new Set(fields.filter(([k, v]) => /transaction(id|code)|merchanttransactionid|paymentreferance/i.test(k) && String(v).length >= 8 && !/^[0-9a-f-]{36}$/i.test(String(v)) && String(v).toUpperCase() !== trx.toUpperCase()).map(([, v]) => String(v)))];
   for (const id of ids.slice(0, 3)) {
     const r = await site.orderByTrx(id).catch(() => null);
     if (!r || r.how === 'none') continue;
+    if (facts) facts.site = r;
     const pay = r.transaction || r.deposit;
     const payLines = pay ? fmt.fields(Object.entries(pay).filter(([k]) => /^user$|amount|status|payment.?method/i.test(k))) : '';
     const o = r.order;
@@ -867,13 +870,14 @@ async function websiteForEps(fields, trx) {
 }
 
 // Short EPS section for other cards (only if EPS is already logged in — never asks for a captcha)
-async function epsShort(trx) {
+async function epsShort(trx, facts) {
   if (!eps.configured() || !eps.isLoggedIn()) return '';
   try {
     const r = await eps.partnerSearch(trx);
     if (!r.found) return '<b>🏦 EPS</b>\n❌ EPS-এ এই TrxID নেই';
     const get = (re) => r.fields.find(([k]) => re.test(k))?.[1];
-    const web = await websiteForEps(r.fields, trx);
+    if (facts) facts.epsAmount = numOf(get(/^(total)?amount$|transactionamount|totalamount/i)) || null;
+    const web = await websiteForEps(r.fields, trx, facts);
     return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>${web ? `\n${fmt.LINE}\n${web}` : ''}`;
   } catch { return ''; }
 }
@@ -900,7 +904,10 @@ async function epsAnswer(answer) {
   try {
     const r = await eps.finishLogin(answer);
     await say('✅ EPS-এ লগইন হয়েছে');
-    if (epsAfterLogin) { const t = epsAfterLogin; epsAfterLogin = null; await epsCheck(t, config.tg.chatId); }
+    const ref = epsAfterLoginRef; epsAfterLoginRef = null;
+    const rt = ref && store.getTicket(ref);
+    if (rt?.trx_id) { epsAfterLogin = null; await autoPaymentlyCheck({ ...rt, payment_channel: 'eps_merchant' }); }
+    else if (epsAfterLogin) { const t = epsAfterLogin; epsAfterLogin = null; await epsCheck(t, config.tg.chatId); }
     else await tg.sendMessage('এখন 🏦 EPS চেক চেপে বিকাশ/নগদের TrxID দিন।');
   } catch (e) {
     console.error('[eps login]', e.message);
@@ -917,34 +924,106 @@ async function epsAnswer(answer) {
 //   send_money (bKash/Nagad/Rocket Send Money)                      → Paymently only
 //   unknown                                                         → Paymently, then EPS if not found
 async function autoPaymentlyCheck(t) {
-  if (!t.trx_id || (!paymently.configured() && !eps.configured())) return;
+  if (!t.trx_id || (!paymently.configured() && !eps.configured() && !site.configured())) return;
   const ch = t.payment_channel || 'unknown';
   const parts = [];
+  const facts = { ch, money: null, used: false, notFound: false, epsPending: false, site: null };
   let line = '', warn = '', money = null;
+  // the website is checked with the customer's TrxID at the same time (Send Money deposits keep it)
+  const siteP = site.configured() ? site.orderByTrx(t.trx_id).catch(() => null) : Promise.resolve(null);
+  let pmDone = false;
   if (ch !== 'eps_merchant' && paymently.configured()) {
     const r = await paymently.lookup(t.trx_id);
     const sm = paymently.summary(r, t);
     line = sm.line; warn = sm.warn;
     if (sm.approved) money = { amount: sm.amount, via: 'Paymently' };
+    if (r.ok && r.found && r.mark === '🔁') facts.used = true;
+    if (r.ok && !r.found) facts.notFound = true;
     parts.push(paymently.formatResult(t.trx_id, r, tg.esc, true) + (sm.warn ? `\n<b>${tg.esc(sm.warn)}</b>` : ''));
-    if (ch === 'send_money' || (r.ok && r.found)) return finishAuto(t, line, warn, parts, ch, money);
+    pmDone = ch === 'send_money' || (r.ok && r.found);
   }
   // EPS
-  if (eps.configured()) {
+  if (!pmDone && eps.configured()) {
     if (!eps.isLoggedIn()) {
       parts.push('<b>🏦 EPS</b>\n🔐 EPS-এ লগইন নেই — চেক করতে নিচের বাটন চাপুন');
       if (!line) line = '🔐 EPS চেক বাকি (লগইন নেই)';
+      facts.epsPending = true;
     } else {
-      const ep = await epsShort(t.trx_id);
+      const ep = await epsShort(t.trx_id, facts);
       if (ep) parts.push(ep);
       const found = /✅/.test(ep);
-      if (found) money = { amount: Number(String(t.amount || '').replace(/[^\d.]/g, '')) || null, via: 'EPS' };
+      if (found) {
+        money = { amount: facts.epsAmount || Number(String(t.amount || '').replace(/[^\d.]/g, '')) || null, via: 'EPS' };
+        facts.notFound = false;
+      } else if (ep) facts.notFound = facts.notFound || ch === 'eps_merchant' || !paymently.configured();
       const epsLine = found ? `✅ EPS-এ পাওয়া গেছে` : '❌ EPS-এ নেই';
       line = line ? `${line} · ${epsLine}` : epsLine;
       if (!found && ch === 'eps_merchant') warn = [warn, '❌ EPS পেমেন্ট বলছে, কিন্তু EPS-এ TrxID নেই'].filter(Boolean).join('\n');
     }
   }
-  return finishAuto(t, line, warn, parts, ch, money);
+  const sr = await siteP;
+  if (!facts.site && sr && sr.how !== 'none') {
+    facts.site = sr;
+    parts.push(siteShort(sr));
+  }
+  facts.money = money;
+  return finishAuto(t, line, warn, parts, ch, money, facts);
+}
+
+// Short website section from site.orderByTrx()
+function siteShort(r) {
+  const pay = r.transaction || r.deposit;
+  const payLines = pay ? fmt.fields(Object.entries(pay).filter(([k]) => /^user$|amount|status|payment.?method/i.test(k))) : '';
+  const o = r.order;
+  const orderLines = o ? `🧾 অর্ডার <b>#${tg.esc(o.id)}</b> · ${fmt.status(o.status || r.row?.Status)}${o.amount ? ` · ${tg.esc(o.amount)}` : ''}${/amount/.test(r.how) ? '\n<i>(একই ইউজারের সমান টাকার অর্ডার — মিলিয়ে নিন)</i>' : ''}` : '❓ এর সাথে কোনো অর্ডার পাইনি';
+  return `<b>🌐 ওয়েবসাইট</b> · ${r.transaction ? 'সরাসরি পেমেন্ট' : 'ওয়ালেট ডিপোজিট'}\n${payLines}\n${orderLines}`;
+}
+
+// 💡 What should the owner do? Built only from what the checks really found.
+const numOf = (x) => Number(String(x ?? '').replace(/[^\d.]/g, '')) || 0;
+function suggestFor(t, f = {}) {
+  const claimed = numOf(t.amount);
+  if (t.fraud) return { kind: 'fraud', title: '🚨 সাবধান — একই TrxID অন্য নম্বর থেকেও এসেছে', why: 'টাকা যোগ করার আগে দুই কাস্টমারের স্ক্রিনশট মিলিয়ে দেখুন। সন্দেহ হলে "মেলেনি" দিন।', actions: ['info', 'reject', 'block'] };
+  const s = f.site;
+  const o = s?.order;
+  const ost = String(o?.status || s?.row?.Status || '').toLowerCase();
+  if (o) {
+    const oamt = numOf(o.amount);
+    if (/complete/.test(ost)) return { kind: 'done', orderId: o.id, title: `✅ অর্ডার #${o.id} আগেই Completed`, why: 'কাস্টমারকে জানিয়ে রিপোর্ট বন্ধ করুন।', actions: ['done'] };
+    if (/cancel|refund/.test(ost)) return { kind: 'balance', amount: oamt || f.money?.amount || claimed, orderId: o.id, title: `❌ অর্ডার #${o.id} বাতিল করা হয়েছে`, why: 'Cancel & Return না হয়ে থাকলে টাকা ফেরত যায়নি — ব্যালেন্স দেখে টাকা যোগ করুন।', actions: ['balance', 'done'] };
+    if (/looking|critical|pending|hold/.test(ost)) return { kind: 'order', orderId: o.id, title: `📦 অর্ডার #${o.id} আটকে আছে (${ost.toUpperCase()})`, why: 'টাকা ওয়েবসাইটে এসেছে। ডায়মন্ড পাঠিয়ে অর্ডার কমপ্লিট করুন — কাস্টমারকে নিজে থেকেই জানানো হবে।', actions: ['order', 'info'] };
+    if (/process/.test(ost)) return { kind: 'order', orderId: o.id, title: `⚙️ অর্ডার #${o.id} প্রসেস হচ্ছে`, why: 'কাস্টমারকে একটু অপেক্ষা করতে বলুন। ডায়মন্ড চলে গেলে অর্ডার কমপ্লিট করুন।', actions: ['order', 'info'] };
+  }
+  const dep = s?.deposit;
+  const depSt = dep ? String(Object.entries(dep).find(([k]) => /status/i.test(k))?.[1] || '') : '';
+  if (dep && /paid|success|complete|approved/i.test(depSt) && !/unpaid|fail/i.test(depSt)) {
+    return { kind: 'done', title: '✅ টাকা আগেই ব্যালেন্সে যোগ হয়েছে (ডিপোজিট PAID)', why: 'কাস্টমারকে ওয়ালেট ব্যালেন্স দেখতে বলে রিপোর্ট বন্ধ করুন।', actions: ['done'] };
+  }
+  if (f.used && !f.money && !s) return { kind: 'used', title: '🔁 এই TrxID আগেই ব্যবহার হয়ে গেছে', why: 'ওয়েবসাইটে এর কোনো অর্ডার/ডিপোজিট মেলেনি। কাস্টমারের কাছে সঠিক TrxID চান, নইলে "মেলেনি" দিন।', actions: ['info', 'reject'] };
+  if (f.money || s?.transaction) {
+    const amount = f.money?.amount || numOf(Object.entries(s?.transaction || {}).find(([k]) => /amount/i.test(k))?.[1]) || claimed;
+    const diff = claimed && amount && Math.abs(claimed - amount) >= 1 ? ` ⚠️ কাস্টমার বলেছে ${claimed} টাকা, এসেছে ${amount} টাকা — যত এসেছে তত যোগ করুন।` : '';
+    const title = s?.transaction ? '💳 ওয়েবসাইটে পেমেন্ট এসেছে, কিন্তু অর্ডার হয়নি' : `💰 টাকা এসেছে (${f.money.via}), ওয়েবসাইটে যোগ হয়নি`;
+    if (!t.support_pin) return { kind: 'info', title, why: `সাপোর্ট পিন নেই — কাস্টমারের কাছে পিন চান, তারপর ${amount || ''} টাকা যোগ করুন।${diff}`, actions: ['info'] };
+    return { kind: 'balance', amount, title, why: `${amount ? `${amount} টাকা` : 'টাকা'} কাস্টমারের ব্যালেন্সে যোগ করুন — রিপোর্ট নিজে বন্ধ হবে আর কাস্টমার জানবে।${diff}`, actions: ['balance'] };
+  }
+  if (f.epsPending) return { kind: 'eps', title: '🔐 EPS চেক বাকি', why: 'EPS-এ লগইন করে চেক করুন — তারপর নতুন সাজেশন আসবে।', actions: ['eps'] };
+  if (f.notFound) return { kind: 'notfound', title: '❌ কোথাও টাকা পাওয়া যায়নি', why: 'কাস্টমারের কাছে সঠিক TrxID / পরিষ্কার স্ক্রিনশট চান। ভুয়া মনে হলে "মেলেনি" দিন।', actions: ['info', 'reject'] };
+  return null;
+}
+
+function suggestButtons(t, sg) {
+  if (!sg) return [];
+  const b = {
+    balance: { text: sg.amount ? `💰 ${sg.amount} টাকা ব্যালেন্সে যোগ করুন` : '💰 ব্যালেন্সে যোগ করুন', callback_data: `a:${t.ref}:${sg.amount || 0}`, style: 'success' },
+    order: { text: `✅ অর্ডার #${sg.orderId} কমপ্লিট করুন`, callback_data: `oc:${t.ref}:${sg.orderId}`, style: 'success' },
+    done: { text: '✅ সমাধান — কাস্টমারকে জানান', callback_data: `t:${t.ref}:done`, style: 'success' },
+    info: { text: '❓ কাস্টমারের কাছে তথ্য চান', callback_data: `t:${t.ref}:info`, style: 'primary' },
+    reject: { text: '❌ মেলেনি', callback_data: `t:${t.ref}:reject`, style: 'danger' },
+    eps: { text: '🏦 EPS চেক করুন', callback_data: `e:${t.ref}`, style: 'success' },
+    block: { text: '🚫 ব্লক', callback_data: `x:${t.ref}:ask`, style: 'danger' },
+  };
+  return sg.actions.map((a) => b[a]).filter(Boolean).map((x) => [x]);
 }
 
 // New info on a report (after ❓ আরও তথ্য): find TrxIDs in the text/screenshot and check them by itself
@@ -968,27 +1047,34 @@ async function autoInfoCheck(t, texts, imageIds) {
   }
 }
 
-async function finishAuto(t, line, warn, parts, ch, money) {
+async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   const chTxt = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '❔ পেমেন্টের ধরন বোঝা যায়নি' }[ch] || '';
+  const sg = suggestFor(store.getTicket(t.ref) || t, facts);
+  const sgSave = sg ? { ...sg, trx: t.trx_id, at: Date.now() } : null;
   if (t._extra) {
     const cur = store.getTicket(t.ref) || t;
-    store.updateTicket(t.ref, { pm: `${cur.pm && cur.pm !== '—' ? cur.pm + '\n' : ''}➕ ${t.trx_id}: ${line || '—'}`, pmWarn: [cur.pmWarn, warn].filter(Boolean).join('\n') });
-  } else store.updateTicket(t.ref, { pm: line || '—', pmWarn: warn });
+    store.updateTicket(t.ref, { pm: `${cur.pm && cur.pm !== '—' ? cur.pm + '\n' : ''}➕ ${t.trx_id}: ${line || '—'}`, pmWarn: [cur.pmWarn, warn].filter(Boolean).join('\n'), ...(sg ? { suggest: sgSave } : {}) });
+  } else store.updateTicket(t.ref, { pm: line || '—', pmWarn: warn, suggest: sgSave });
   const fresh = store.getTicket(t.ref) || t;
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
-  if (!parts.length) return;
-  const needEps = parts.some((p) => p.includes('লগইন নেই'));
-  const buttons = [];
-  if (needEps) buttons.push([{ text: '🏦 EPS চেক করুন', callback_data: `e:${t.ref}`, style: 'success' }]);
-  // 1) money really arrived → one tap to add it to the customer's balance (still asks ✅ before saving)
-  if (money && site.configured() && t.support_pin) {
-    const paidOnSite = parts.some((p) => /PAID/.test(p) && !/UNPAID/.test(p));
-    if (paidOnSite) parts.push('ℹ️ ওয়েবসাইটে এই পেমেন্ট আগেই PAID — ব্যালেন্স যোগ হয়ে থাকার কথা');
-    else buttons.push([{ text: money.amount ? `💰 ${money.amount} টাকা ব্যালেন্সে যোগ করুন` : '💰 ব্যালেন্সে যোগ করুন', callback_data: `a:${t.ref}:${money.amount || 0}`, style: 'success' }]);
-  }
-  const m = await tg.sendMessage(fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts),
-    { replyTo: fresh.tgMainId, buttons: buttons.length ? buttons : undefined });
+  if (!parts.length && !sg) return;
+  const sgBlock = sg ? `💡 <b>সাজেশন: ${tg.esc(sg.title)}</b>\n${tg.esc(sg.why)}` : '';
+  const m = await tg.sendMessage(fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · <code>${tg.esc(t.trx_id)}</code> · ${chTxt}`, ...parts, sgBlock),
+    { replyTo: fresh.tgMainId, buttons: sg ? suggestButtons(fresh, sg) : undefined });
   if (m?.message_id) store.mapTg(m.message_id, t.wa);
+}
+
+// Complete an order from a suggestion; closes the report and tells the customer
+async function completeOrderFor(ref, id, who) {
+  const r = await site.setOrderStatus(id, 'completed');
+  let note = '';
+  if (r.ok && ref) {
+    const t = store.getTicket(ref);
+    if (t && ['open', 'need_info'].includes(t.status)) note = (await ticketAction(ref, 'done', who)).msg;
+  }
+  const text = fmt.card(r.ok ? `✅ <b>অর্ডার #${tg.esc(id)} কমপ্লিট হয়েছে</b>` : `⚠️ <b>অর্ডার #${tg.esc(id)} সেভ হয়েছে কিন্তু মিলছে না</b>`,
+    `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`, ref && note ? `📋 রিপোর্ট ${ref}: ${tg.esc(note)}` : '', `👤 ${tg.esc(who)}`);
+  return { ok: r.ok, text, url: site.panelUrl(`/orders/${id}/edit`) };
 }
 
 function trxHistoryText(trx) {
@@ -1219,12 +1305,38 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const t = store.getTicket(ref);
       await tg.answerCallback(q.id, '🏦 EPS…');
-      if (t?.trx_id) return epsCheck(t.trx_id, config.tg.chatId);
+      if (t?.trx_id && eps.isLoggedIn()) return autoPaymentlyCheck({ ...t, payment_channel: 'eps_merchant', _extra: false });
+      if (t?.trx_id) { epsAfterLoginRef = t.ref; return epsCheck(t.trx_id, config.tg.chatId); }
       return;
     }
     if (kind === 'b') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       return balanceConfirm(q, ref, q.data.split(':')[2]);
+    }
+    if (kind === 'oc' || kind === 'oy') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const id = String(action || '').replace(/\D/g, '');
+      if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
+      const t = store.getTicket(ref);
+      if (kind === 'oc') {
+        await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
+        const cur = await orderText(id).catch((e) => `⚠️ ${tg.esc(e.message)}`);
+        return tg.sendMessage(`${cur}
+${fmt.LINE}
+❓ <b>অর্ডার #${id} কমপ্লিট করবেন?</b>
+<i>ডায়মন্ড পাঠানো হয়ে থাকলে তবেই হ্যাঁ দিন। কমপ্লিট হলে রিপোর্ট ${ref} বন্ধ হবে আর কাস্টমার জানবে।</i>`,
+          { replyTo: t?.tgMainId, buttons: [[{ text: `✅ হ্যাঁ, #${id} কমপ্লিট করো`, callback_data: `oy:${ref}:${id}`, style: 'success' }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      }
+      if (orderBusy.has(id)) return tg.answerCallback(q.id, 'কাজ চলছে…');
+      orderBusy.add(id);
+      await tg.answerCallback(q.id, '⏳ কমপ্লিট করছি…');
+      try {
+        const r = await completeOrderFor(ref, id, adminName(q.from));
+        await tg.editMessage(q.message.message_id, r.text, [[{ text: '🌐 প্যানেলে দেখুন', url: r.url }]]).catch(() => tg.sendMessage(r.text));
+      } catch (e) {
+        await tg.sendMessage(`❌ অর্ডার #${tg.esc(id)} কমপ্লিট হয়নি: ${tg.esc(e.message)}`, { replyTo: t?.tgMainId });
+      } finally { orderBusy.delete(id); }
+      return;
     }
     if (kind === 'o') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -1706,8 +1818,18 @@ mountDashboard(app, {
   orderText: (id) => orderText(id),
   queueCard: async () => (await queueText()).text,
   balancePreview, balanceApply,
-  async applyOrderStatus(id, status) {
+  async recheck(ref) {
+    const t = store.getTicket(ref);
+    if (!t?.trx_id) return { ok: false, msg: 'রিপোর্টে TrxID নেই' };
+    if ((t.payment_channel === 'eps_merchant' || t.suggest?.kind === 'eps') && eps.configured() && !eps.isLoggedIn()) return { ok: false, msg: '🔐 আগে টুলস ট্যাব থেকে EPS-এ লগইন করুন' };
+    const usedEps = (t.suggest?.kind === 'eps') && eps.isLoggedIn();
+    await autoPaymentlyCheck({ ...t, ...(usedEps ? { payment_channel: 'eps_merchant' } : {}) });
+    const f = store.getTicket(ref);
+    return { ok: true, msg: f.suggest ? `🔄 আবার চেক হয়েছে — ${f.suggest.title}` : '🔄 আবার চেক হয়েছে' };
+  },
+  async applyOrderStatus(id, status, ref) {
     try {
+      if (status === 'completed' && ref) return await completeOrderFor(ref, id, 'ড্যাশবোর্ড');
       const r = await site.setOrderStatus(id, status);
       tg.sendMessage(`📦 ড্যাশবোর্ড থেকে অর্ডার <b>#${tg.esc(id)}</b>: ${tg.esc(r.before || '?')} → <b>${tg.esc(r.after || status)}</b>`).catch(() => {});
       return { ok: r.ok, text: fmt.card(r.ok ? `✅ <b>অর্ডার #${tg.esc(id)} আপডেট হয়েছে</b>` : `⚠️ <b>অর্ডার #${tg.esc(id)} সেভ হয়েছে কিন্তু মিলছে না</b>`, `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`), url: site.panelUrl(`/orders/${id}/edit`) };
@@ -1851,4 +1973,4 @@ if (process.env.NODE_ENV !== 'test') {
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। নিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard }).catch((e) => console.error('[telegram]', e.message));
 }
 
-export { onTelegramUpdate, handleParts, onWhatsAppMessage };
+export { onTelegramUpdate, handleParts, onWhatsAppMessage, suggestFor, suggestButtons };
