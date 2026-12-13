@@ -433,7 +433,8 @@ export async function partnerSearch(trx) {
     const gh = js.indexOf('getHeaders(');
     const defs = [...js.matchAll(/getHeaders\([\w$=", ]*\)\s*\{/g)].map((m) => js.slice(m.index, m.index + 600).replace(/\s+/g, ' '));
     const callAt = js.indexOf('"' + rec.path + '"');
-    const diag = softHide(`API: POST ${rec.path} → ${r.status}\nউত্তর: ${String(r.text).slice(0, 300)}\nচেষ্টা করা x-hash: ${hc.list.map((c) => c.label).join(', ')}\nHASH-CALL … ${hc.last || '-'}\nSEARCH-CODE … ${(() => { const a = (api.js || '').indexOf(rec.path); return a > 0 ? (api.js || '').slice(a - 700, a + 100).replace(/\s+/g, ' ') : '-'; })()}\nGETHEADERS … ${defs.join('\n---\n') || js.slice(gh, gh + 500)}\nCALL … ${callAt > 0 ? js.slice(callAt - 500, callAt + 200).replace(/\s+/g, ' ') : '-'}\nলগইনের উত্তরের ঘর: ${Object.keys(api.user || {}).join(', ')}`);
+    const ghDef = (() => { const a = js.search(/generateHash\(\s*[\w$]+\s*=/); return a >= 0 ? js.slice(a, a + 900).replace(/\s+/g, ' ') : '-'; })();
+    const diag = softHide(`API: POST ${url.replace(api.base, '')} → ${r.status}\nউত্তর: ${String(r.text).slice(0, 300)}\nHASH-FUNC … ${ghDef}\nচেষ্টা করা x-hash: ${hc.list.map((c) => c.label).join(', ')}\nHASH-CALL … ${hc.last || '-'}\nSEARCH-CODE … ${(() => { const a = (api.js || '').indexOf(rec.path); return a > 0 ? (api.js || '').slice(a - 700, a + 100).replace(/\s+/g, ' ') : '-'; })()}\nGETHEADERS … ${defs.join('\n---\n') || js.slice(gh, gh + 500)}\nCALL … ${callAt > 0 ? js.slice(callAt - 500, callAt + 200).replace(/\s+/g, ' ') : '-'}\nলগইনের উত্তরের ঘর: ${Object.keys(api.user || {}).join(', ')}`);
     // Just logged in → it's not an expired session; don't loop on captchas
     if (Date.now() - (api.loginAt || 0) < 5 * 60e3) return { found: false, diag, authError: true };
     api.jwt = null; loggedIn = false;
@@ -441,7 +442,8 @@ export async function partnerSearch(trx) {
   }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
-  const diag = softHide(`API: POST ${path} → ${r.status}\nhash: ${rec.hashArg || '-'}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
+  const ghDef = (() => { const js = api.js || ''; const a = js.search(/generateHash\(\s*[\w$]+\s*=/); return a >= 0 ? js.slice(a, a + 900).replace(/\s+/g, ' ') : '-'; })();
+  const diag = softHide(`API: POST ${path} → ${r.status}\nhash: ${rec.hashArg || '-'} · চাবি: ${defaultHashKey(api.js || '').slice(0, 4)}… (${defaultHashKey(api.js || '').length} অক্ষর)\nHASH-FUNC … ${ghDef}\nপাঠানো: ${JSON.stringify(body).slice(0, 500)}\nউত্তর: ${String(r.text).slice(0, 500)}`);
   if (!row) return { found: false, diag };
   const pick = Object.entries(row).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object');
   return { found: true, row, fields: pick, diag };
