@@ -140,9 +140,11 @@ export async function login() {
   return { home, diag };
 }
 
+let loginRun = null;
 async function ensure() {
   if (loggedInAt && Date.now() - loggedInAt < 30 * 60 * 1000) return null;
-  return login();
+  if (!loginRun) loginRun = login().finally(() => (loginRun = null)); // one login at a time
+  return loginRun;
 }
 
 function navLinks(html) {
@@ -232,7 +234,7 @@ function rows(html) {
 async function get(path) {
   await ensure();
   let r = await http(BASE + path);
-  if (isLogin(r.html, r.url)) { loggedInAt = 0; await ensure(); r = await http(BASE + path); }
+  if (isLogin(r.html, r.url)) { if (!loginRun) loggedInAt = 0; await ensure(); r = await http(BASE + path); }
   if (r.status >= 400) throw new Error(`${path} → ${r.status}`);
   return r;
 }

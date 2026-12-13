@@ -479,8 +479,10 @@ async function siteTrxText(trx) {
 async function queueText() {
   const counts = [];
   let looking = [];
-  for (const st of ['looking', 'critical', 'pending', 'hold', 'processing']) {
-    const list = await site.orders({ status: st }).catch(() => null);
+  const sts = ['looking', 'critical', 'pending', 'hold', 'processing'];
+  const lists = await Promise.all(sts.map((st) => site.orders({ status: st }).catch((e) => { console.error('[queue]', st, e.message); return null; })));
+  for (const [i, st] of sts.entries()) {
+    const list = lists[i];
     if (!list) { counts.push(`${ORDER_STATUS[st]}: ?`); continue; }
     counts.push(`${ORDER_STATUS[st]}: <b>${list.length}${list.length >= 10 ? '+' : ''}</b>`);
     if (st === 'looking' || st === 'critical') looking = looking.concat(list);
@@ -710,7 +712,7 @@ async function onTelegramUpdate(u) {
     if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
     const wait = await tg.sendMessage('⏳ অর্ডার কিউ দেখছি…', { keyboard: menuKeyboard });
     try {
-      const { text: qt, list } = await queueText();
+      const { text: qt, list } = await Promise.race([queueText(), new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000))]);
       const btns = list.slice(0, 10).map((o) => [{ text: `📦 #${o._id || o.ID} ${String(o.User || '').slice(0, 18)}`, callback_data: `o:${o._id || o.ID}` }]);
       await tg.editMessage(wait.message_id, qt, btns);
     } catch (e) { await tg.editMessage(wait.message_id, `⚠️ কিউ দেখা যায়নি: ${tg.esc(e.message)}`).catch(() => {}); }
@@ -809,6 +811,18 @@ async function onTelegramUpdate(u) {
         'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।',
       { keyboard: menuKeyboard }
     );
+  }
+
+  // Plain TrxID / order ID typed without pressing a button
+  if (!msg.reply_to_message && !text.startsWith('/')) {
+    if (/^\d{4,8}$/.test(text)) { text = `/order ${text}`; }
+    else if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{8,20}$/.test(text)) return checkTrx(text);
+  }
+  const orderM2 = text.match(/^\/order\s+#?(\d+)/);
+  if (orderM2) {
+    try {
+      return tg.sendMessage(await orderText(orderM2[1]), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${orderM2[1]}/edit`) }]] });
+    } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(orderM2[1])} দেখা যায়নি: ${tg.esc(e.message)}`); }
   }
 
   // Admin replied to a report / customer message → send to that customer on WhatsApp

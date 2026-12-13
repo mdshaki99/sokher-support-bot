@@ -50,6 +50,8 @@ if (!process.env.MODE) {
   const d = await site.depositByTrx('DLD4R6C054'); assert.equal(d[0].User, 'TOHA FF');
   const os = await site.orders({ search: 'TOHA FF' }); assert.equal(os[0]._id, '991');
   const lk = await site.orders({ status: 'looking' }); assert.equal(lk.length, 1);
+  const par = await Promise.all(['looking', 'pending', 'critical'].map((st) => site.orders({ status: st })));
+  assert.equal(par.length, 3);
   const o = await site.order('991'); assert.match(o.status, /LOOKING/); assert.match(o.amount, /115/); assert.deepStrictEqual(o.fields[0], ['Player ID', '123456789']);
   console.log(o);
 }
