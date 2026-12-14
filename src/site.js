@@ -585,7 +585,7 @@ async function mountOrderCancel(id) {
 
 export async function cancelDebug(id) {
   const m = await mountOrderCancel(id);
-  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 600)}\nপপআপের বাটন: ${m.buttons.filter((b) => /cancel|refund|return|complete|retry|close/i.test(b.label)).map((b) => `[${b.label}] → ${b.click || '(কিছু না)'}`).join('\n') || '-'}\nঅন্য action: ${[...new Set([...m.raw.matchAll(/(?:mountTableAction|mountAction|callMountedTableAction|mountedTableActions)[^"<>]{0,80}(?:cancel|refund|return)[^"<>]{0,60}/gi)].map((x) => x[0]))].slice(0, 8).join('\n') || '-'}`;
+  return `বাটন: ${m.action}\nঅবস্থা: ${m.form.status || "?"}\nপপআপের বাটন: ${m.buttons.filter((b) => /cancel|refund|return|complete|retry|close/i.test(b.label)).map((b) => `[${b.label}] → ${b.click || '(কিছু না)'}`).join('\n') || '-'}\nঅন্য action: ${[...new Set([...m.raw.matchAll(/(?:mountTableAction|mountAction|callMountedTableAction|mountedTableActions)[^"<>]{0,80}(?:cancel|refund|return)[^"<>]{0,60}/gi)].map((x) => x[0]))].slice(0, 8).join('\n') || '-'}`;
 }
 
 // Press "Refund & Cancel" (refund=true) or plain "Cancel" inside the order's Details popup, then read it back.
