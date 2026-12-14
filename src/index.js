@@ -455,6 +455,7 @@ function toolHandlers(convo) {
         }
         const wallet = await site.userInfo(u.id).then((x) => x.balance).catch(() => null);
         for (const o of orders) { delete o._raw; delete o._why; }
+        convo.orders = [...new Set([...orders.map((o) => String(o.id)), ...(convo.orders || [])])].slice(0, 30);
         return { ok: true, account: u.name, wallet_balance: wallet === null ? undefined : `${wallet.toFixed(2)} টাকা`, orders,
           how_to_answer: needUid
             ? 'অর্ডারে UID ভুল (customer_must)। এক মেসেজে বলবে: problem_bn, তাই অর্ডারটি আটকে আছে — ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID পাঠান। customer_gave-এ তার দেওয়া UID থাকলে সেটা উল্লেখ করবে। কাস্টমার সঠিক UID দিলে order_fix টুল কল করবে।'
@@ -1642,15 +1643,53 @@ async function orderView(raw) {
     ]);
   } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
   text += `\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
-  const btns = /^\d{3,8}$/.test(v) && !text.startsWith('⚠️') ? orderActButtons(v) : undefined;
+  let btns;
+  if (/^\d{3,8}$/.test(v) && !text.startsWith('⚠️')) {
+    const ow = orderOwner(v);
+    text += `\n${fmt.LINE}\n${ownerLine(ow)}`;
+    btns = orderActButtons(v, ow?.ref || '-');
+  }
   return tg.editMessage(wait.message_id, text, btns).catch(() => tg.sendMessage(text, { buttons: btns }));
 }
+
+// 📂 Bring a report back to the bottom of the chat with ALL its buttons (when the old ones scrolled away)
+async function reopenReport(ref, replyTo) {
+  const n = String(ref || '').replace(/^R/i, '');
+  const t = store.getTicket(`R${n}`) || store.getTicket(String(ref || '').toUpperCase());
+  if (!t) return tg.sendMessage(`⚠️ রিপোর্ট <b>${tg.esc(ref)}</b> পাওয়া যায়নি। খোলা রিপোর্ট দেখতে /r লিখুন।`, { replyTo });
+  const open = ['open', 'need_info'].includes(t.status);
+  // the main card again — later updates go to this new one
+  const m = await tg.sendMessage(reportText(t), { buttons: reportButtons(t), replyTo });
+  if (m?.message_id && open) store.updateTicket(t.ref, { tgMainId: m.message_id });
+  const fresh = store.getTicket(t.ref);
+  // the suggestion (add money / complete / cancel / retry…) with its buttons
+  if (open && fresh.suggest) {
+    const sg = fresh.suggest;
+    await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${fresh.ref}</b>`, [sg.title, sg.why || '']), { replyTo: m?.message_id, buttons: suggestButtons(fresh, sg) });
+  } else if (open && fresh.trx_id) {
+    await tg.sendMessage('💡 সাজেশন নেই — 🔄 চাপলে TrxID আবার চেক করে নতুন সাজেশন দেবে।', { replyTo: m?.message_id, buttons: [[{ text: '🔄 আবার চেক করুন', callback_data: `r:${fresh.ref}`, style: 'primary' }]] });
+  }
+  return m;
+}
+// Whose order is this? (open report about it → that customer; else a chat that talked about it)
+function orderOwner(id) {
+  const sid = String(id);
+  const has = (t) => String(t.suggest?.orderId || t.order_id || '') === sid || [t.trx_id, t.details, t.note].some((x) => new RegExp(`#?\\b${sid}\\b`).test(String(x || '')));
+  const t = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && has(x)).sort((a, b) => b.createdAt - a.createdAt)[0]
+    || store.ticketsWhere(has).sort((a, b) => b.createdAt - a.createdAt)[0];
+  if (t) return { ref: ['open', 'need_info'].includes(t.status) ? t.ref : `w${t.wa}`, wa: t.wa, name: store.getConvo(t.wa).name, report: t.ref };
+  const c = store.allConvos().filter((x) => (x.orders || []).includes(sid) || (x.log || []).slice(-60).some((m) => new RegExp(`#?\\b${sid}\\b`).test(m.text || '')))
+    .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))[0];
+  return c ? { ref: `w${c.wa}`, wa: c.wa, name: c.name } : null;
+}
+const ownerLine = (o) => (o ? `👤 কাস্টমার: <b>${tg.esc(o.name || '')}</b> ${waLink(o.wa)}${o.report ? ` · ${o.report}` : ''}\n<i>বাটন চাপলে কাস্টমারকেও জানানো হবে</i>` : '👤 <i>কোন কাস্টমারের অর্ডার বোঝা যায়নি — বাটন চাপলে কাস্টমারকে নিজে জানাবেন</i>');
 
 async function trxCard(trx) {
   const [r, web, ep] = await Promise.all([paymently.lookup(trx), siteTrxText(trx), epsShort(trx)]);
   return fmt.card(`🔎 <b>TrxID চেক</b> · <code>${tg.esc(trx)}</code>`, paymently.formatResult(trx, r, tg.esc, true), ep, web, trxHistoryText(trx));
 }
 
+const pbOffers = new Map();
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
@@ -1658,11 +1697,23 @@ async function checkTrx(raw, { replyTo } = {}) {
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
   const text = await trxCard(trx);
+  // buttons: the report about this TrxID, or add the money right here
+  const rows = [];
+  const tks = store.ticketsWhere((x) => [x.trx_id, ...(x.extraTrx || [])].some((v) => String(v || '').toUpperCase() === trx.toUpperCase())).sort((a, b) => b.createdAt - a.createdAt).slice(0, 2);
+  for (const t of tks) rows.push([{ text: `📂 ${t.ref} রিপোর্ট খুলুন (সব বাটন)`, callback_data: `rv:${t.ref}`, style: 'primary' }]);
+  if (!usedTrx(trx)) {
+    const pm = await paymently.lookup(trx).catch(() => null);
+    const sm = pm?.ok && pm.found ? paymently.summary(pm, {}) : {};
+    const amt = numOf(sm.amount);
+    const okToAdd = sm.approved && pm.mark !== '🔁';
+    if (okToAdd && amt) { pbOffers.set(trx.toUpperCase(), { trx, amount: amt, at: Date.now() }); rows.push([{ text: `💰 ${amt} টাকা যোগ + 🔒 Used`, callback_data: `pb:${trx}`, style: 'success' }]); }
+  }
+  const buttons = rows.length ? rows : undefined;
   if (wait?.message_id) {
-    const edited = await tg.editMessage(wait.message_id, text).then(() => true).catch(() => false);
+    const edited = await tg.editMessage(wait.message_id, text, buttons).then(() => true).catch(() => false);
     if (edited) return;
   }
-  return tg.sendMessage(text, { replyTo });
+  return tg.sendMessage(text, { replyTo, buttons });
 }
 
 // ---------- Telegram menu (coloured reply keyboard) ----------
@@ -1933,6 +1984,19 @@ async function onTelegramUpdate(u) {
       adminState.set(q.message.chat.id, { step: 'eps_bal', trx: o.trx, amount: o.amount, epsIds: o.epsIds, at: Date.now() });
       return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
     }
+    if (kind === 'rv') { await tg.answerCallback(q.id, '📂 খুলছি…'); return reopenReport(ref).catch((e) => tg.sendMessage(`⚠️ ${tg.esc(e.message)}`)); }
+    if (kind === 'pb') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const o = pbOffers.get(String(ref || '').toUpperCase());
+      if (!o || Date.now() - o.at > 30 * MIN) return tg.answerCallback(q.id, 'পুরনো — আবার /check TrxID দিন', true);
+      const u0 = usedTrx(o.trx);
+      if (u0) return tg.answerCallback(q.id, `⛔ আগেই টাকা দেওয়া হয়েছে (${u0.ref || u0.by || ''})`, true);
+      await tg.answerCallback(q.id, '💰');
+      const t = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && [x.trx_id, ...(x.extraTrx || [])].some((v) => String(v || '').toUpperCase() === o.trx.toUpperCase()))[0];
+      if (t?.support_pin) return balanceStart(`${t.support_pin} +${o.amount}`, t.tgMainId, { ticketRef: t.ref, trx: o.trx });
+      adminState.set(q.message.chat.id, { step: 'pm_bal', trx: o.trx, amount: o.amount, at: Date.now() });
+      return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
+    }
     if (kind === 'sf') { await tg.answerCallback(q.id, '📄 ফাইল বানাচ্ছি…'); return sendProblemFile('').catch(() => {}); }
     if (kind === 'noop') return tg.answerCallback(q.id, 'এটা আগেই করা হয়েছে');
     if (kind === 'ov') {
@@ -2120,6 +2184,11 @@ ${fmt.LINE}
       }
       store.save(); tg.setEmojiMap(meta.emojiMap);
       return tg.sendMessage(`✅ ${learned.length}টা প্রিমিয়াম ইমোজি শিখে নিয়েছি: ${learned.join(' ')}\nএখন থেকে বটের মেসেজে এগুলো প্রিমিয়াম দেখাবে। আরও দিতে আবার /emoji`, { keyboard: menuKeyboard });
+    }
+    if (st.step === 'pm_bal') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      return balanceStart(`${text.trim()} +${st.amount}`, msg.message_id, { trx: st.trx });
     }
     if (st.step === 'eps_bal') {
       adminState.delete(msg.chat.id);
@@ -2395,9 +2464,7 @@ ${fmt.LINE}
   const orderM = text.match(/^\/order(?:@\w+)?\s*#?(\d*)/);
   if (orderM) {
     if (!orderM[1]) { adminState.set(msg.chat.id, { step: 'order', at: Date.now() }); return tg.sendMessage('📦 অর্ডার আইডি লিখুন', { keyboard: cancelKeyboard }); }
-    try {
-      return tg.sendMessage(await orderText(orderM[1]), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${orderM[1]}/edit`) }]] });
-    } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(orderM[1])} দেখা যায়নি: ${tg.esc(e.message)}`, { keyboard: menuKeyboard }); }
+    return orderView(orderM[1]);
   }
   const siteM = text.match(/^\/site(?:@\w+)?\s*(\S*)/);
   if (siteM) {
@@ -2416,12 +2483,17 @@ ${fmt.LINE}
     }
     return checkTrx(checkM[1], { replyTo: msg.message_id });
   }
-  if (/^\/open\b/.test(text)) {
-    const open = store.ticketsWhere((t) => t.status === 'open' || t.status === 'need_info').sort((a, b) => a.createdAt - b.createdAt);
-    if (!open.length) return tg.sendMessage('🎉 কোনো খোলা রিপোর্ট নেই।');
-    const lines = open.slice(0, 40).map((t) =>
-      `• <b>${t.ref}</b> · ${tg.esc(CATEGORIES[t.category] || t.category)} · TrxID <code>${tg.esc(t.trx_id)}</code> · ${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓' : ''}`);
-    return tg.sendMessage(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>\n${lines.join('\n')}`);
+  // 📂 /r 1024 → that report again with all buttons · /r or /open → open reports, tap one to bring it back
+  const rM = text.match(/^\/r(?:@\w+)?\s+#?(R?\d+)\s*$/i);
+  if (rM) return reopenReport(rM[1], msg.message_id);
+  if (/^\/(open|r)(?:@\w+)?\s*$/i.test(text)) {
+    const open = store.ticketsWhere((t) => t.status === 'open' || t.status === 'need_info').sort((a, b) => b.createdAt - a.createdAt);
+    if (!open.length) return tg.sendMessage('🎉 কোনো খোলা রিপোর্ট নেই।\n\nবন্ধ রিপোর্টও আনা যায়: <code>/r 1024</code>');
+    const lines = open.slice(0, 30).map((t) =>
+      `<b>${t.ref}</b> · ${tg.esc(store.getConvo(t.wa).name || '')}\n${tg.esc(CATEGORIES[t.category] || t.category)}${t.trx_id ? ` · <code>${tg.esc(t.trx_id)}</code>` : ''}\n${fmtTime(t.createdAt)}${t.status === 'need_info' ? ' · ❓ তথ্য চাওয়া হয়েছে' : ''}`);
+    const buttons = [];
+    for (let i = 0; i < Math.min(open.length, 30); i += 3) buttons.push(open.slice(i, i + 3).map((t) => ({ text: `📂 ${t.ref}`, callback_data: `rv:${t.ref}` })));
+    return tg.sendMessage(`${fmt.card(`📋 <b>খোলা রিপোর্ট: ${open.length}টি</b>`, lines.join('\n\n'))}\n\n👇 যেটার কাজ করবেন সেটায় চাপুন — পুরো রিপোর্ট সব বাটনসহ আবার আসবে।`, { buttons });
   }
   if (/^\/dashboard\b/.test(text)) {
     return tg.sendMessage(
@@ -2479,7 +2551,7 @@ ${fmt.LINE}
   if (/^\/stats\b/.test(text)) return tg.sendMessage(statsText(24 * HOUR, 'গত ২৪ ঘণ্টা'));
   if (/^\/help\b/.test(text)) {
     return tg.sendMessage(
-      'কমান্ড:\n/check TrxID – Paymently আর রিপোর্টে TrxID-র হিস্ট্রি\n/open – খোলা রিপোর্টের লিস্ট\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
+      'কমান্ড:\n/check TrxID – Paymently আর রিপোর্টে TrxID-র হিস্ট্রি (টাকা যোগের বাটনসহ)\n/r – খোলা রিপোর্ট (চাপলে সব বাটনসহ আবার আসে)\n/r 1024 – নির্দিষ্ট রিপোর্ট আবার আনুন\n/order 62308 – অর্ডার + সব বাটন\n/stats – গত ২৪ ঘণ্টার হিসাব\n' +
         '/dashboard – সব কথোপকথন দেখার লিংক\n/learn তথ্য – বটকে নতুন কিছু শেখান\n/rules – শেখানো সব তথ্য\n/forget নম্বর – শেখানো তথ্য মুছুন\n' +
         '/msg 01XXXXXXXXX লেখা – যেকোনো কাস্টমারকে নিজে মেসেজ\n/live 01XXXXXXXXX – বট চুপ, আপনি কথা বলবেন\n/bot 01XXXXXXXXX – বটকে আবার চালু\n/id – চ্যাট ID\n\n' +
         'কোনো রিপোর্ট বা কাস্টমারের মেসেজে Reply দিলে সেই লেখা কাস্টমারের হোয়াটসঅ্যাপে চলে যাবে।',
