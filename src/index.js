@@ -1765,36 +1765,22 @@ async function checkTrx(raw, { replyTo } = {}) {
 
 // ---------- 📢 Telegram channel post: owner writes → bot designs (emoji per line, design 24) → preview → post ----------
 const postDrafts = new Map(); // id → { text, wish, html, at }
-// the owner's text split into lines — words untouched (one long paragraph is split at । ! ?; leading * - • removed)
-function postLines(text) {
-  let lines = String(text).split('\n').map((l) => l.replace(/^\s*[*•●▪\-–]+\s*/, '').trim()).filter(Boolean);
-  // only if everything was written as ONE line: split it at sentence ends (words untouched)
-  if (lines.length === 1) lines = lines[0].split(/(?<=[।!?])\s+/).map((l) => l.trim()).filter(Boolean);
-  return lines.slice(0, 30);
-}
+// ---- channel post in the style of big channels (FFbazar…): bold title, one premium emoji at the start of each
+// line, blank lines between paragraphs, important lines bold, links clickable. The owner's words never change.
 const FIRST_EMOJI = /^(?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*|\p{Regional_Indicator}{2})\s*/u;
-const POST_WIDTH = 22; // what fits on one phone row after "💎 ┣━➤ " — rows must NEVER wrap
-// long line → several short rows at spaces (no word is cut, no word changed)
-function wrapWords(t, w = POST_WIDTH) {
-  const out = []; let cur = '';
-  for (const word of t.split(/\s+/)) {
-    if (cur && (cur + ' ' + word).length > w) { out.push(cur); cur = word; } else cur = cur ? `${cur} ${word}` : word;
-  }
-  if (cur) out.push(cur);
-  return out;
+function postRows(text) {
+  const raw = String(text).replace(/\r/g, '').split('\n').map((l) => l.replace(/^\s*[*•●▪\-–]+\s*/, '').trim());
+  let lines = []; let gap = false;
+  for (const l of raw) { if (!l) { gap = true; continue; } lines.push({ t: l, gap: gap && lines.length > 0 }); gap = false; }
+  // all written as one block → split at sentence ends; no blank lines written → a blank line between every line
+  if (lines.length === 1) lines = lines[0].t.split(/(?<=[।!?])\s+/).filter(Boolean).map((t, i) => ({ t, gap: i > 0 }));
+  if (!lines.some((x) => x.gap)) lines = lines.map((x, i) => ({ ...x, gap: i > 0 }));
+  const [title, ...rest] = lines.slice(0, 30);
+  return {
+    title: title?.t || '',
+    items: rest.map((x) => { const own = x.t.match(FIRST_EMOJI); return { text: own ? x.t.slice(own[0].length) : x.t, own: own ? own[0].trim() : '', gap: x.gap }; }),
+  };
 }
-// title + items; an item (one line of the owner's text) may need several short rows
-function postRows(lines) {
-  const [title, ...rest] = lines;
-  const items = rest.map((l) => {
-    const own = l.match(FIRST_EMOJI);
-    const text = own ? l.slice(own[0].length) : l;
-    return { text, own: own ? own[0].trim() : '', parts: [text] }; // the owner's line stays whole
-  });
-  return { title, items };
-}
-// columns: [premium emoji] [connector] [text]
-//   new item ┣━➤ · same item continues ┃┈➤ · the very last row ┗━➤ / ┗┈➤
 function postHtml(post, e) {
   const esc = tg.esc;
   const map = store.meta().emojiMap || {};
@@ -1802,36 +1788,36 @@ function postHtml(post, e) {
   const one = (x) => (String(x || '').match(/\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/u) || [''])[0];
   // always premium: the same emoji from the owner's collection, else one from the decoration collection
   const prem = (em, seed) => {
-    const id = map[em] || map[em.replace(/️/g, '')];
+    const id = map[em] || map[String(em).replace(/️/g, '')];
     if (id) return `<tg-emoji emoji-id="${id}">${em}</tg-emoji>`;
     if (pool.length) { let h = 7; for (const ch of String(seed)) h = (h * 31 + ch.codePointAt(0)) >>> 0; return `<tg-emoji emoji-id="${pool[h % pool.length]}">${em || '✨'}</tg-emoji>`; }
     return em || '🔹';
   };
-  const link = (t) => esc(t).replace(/((?:https?:\/\/|www\.)[^\s<]+)/g, (u) => `<a href="${u.startsWith('http') ? u : `https://${u}`}">${u}</a>`);
+  const link = (t) => esc(t).replace(/((?:https?:\/\/|www\.)[^\s<]+|\b[\w-]+\.(?:com|net|org|bd|xyz|shop)\b)/gi, (u) => `<a href="${/^https?:/i.test(u) ? u : `https://${u.replace(/^www\./i, 'www.')}`}">${u}</a>`)
+    .replace(/(^|\s)(@[A-Za-z]\w{3,})/g, '$1$2');
   const byN = new Map((e?.items || []).map((x) => [Number(x.n), x]));
-  const rows = [];
+  const out = [];
+  const t1 = byN.get(1);
+  out.push(`${prem(post.items.length ? one(t1?.emoji) || '📢' : '📢', post.title)} <b>${link(post.title)}</b>`);
   post.items.forEach((it, i) => {
-    const icon = prem(it.own || one(byN.get(i + 2)?.emoji) || '🔹', it.text);
-    const lastItem = i === post.items.length - 1;
-    it.parts.forEach((p, j) => {
-      const lastRow = lastItem && j === it.parts.length - 1;
-      const bar = j === 0 ? (lastRow ? '┗━➤' : '┣━➤') : (lastRow ? '┗┈➤' : '┃┈➤');
-      rows.push(`${icon} ${bar} ${link(p)}`);
-    });
+    const x = byN.get(i + 2) || {};
+    const icon = prem(it.own || one(x.emoji) || '🔹', it.text);
+    const end = one(x.end);
+    let line = `${icon} ${x.bold ? `<b>${link(it.text)}</b>` : link(it.text)}${end ? ` ${prem(end, it.text + 'e')}` : ''}`;
+    if (it.gap) out.push('');
+    out.push(line);
   });
-  const te = one(byN.get(1)?.emoji) || '📢';
   // ⁦ = no further emoji swapping on this message (everything here is already premium)
-  return `⁦<blockquote>⁣${prem(te, post.title)} <b>${link(post.title)}</b> ${prem(te, post.title)}${rows.length ? `\n\n${rows.join('\n')}` : ''}⁤</blockquote>`;
+  return `⁦${out.join('\n')}`;
 }
 
 async function makePost(chatId, text, wish = '', id = null) {
   const wait = await tg.sendMessage('🎨 পোস্ট সাজাচ্ছি…', { chatId });
   try {
-    const lines = postLines(text);
-    if (!lines.length) throw new Error('লেখা পাইনি');
+    const post = postRows(text);
+    if (!post.title) throw new Error('লেখা পাইনি');
     const map = store.meta().emojiMap || {};
     const available = Object.keys(map).filter((k) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(k)).slice(0, 300);
-    const post = postRows(lines);
     const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available);
     const html = postHtml(post, e);
     // which perfect emoji are missing from the premium collection?

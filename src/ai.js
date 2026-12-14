@@ -388,6 +388,8 @@ export async function designPost(lines, wish = '', available = []) {
                 n: { type: 'integer', description: 'line number as given' },
                 emoji: { type: 'string', description: available.length ? 'ONE emoji copied from the allowed list' : 'ONE emoji' },
                 ideal: { type: 'string', description: 'the perfect emoji for this line if it is NOT in the allowed list, else empty' },
+                bold: { type: 'boolean', description: 'true for the 1-3 most important lines (offer, price, warning)' },
+                end: { type: 'string', description: 'optional ONE emoji at the END of the line, only where it really fits (e.g. 💎 after diamonds, 🚫 after "not possible"); mostly empty' },
               },
               required: ['n', 'emoji'],
             },
