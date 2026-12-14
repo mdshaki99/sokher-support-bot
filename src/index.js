@@ -273,12 +273,13 @@ const QUICK = {
   reject: '❌ দুঃখিত, যাচাই করে আপনার দেওয়া তথ্যের সাথে মিল পাওয়া যায়নি। সঠিক তথ্য থাকলে আবার পাঠান।',
   wait: '⏳ আপনার অর্ডারটি প্রসেস হচ্ছে, কিছুক্ষণের মধ্যেই পেয়ে যাবেন। একটু অপেক্ষা করুন 🙏',
 };
+const refundWarned = new Map();
 const QUICK_LABEL = { done: '✅ সমাধান — জানান', fixed: '✅ ঠিক করেছি — জানান', refunded: '✅ টাকা ফেরত — জানান', info: '❓ তথ্য চাই', reject: '❌ মেলেনি', wait: '⏳ অপেক্ষা করতে বলুন' };
 function actionRows(wa, { kinds = ['done', 'info', 'reject'], orderIds = [], pin } = {}) {
   const rows = [];
   for (const id of orderIds.slice(0, 3)) {
     rows.push([{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:w${wa}:${id}`, style: 'success' }, { text: `📦 #${id} দেখুন`, callback_data: `o:${id}` }]);
-    rows.push([{ text: `🌐 #${id} প্যানেলে (Retry / Cancel)`, url: site.panelUrl(`/orders/${id}/edit`) }]);
+    rows.push([{ text: `💸 #${id} বাতিল + টাকা ফেরত`, callback_data: `cx:w${wa}:${id}`, style: 'danger' }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }]);
   }
   const q = kinds.map((k) => ({ text: QUICK_LABEL[k], callback_data: `w:${wa}:${k}`, ...(k === 'reject' ? { style: 'danger' } : k === 'info' ? { style: 'primary' } : { style: 'success' }) }));
   for (let i = 0; i < q.length; i += 2) rows.push(q.slice(i, i + 2));
@@ -1693,10 +1694,52 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
     }
+    if (kind === 'cx' || kind === 'cy') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const id = String(action || '').replace(/\D/g, '');
+      const wa = String(ref || '').replace(/^w/, '');
+      if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
+      if (kind === 'cx') {
+        await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
+        const cur = await orderText(id).catch((e) => `⚠️ ${tg.esc(e.message)}`);
+        return tg.sendMessage(`${cur}\n${fmt.LINE}\n❓ <b>অর্ডার #${id} বাতিল করে টাকা কাস্টমারের ওয়ালেটে ফেরত দেবেন?</b>\n<i>প্যানেলে Cancel + টাকা ফেরত হবে, তারপর বট আবার পড়ে মিলিয়ে দেখবে। মিললে তবেই কাস্টমারকে জানাবে।</i>`,
+          { buttons: [[{ text: `💸 হ্যাঁ, #${id} বাতিল + টাকা ফেরত`, callback_data: `cy:${ref}:${id}`, style: 'danger' }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      }
+      if (orderBusy.has(id)) return tg.answerCallback(q.id, 'কাজ চলছে…');
+      orderBusy.add(id);
+      await tg.answerCallback(q.id, '💸 বাতিল করছি…');
+      await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ #${id} বাতিল হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
+      try {
+        const r = await site.cancelAndRefund(id);
+        const okAll = r.cancelled && r.refunded;
+        let told = '';
+        if (okAll && wa) {
+          const pin = store.getConvo(wa).lastPin;
+          const msg = `✅ আপনার অর্ডার #${id} বাতিল করে টাকা ওয়ালেটে ফেরত দেওয়া হয়েছে। ওয়েবসাইটে ব্যালেন্স দেখে নিন 🙏`;
+          told = await sendAs(wa, msg, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
+          void pin;
+        }
+        return tg.sendMessage(fmt.card(okAll ? `✅ <b>অর্ডার #${id} বাতিল + টাকা ফেরত</b>` : r.cancelled ? `⚠️ <b>#${id} বাতিল হয়েছে, কিন্তু ফেরতের রেকর্ড পাইনি</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
+          ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>\n💸 ফেরত: ${r.refunded ? `✅ ${tg.esc(Object.values(r.refund).filter(Boolean).join(' · ').slice(0, 120))}` : '❌ রেকর্ড নেই'}`],
+          okAll ? told : r.cancelled ? '👉 ব্যালেন্স দেখে দরকার হলে 💰 দিয়ে টাকা যোগ করুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।' : '👉 প্যানেলে হাতে দেখে নিন। কাস্টমারকে কিছু জানানো হয়নি।',
+          `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`), { replyTo: q.message.message_id });
+      } catch (e) {
+        return tg.sendMessage(`❌ <b>#${id}</b>: ${tg.esc(e.message)}\n<i>কাস্টমারকে কিছু জানানো হয়নি।</i>`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      } finally { orderBusy.delete(id); }
+    }
     if (kind === 'w') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const wa = ref; const text = QUICK[action];
       if (!text) return tg.answerCallback(q.id, '?');
+      // "money returned" only TELLS the customer — it doesn't return anything. Ask to press twice.
+      if (action === 'refunded') {
+        const k = `${wa}:${q.message.message_id}`;
+        if (!(refundWarned.get(k) > Date.now() - 60e3)) {
+          refundWarned.set(k, Date.now());
+          return tg.answerCallback(q.id, '⚠️ এই বাটন শুধু কাস্টমারকে "টাকা ফেরত দেওয়া হয়েছে" বলে — নিজে টাকা ফেরত দেয় না!\n\nটাকা ফেরত দিতে "💸 বাতিল + টাকা ফেরত" চাপুন।\n\nআপনি নিজে আগেই ফেরত দিয়ে থাকলে আবার চাপুন।', true);
+        }
+        refundWarned.delete(k);
+      }
       try {
         await sendAs(wa, text, 'admin');
       } catch (e) {
@@ -2003,6 +2046,12 @@ ${fmt.LINE}
     return tg.sendMessage(fmt.card('📱 <b>অ্যাপের অবস্থা</b>',
       ago === null ? '🔴 অ্যাপ এখনো সার্ভারের সাথে একবারও যোগাযোগ করেনি' : ago < 90 ? `🟢 অ্যাপ যুক্ত আছে (শেষ যোগাযোগ ${ago} সেকেন্ড আগে)` : `🟠 অ্যাপের শেষ যোগাযোগ ${Math.round(ago / 60)} মিনিট আগে — ফোন অ্যাপটা থামিয়ে দিয়েছে`,
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
+  }
+  // 🔍 read-only: what does the order "Cancel" popup ask for?  /canceldebug <order id>
+  const cdM = text.match(/^\/canceldebug(?:@\w+)?\s+(\d+)/);
+  if (cdM) {
+    try { return tg.sendMessage(`<b>Cancel ফর্ম (কিছু বদলায়নি)</b>\n<pre>${tg.esc((await site.cancelDebug(cdM[1])).slice(0, 3500))}</pre>`); }
+    catch (e) { return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }
   }
   // 🔍 read-only: what does the panel's "Add Balance" popup ask for?  /adddebug <support pin or email>
   const adM = text.match(/^\/adddebug(?:@\w+)?\s+(\S+)/);

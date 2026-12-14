@@ -308,6 +308,8 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /পাওয়া যায়নি/);
   console.log('✔ /file');
   // quick action on a non-report card: tells the customer and locks the buttons
+  // first press only warns (the button doesn't return money itself), second press sends
+  await onTelegramUpdate({ callback_query: { id: 'w1', from: { id: 1, first_name: 'Admin' }, message: { message_id: 777, chat: { id: -100500 } }, data: `w:${WA}:refunded` } });
   await onTelegramUpdate({ callback_query: { id: 'w1', from: { id: 1, first_name: 'Admin' }, message: { message_id: 777, chat: { id: -100500 } }, data: `w:${WA}:refunded` } });
   assert.match(calls.wa.at(-1).text.body, /ওয়ালেটে ফেরত/);
   assert.ok(calls.tg.some((c) => c.method === 'editMessageReplyMarkup' && /🔒/.test(JSON.stringify(c.body))));
