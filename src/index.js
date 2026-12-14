@@ -517,14 +517,14 @@ function onWhatsAppMessage(m, profileName) {
     part = { text: m.interactive?.button_reply?.title || m.button?.text || '' };
   else part = { unsupported: m.type };
 
-  // Customers often send several messages quickly – wait 4s and answer them together.
+  // Customers often send several messages quickly – wait 8s and answer them all with ONE message.
   const b = buffers.get(m.from) || { parts: [] };
   b.parts.push(part);
   clearTimeout(b.timer);
   b.timer = setTimeout(() => {
     buffers.delete(m.from);
     enqueue(m.from, () => handleParts(m.from, b.parts));
-  }, 4000);
+  }, Number(process.env.REPLY_WAIT_MS || 8000));
   buffers.set(m.from, b);
 }
 
@@ -652,6 +652,10 @@ async function handleParts(waId, parts) {
   if (imageIds.length && !texts.length) texts.push('(ছবি পাঠিয়েছি)');
   content.push({ type: 'text', text: texts.join('\n') });
 
+  // 💸 Save messages: "ok", "thanks", "👍"… need no answer
+  const ACK = /^(ok+|okay|oky|okk|k|accha|acha|achha|thik ?ache|thik ase|hm+|hmm+|ji|jee|ha|haa|hae|yes|ty|thx|tnx|thanks?|thank ?you|thank u|tq|dhonnobad|dhonnobaad|ধন্যবাদ|ঠিক আছে|আচ্ছা|ওকে|জি|হুম+|হ্যাঁ|হা|[\s\p{Extended_Pictographic}\u200d\ufe0f!.।]+)$/iu;
+  if (!imageIds.length && texts.length && texts.every((t) => ACK.test(t.trim()))) { store.save(); return; }
+
   let reply;
   try {
     const recent = store
@@ -684,9 +688,15 @@ async function handleParts(waId, parts) {
     tg.sendMessage(`⚠️ বটের AI সমস্যা: <code>${tg.esc(e.message.slice(0, 300))}</code>`).catch(() => {});
   }
   store.save();
+  if (/^\s*NO_REPLY\s*$/i.test(reply || '')) return; // the AI decided nothing needs to be said
   const cleaned = cleanReply(reply);
   if (cleaned !== reply) console.log('[reply cleaned]', JSON.stringify(reply).slice(0, 300));
   reply = cleaned || (/[a-z]/i.test(texts.join(' ')) && !/[\u0980-\u09FF]/.test(texts.join(' ')) ? 'Amra jachai kore dekhchi. Ektu somoy din, dhoirjo dhore opekkha korun, kichukkhoner moddhei somadhan paben.' : CUSTOMER_WAIT);
+  // 💸 never send the same "please wait" twice in a row
+  const norm = (x) => String(x || '').replace(/[\s।.!,🙏]+/g, '').toLowerCase();
+  const lastBot = [...(convo.log || [])].reverse().find((x) => x.from === 'bot' || x.from === 'admin');
+  const isWait = (x) => /যাচাই করে দেখছি|jachai kore dekhchi|অপেক্ষা করুন|opekkha korun/i.test(x || '');
+  if (lastBot && Date.now() - lastBot.t < 20 * MIN && (norm(lastBot.text) === norm(reply) || (isWait(lastBot.text) && isWait(reply) && reply.length < 160))) return;
   await sendAs(waId, reply, 'bot');
 }
 

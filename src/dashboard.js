@@ -45,7 +45,8 @@ const nav = (on, key) => `<nav class="tabs">${NAV.map(([id, label, href]) => `<a
 const page = (title, body, refresh = 0) => `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 ${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)}</title>
-<script>function cp(e){var t=e.textContent.trim();if(!t||t==='—')return;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){var o=e.style.background;e.style.background='#d9fdd3';setTimeout(function(){e.style.background=o},700)}).catch(function(){})}</script>
+<script>document.addEventListener('DOMContentLoaded',function(){var b=document.createElement('button');b.id='rf';b.type='button';b.title='রিফ্রেশ';b.textContent='🔄';b.onclick=function(){b.classList.add('spin');location.reload()};if(document.querySelector('.compose'))b.style.bottom='170px';document.body.appendChild(b)});
+function cp(e){var t=e.textContent.trim();if(!t||t==='—')return;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){var o=e.style.background;e.style.background='#d9fdd3';setTimeout(function(){e.style.background=o},700)}).catch(function(){})}</script>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;background:#f0f2f5;color:#111b21}
 header{position:sticky;top:0;z-index:5;background:#0b6e4f;color:#fff;padding:12px 14px;display:flex;align-items:center;gap:10px}
@@ -107,6 +108,7 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
 .sg-a{display:flex;flex-direction:column;gap:6px;margin-top:10px}.sg-a form{margin:0}
 .sbtn{display:flex;align-items:center;justify-content:center;width:100%;height:46px;border-radius:12px;background:#0b6e4f;color:#fff;text-decoration:none;font-size:15px;font-weight:600;border:0;padding:0 10px;font-family:inherit}
 .sbtn.blue{background:#1d5fb8}.sbtn.light2{background:#fff;color:#0b6e4f;border:1.5px solid #0b6e4f}.sbtn.red{background:#c0392b}
+#rf{position:fixed;right:14px;bottom:18px;width:54px;height:54px;border-radius:50%;border:0;background:#0b6e4f;color:#fff;font-size:24px;box-shadow:0 3px 10px rgba(0,0,0,.25);z-index:50;padding:0}#rf.spin{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.tile{background:#fff;border-radius:16px;padding:16px 12px;text-decoration:none;color:#111b21;display:flex;flex-direction:column;align-items:center;gap:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);min-height:118px;justify-content:center;text-align:center}
 .tile .ti{font-size:34px}.tile b{font-size:15px}.tile .tn{font-size:22px;font-weight:800;color:#0b6e4f}.tile.hot{border:2px solid #d92d20}.tile.hot .tn{color:#d92d20}
 .find{display:flex;gap:6px}.find input{flex:1;padding:13px 14px;border:1px solid #d1d7db;border-radius:24px;font-size:15px;font-family:inherit}.find button{border-radius:24px;padding:0 18px}
