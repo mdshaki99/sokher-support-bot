@@ -9,6 +9,8 @@ const url = (m) => `https://api.telegram.org/bot${config.tg.token}/${m}`;
 let emojiMap = {};
 let emojiOffUntil = 0;
 export const setEmojiMap = (m) => { emojiMap = m || {}; emojiRe = null; };
+let buttonIcons = {}; // full button text → premium emoji id (set per button by the owner)
+export const setButtonIcons = (m) => { buttonIcons = m || {}; };
 // decoration pool: premium emoji ids shown as a row at the top and bottom of every card (like the log channels)
 let decorPool = [];
 export const setDecor = (list) => { decorPool = Array.isArray(list) ? list.filter(Boolean) : []; };
@@ -61,7 +63,7 @@ function premiumButtons(rows) {
   return rows.map((row) => row.map((b) => {
     if (!b?.text || b.icon_custom_emoji_id) return b;
     const m = b.text.match(/^(\S+?)\s+/u);
-    const id = m && (emojiMap[strip(m[1])] || emojiMap[m[1]]);
+    const id = m && (buttonIcons[b.text] || emojiMap[strip(m[1])] || emojiMap[m[1]]);
     return id ? { ...b, text: b.text.slice(m[0].length), icon_custom_emoji_id: id } : b;
   }));
 }
@@ -72,7 +74,7 @@ function fancyMarkup(rm) {
   return rm;
 }
 // which emoji of these texts have no premium twin yet
-export const missingPremium = (texts) => texts.map((t) => String(t).match(/^(\S+?)\s+/u)?.[1]).filter((e) => e && !(emojiMap[strip(e)] || emojiMap[e]));
+export const missingPremium = (texts) => texts.filter((t) => !buttonIcons[t]).map((t) => String(t).match(/^(\S+?)\s+/u)?.[1]).filter((e) => e && !(emojiMap[strip(e)] || emojiMap[e]));
 
 // 🧹 one bad premium emoji must not switch ALL premium emoji off: find it, drop it, send again
 const goodIds = new Set();

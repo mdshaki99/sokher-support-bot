@@ -2337,6 +2337,31 @@ ${fmt.LINE}
     adminState.delete(msg.chat.id);
     return tg.sendMessage('বাতিল করা হয়েছে।', { keyboard: menuKeyboard });
   }
+  // 🎨 set a menu button's premium icon: "SMS বানান 🎁" (one button per line, a premium emoji on each line)
+  {
+    const ents = (msg.entities || []).filter((e) => e.type === 'custom_emoji');
+    if (ents.length) {
+      const key = (v) => v.replace(/[^\p{L}\p{N}\p{M}]/gu, '').toLowerCase();
+      const labels = Object.values(MENU).map((v) => ({ v, k: key(v.replace(/^\S+\s+/u, '')) }));
+      const raw = msg.text; let off = 0; const set = []; let all = true;
+      for (const line of raw.split('\n')) {
+        const lk = key(line);
+        if (lk) {
+          const e = ents.find((x) => x.offset >= off && x.offset < off + line.length);
+          const lab = labels.find((l) => l.k === lk) || (lk.length >= 3 ? labels.find((l) => l.k.includes(lk) || lk.includes(l.k)) : null);
+          if (!e || !lab) all = false; else set.push({ lab: lab.v, id: e.custom_emoji_id, ch: raw.substr(e.offset, e.length) });
+        }
+        off += line.length + 1;
+      }
+      if (all && set.length) {
+        const meta = store.meta(); meta.buttonIcons ||= {};
+        for (const x of set) meta.buttonIcons[x.lab] = x.id;
+        store.save(); tg.setButtonIcons(meta.buttonIcons);
+        adminState.delete(msg.chat.id);
+        return tg.sendMessage(`🎨 বাটনের ইমোজি বদলানো হয়েছে:\n${set.map((x) => `${x.ch} → ${tg.esc(x.lab.replace(/^\S+\s+/u, ''))}`).join('\n')}\n\nনতুন মেনু 👇`, { keyboard: menuKeyboard });
+      }
+    }
+  }
   const st = adminState.get(msg.chat.id);
   const isMenuLabel = Object.values(MENU).includes(text);
   if (st && !isMenuLabel && !text.startsWith('/') && Date.now() - st.at < 15 * MIN) {
@@ -3182,6 +3207,7 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
 tg.setEmojiMap(store.meta().emojiMap || {});
+tg.setButtonIcons(store.meta().buttonIcons || {});
 // EPS login survives restarts
 eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });
 setInterval(() => { const s = eps.getSession(); if (s && s.lastHit && store.meta().epsSession && store.meta().epsSession.lastHit !== s.lastHit) { store.meta().epsSession = s; store.save(); } }, 60e3).unref?.();
