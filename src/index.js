@@ -7,6 +7,7 @@ import * as tg from './telegram.js';
 import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
+import * as push from './push.js';
 import * as paymently from './paymently.js';
 import * as site from './site.js';
 import * as eps from './eps.js';
@@ -2197,8 +2198,14 @@ ${o.reason ? `<div class="bad">❗ ${e(o.reason)}</div>` : ''}
 // One Telegram message per burst: the customer's message notifies; the bot's/your replies are added to it silently.
 const feedBusy = new Map();
 store.onLog((wa, from, text, imageId) => {
+  if (process.env.NODE_ENV === 'test') return;
+  // 📲 phone notification (dashboard Web Push) for every customer message
+  if (from === 'customer' && push.subs().length) {
+    const c = store.getConvo(wa);
+    push.notify({ title: `💬 ${c.name || '+' + wa}${c.unread > 1 ? ` (${c.unread}টি নতুন)` : ''}`, body: String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : 'নতুন মেসেজ')).slice(0, 180), url: chatUrl(wa), tag: `wa-${wa}` }).catch(() => {});
+  }
   const meta = store.meta();
-  if (meta.inbox === 'off' || process.env.NODE_ENV === 'test') return;
+  if (meta.inbox === 'off') return;
   const prev = feedBusy.get(wa) || Promise.resolve();
   feedBusy.set(wa, prev.then(() => inboxFeed(wa, from, text, imageId)).catch((e) => console.error('[inbox]', e.message)));
 });

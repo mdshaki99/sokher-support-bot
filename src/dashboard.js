@@ -123,6 +123,11 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
  * @param app express app
  * @param d helpers from index.js: sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES
  */
+import * as push from './push.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ASSETS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+
 export function mountDashboard(app, d) {
   const form = express.urlencoded({ extended: false, limit: '64kb' });
   const guard = (req, res, next) => (okKey(req.query.key || req.body?.key) ? next() : res.status(403).send('ভুল লিংক'));
@@ -158,12 +163,32 @@ ${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span
 <div class="stats"><div class="stat"><b>${convos.length}</b><span>মোট কাস্টমার</span></div>
 <div class="stat"><b>${today}</b><span>গত ২৪ ঘণ্টা</span></div><div class="stat"><b>${open.length}</b><span>খোলা রিপোর্ট</span></div></div>
 <input type="search" placeholder="🔍 নাম বা নম্বর দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
-<div id="notif" class="box" style="display:none;padding:10px"><button onclick="Notification.requestPermission().then(function(){document.getElementById('notif').style.display='none'})">🔔 নতুন মেসেজে নোটিফিকেশন চালু করুন</button></div>
+<link rel="manifest" href="/admin/manifest.webmanifest?key=${key}"><meta name="theme-color" content="#0b6e4f">
+<div id="notif" class="box" style="display:none;padding:12px"><b>📲 ফোনে নোটিফিকেশন</b><p style="font-size:13.5px;margin:6px 0 10px;color:#54656f">চালু করলে ড্যাশবোর্ড বন্ধ থাকলেও কাস্টমারের মেসেজ আসলে ফোনে নোটিফিকেশন আসবে।</p><button id="pushOn">🔔 নোটিফিকেশন চালু করুন</button> <span id="pushMsg" style="font-size:13px"></span></div>
 ${cards || '<p class="note">এখনো কোনো কথোপকথন নেই।</p>'}
 <script>
 (function(){
   var K=${JSON.stringify(String(req.query.key || ''))}, lastAt=0, first=true;
-  if(window.Notification && Notification.permission==='default') document.getElementById('notif').style.display='';
+  var q='?key='+encodeURIComponent(K), box=document.getElementById('notif'), msg=document.getElementById('pushMsg');
+  function b64(s){s=s.replace(/-/g,'+').replace(/_/g,'/');var p=s.length%4?'===='.slice(s.length%4):'';var r=atob(s+p),a=new Uint8Array(r.length);for(var i=0;i<r.length;i++)a[i]=r.charCodeAt(i);return a}
+  function setup(ask){
+    if(!('serviceWorker' in navigator)||!('PushManager' in window)){if(ask)msg.textContent='এই ব্রাউজারে হয় না — Chrome ব্যবহার করুন';return}
+    navigator.serviceWorker.register('/admin/sw.js',{scope:'/admin/'}).then(function(reg){
+      return (ask?Notification.requestPermission():Promise.resolve(Notification.permission)).then(function(p){
+        if(p!=='granted'){box.style.display='';if(ask)msg.textContent='অনুমতি দেওয়া হয়নি — ব্রাউজারের সেটিং থেকে Allow দিন';return}
+        return fetch('/admin/api/push-key'+q).then(function(r){return r.json()}).then(function(k){
+          return reg.pushManager.getSubscription().then(function(s){return s||reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64(k.key)})});
+        }).then(function(sub){
+          return fetch('/admin/api/push-subscribe'+q,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sub:sub})});
+        }).then(function(){
+          if(ask){msg.textContent='✅ চালু হয়েছে! পরীক্ষার নোটিফিকেশন পাঠাচ্ছি…';fetch('/admin/api/push-test'+q,{method:'POST'});setTimeout(function(){box.style.display='none'},4000)}
+        });
+      });
+    }).catch(function(e){box.style.display='';msg.textContent='⚠️ '+e.message});
+  }
+  if(window.Notification && Notification.permission!=='granted') box.style.display='';
+  document.getElementById('pushOn').onclick=function(){setup(true)};
+  if(window.Notification && Notification.permission==='granted') setup(false);
   function beep(){try{var a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();setTimeout(function(){o.stop();a.close()},250)}catch(e){}}
   function poll(){fetch('/admin/api/unread?key='+encodeURIComponent(K)).then(function(r){return r.json()}).then(function(j){
     document.title=(j.total?'('+j.total+') ':'')+'Sokhertopup সাপোর্ট';
@@ -181,6 +206,23 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   });
 
   // ---- one conversation ----
+  // ---- 📲 phone notifications (Web Push) + "install as app" ----
+  app.get('/admin/sw.js', (req, res) => { res.type('application/javascript').set('Service-Worker-Allowed', '/admin/').send(push.serviceWorker); });
+  app.get('/admin/icon-:s(192|512).png', (req, res) => res.sendFile(path.join(ASSETS, `icon-${req.params.s}.png`)));
+  app.get('/admin/manifest.webmanifest', guard, (req, res) => res.type('application/manifest+json').send(JSON.stringify({
+    name: 'Sokhertopup সাপোর্ট', short_name: 'Sokher সাপোর্ট', start_url: `/admin?key=${encodeURIComponent(req.query.key)}`, scope: '/admin/',
+    display: 'standalone', background_color: '#f0f2f5', theme_color: '#0b6e4f',
+    icons: [{ src: '/admin/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/admin/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }],
+  })));
+  app.get('/admin/api/push-key', guard, (req, res) => res.json({ key: push.publicKey(), devices: push.subs().length }));
+  app.post('/admin/api/push-subscribe', express.json({ limit: '16kb' }), guard, (req, res) => {
+    try { res.json({ ok: true, devices: push.subscribe(req.body.sub, req.get('user-agent')) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+  });
+  app.post('/admin/api/push-test', express.json(), guard, async (req, res) => {
+    const n = await push.notify({ title: '🔔 নোটিফিকেশন কাজ করছে', body: 'কাস্টমার মেসেজ দিলে এভাবে আসবে', url: `/admin?key=${encodeURIComponent(req.query.key)}`, tag: 'test' });
+    res.json({ ok: n > 0, sent: n });
+  });
+
   app.get('/admin/api/unread', guard, (req, res) => {
     const list = store.allConvos().filter((c) => c.unread);
     const last = list.sort((a, b) => (b.lastCustomerAt || 0) - (a.lastCustomerAt || 0))[0];
