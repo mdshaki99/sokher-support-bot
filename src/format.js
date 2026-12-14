@@ -59,7 +59,7 @@ export function card(title, ...sections) {
 // \u2063 / \u2064 (invisible) mark the top / bottom premium-emoji rows (telegram.js premium()).
 // every line of a box starts with ONE emoji, so the emojis stand in one column and the text starts at the same place
 const LEAD = /^((?:<[^>]+>)*)(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*/u;
-const TREECH = /^\s*(?:[├└│┌]─*\s*)+/;
+const TREECH = /^\s*(?:[├└│┌┣┗]─*━*➤?\s*)+/;
 function branch(par) {
   if (/<pre|<\/?blockquote/.test(par)) return par;
   // like the log channels: heading line, then every other line hangs on ├─ … └─, each with ONE emoji (one column)
@@ -71,7 +71,12 @@ function branch(par) {
   }).filter(Boolean);
   if (lines.length < 2) return lines.join('\n');
   const [head, ...rest] = lines;
-  return [head, ...rest.map((l, i) => `${i === rest.length - 1 ? '└─' : '├─'} ${l}`)].join('\n');
+  // design 24:  emoji ┣━➤ text … last line emoji ┗━➤ text
+  return [head, ...rest.map((l, i) => {
+    const br = i === rest.length - 1 ? '┗━➤' : '┣━➤';
+    const m = l.match(LEAD);
+    return m ? `${m[1]}${m[2]} ${br} ${l.slice(m[0].length)}` : `🔹 ${br} ${l}`;
+  })].join('\n');
 }
 export function logStyle(html) {
   if (typeof html !== 'string' || !html.includes(LINE) || html.includes('<blockquote')) return html;
