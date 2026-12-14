@@ -62,13 +62,16 @@ const LEAD = /^((?:<[^>]+>)*)(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pic
 const TREECH = /^\s*(?:[├└│┌]─*\s*)+/;
 function branch(par) {
   if (/<pre|<\/?blockquote/.test(par)) return par;
-  return par.split('\n').map((l) => {
+  // like the log channels: heading line, then every other line hangs on ├─ … └─, each with ONE emoji (one column)
+  const lines = par.split('\n').map((l) => {
     let x = l.replace(TREECH, '').replace(/^\s+/, '');
-    if (!x) return x;
+    if (!x) return '';
     const m = x.match(LEAD);
-    if (m) return `${m[1]}${m[2]} ${x.slice(m[0].length)}`; // one space after the emoji, always
-    return `🔹 ${x}`;
-  }).join('\n');
+    return m ? `${m[1]}${m[2]} ${x.slice(m[0].length)}` : `🔹 ${x}`;
+  }).filter(Boolean);
+  if (lines.length < 2) return lines.join('\n');
+  const [head, ...rest] = lines;
+  return [head, ...rest.map((l, i) => `${i === rest.length - 1 ? '└─' : '├─'} ${l}`)].join('\n');
 }
 export function logStyle(html) {
   if (typeof html !== 'string' || !html.includes(LINE) || html.includes('<blockquote')) return html;
