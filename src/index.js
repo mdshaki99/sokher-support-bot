@@ -2189,8 +2189,26 @@ setInterval(() => {
   if (process.env.NODE_ENV !== 'test') {
     remindOpenReports().catch((e) => console.error('[remind]', e.message));
     if (tick % 10 === 0) alertStuckOrders().catch((e) => console.error('[stuck]', e.message));
+    if (tick % 30 === 5) watchWhatsAppHealth().catch((e) => console.error('[wa health]', e.message));
   }
 }, 60e3).unref();
+
+// Every 30 min: if Meta says the number can't send (payment, block, disconnected) → alert once, and again when fixed
+async function watchWhatsAppHealth() {
+  const st = await wa.phoneStatus();
+  const can = String(st.health_status?.can_send_message || 'AVAILABLE');
+  const bad = st.status !== 'CONNECTED' || can === 'BLOCKED';
+  const m = store.meta();
+  const key = `${st.status}|${can}`;
+  if (m.waHealth === key) return;
+  const was = m.waHealth;
+  m.waHealth = key; store.save();
+  if (!was && !bad) return;
+  const why = (st.health_status?.entities || []).flatMap((e) => (e.errors || []).map((x) => x.error_description)).filter((x) => !/SIP/i.test(x || ''));
+  await tg.sendMessage(bad
+    ? fmt.card('🚨 <b>WhatsApp নম্বরে সমস্যা — কাস্টমার উত্তর পাবে না!</b>', `অবস্থা : <b>${tg.esc(st.status)}</b> · ${tg.esc(can)}`, why.length ? why.map((x) => `• ${tg.esc(x)}`).join('\n') : '', 'বিস্তারিত: <code>/wastatus</code>')
+    : '🟢 <b>WhatsApp নম্বর আবার ঠিক আছে</b> — বট উত্তর দিতে পারছে।');
+}
 
 // ---------- HTTP server ----------
 export const app = express();
