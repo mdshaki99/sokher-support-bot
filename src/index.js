@@ -4,7 +4,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment } from './ai.js';
+import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as push from './push.js';
@@ -1763,6 +1763,37 @@ async function checkTrx(raw, { replyTo } = {}) {
   return tg.sendMessage(text, { replyTo, buttons });
 }
 
+// ---------- 📢 Telegram channel post: owner writes → bot designs (emoji per line, design 24) → preview → post ----------
+const postDrafts = new Map(); // id → { text, wish, html, at }
+function postHtml(p) {
+  const esc = tg.esc;
+  const lines = (p.lines || []).filter((l) => l?.text);
+  const body = lines.map((l, i) => `${(l.emoji || '🔹').trim()} ${i === lines.length - 1 ? '┗━➤' : '┣━➤'} ${esc(l.text.trim())}`).join('\n');
+  // ⁣ / ⁤ → the premium emoji rows on top and bottom (telegram.js)
+  return `<blockquote>⁣<b>${(p.title_emoji || '📢').trim()} ${esc(p.title || '')}</b>\n\n${body}${p.footer ? `\n\n💜 <i>${esc(p.footer)}</i>` : ''}⁤</blockquote>`;
+}
+async function makePost(chatId, text, wish = '', id = null) {
+  const wait = await tg.sendMessage('🎨 পোস্ট সাজাচ্ছি…', { chatId });
+  try {
+    const p = await designPost(text, wish);
+    if (!p) throw new Error('সাজানো যায়নি');
+    const html = postHtml(p);
+    id = id || Date.now().toString(36);
+    postDrafts.set(id, { text, wish, html, at: Date.now() });
+    const ch = store.meta().postChannel;
+    await tg.call('deleteMessage', { chat_id: chatId, message_id: wait.message_id }).catch(() => {});
+    await tg.sendMessage(html, { chatId });
+    return tg.sendMessage(`👆 <b>প্রিভিউ</b> — এভাবেই চ্যানেলে যাবে।\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ এখনো চ্যানেল সেট করা নেই — চ্যানেলের যেকোনো পোস্ট বটে Forward করুন।'}`, { chatId,
+      buttons: [
+        [{ text: '✅ চ্যানেলে পোস্ট করুন', callback_data: `pp:${id}`, style: 'success' }],
+        [{ text: '🔄 অন্যভাবে সাজাও', callback_data: `pr:${id}`, style: 'primary' }, { text: '✏️ বদলাতে বলুন', callback_data: `pw:${id}` }],
+        [{ text: '❌ বাতিল', callback_data: `px:${id}`, style: 'danger' }],
+      ] });
+  } catch (e) {
+    return tg.editMessage(wait.message_id, `⚠️ পোস্ট বানানো যায়নি: ${tg.esc(e.message)}`, undefined, chatId).catch(() => {});
+  }
+}
+
 // ---------- Telegram menu (coloured reply keyboard) ----------
 const MENU = {
   open: '📋 খোলা রিপোর্ট',
@@ -1778,6 +1809,7 @@ const MENU = {
   check: '🔎 TrxID চেক',
   order: '📦 অর্ডার ভিউ',
   help: '❓ সাহায্য',
+  post: '📢 টেলিগ্রাম পোস্ট',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
@@ -1787,7 +1819,7 @@ const menuKeyboard = {
     [{ text: MENU.open, style: 'primary' }, { text: MENU.dash, style: 'success' }],
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
-    [{ text: MENU.learnFile, style: 'success' }],
+    [{ text: MENU.post, style: 'primary' }, { text: MENU.learnFile, style: 'success' }],
     [{ text: MENU.live, style: 'primary' }, { text: MENU.help, style: 'danger' }],
   ],
   resize_keyboard: true,
@@ -2033,6 +2065,25 @@ async function onTelegramUpdate(u) {
       adminState.set(q.message.chat.id, { step: 'eps_bal', trx: o.trx, amount: o.amount, epsIds: o.epsIds, at: Date.now() });
       return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
     }
+    if (['pp', 'pr', 'pw', 'px'].includes(kind)) {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const d = postDrafts.get(ref);
+      if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
+      const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
+      if (kind === 'px') { postDrafts.delete(ref); await lock('❌ বাতিল করা হয়েছে'); return tg.answerCallback(q.id, 'বাতিল'); }
+      if (kind === 'pr') { await tg.answerCallback(q.id, '🔄'); await lock('🔄 নতুন করে সাজানো হচ্ছে…'); return makePost(q.message.chat.id, d.text, `${d.wish || ''} আগেরটা থেকে আলাদা করে, অন্যরকম ইমোজি আর শিরোনামে`.trim(), ref); }
+      if (kind === 'pw') { adminState.set(q.message.chat.id, { step: 'post_wish', id: ref, at: Date.now() }); await tg.answerCallback(q.id, '✏️'); return tg.sendMessage('✏️ কী বদলাতে চান লিখুন (যেমন: "শিরোনাম বড় করো", "দাম আগে দাও", "আরও ছোট করো")', { keyboard: cancelKeyboard }); }
+      const ch = store.meta().postChannel;
+      if (!ch) return tg.answerCallback(q.id, 'আগে চ্যানেল সেট করুন: চ্যানেলের একটা পোস্ট বটে Forward করুন', true);
+      await tg.answerCallback(q.id, '📢 পোস্ট করছি…');
+      try {
+        const m = await tg.sendMessage(d.html, { chatId: ch.id });
+        postDrafts.delete(ref);
+        await lock(`✅ পোস্ট হয়েছে · ${adminName(q.from)}`);
+        const link = String(ch.id).startsWith('-100') && m?.message_id ? `https://t.me/c/${String(ch.id).slice(4)}/${m.message_id}` : '';
+        return tg.sendMessage(`✅ <b>${tg.esc(ch.title || 'চ্যানেলে')}</b> পোস্ট হয়েছে।`, link ? { buttons: [[{ text: '👀 পোস্টটা দেখুন', url: link }]] } : {});
+      } catch (e) { return tg.sendMessage(`⚠️ পোস্ট হয়নি: ${tg.esc(e.message)}\nবট কি চ্যানেলের Admin, আর "Post Messages" অনুমতি আছে?`); }
+    }
     if (kind === 'el') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       await tg.answerCallback(q.id, '🔐');
@@ -2173,6 +2224,18 @@ ${fmt.LINE}
     adminState.delete(msg.chat.id);
     return learnFromFile(msg);
   }
+  // 📢 set the post channel: forward any post from the channel (outside the emoji steps)
+  const fch = msg.forward_origin?.type === 'channel' ? msg.forward_origin.chat : msg.forward_from_chat;
+  if (fch?.type === 'channel' && !/^emoji/.test(learnStep || '') && inOurChat && (!msg.from || isAdmin(msg.from))) {
+    const me = await tg.call('getMe', {}).catch(() => null);
+    const mem = me ? await tg.call('getChatMember', { chat_id: fch.id, user_id: me.id }).catch(() => null) : null;
+    if (!mem || !['administrator', 'creator'].includes(mem.status)) {
+      return tg.sendMessage(`⚠️ <b>${tg.esc(fch.title || '')}</b> চ্যানেলে বট এখনো <b>Admin</b> না। চ্যানেলের Settings → Administrators → Add Admin → এই বট, তারপর আবার Forward করুন।`);
+    }
+    store.meta().postChannel = { id: fch.id, title: fch.title || '' };
+    store.save();
+    return tg.sendMessage(`✅ পোস্টের চ্যানেল সেট হয়েছে: <b>${tg.esc(fch.title || '')}</b>\nএখন মেনুর 📢 টেলিগ্রাম পোস্ট চেপে লিখুন।`, { keyboard: menuKeyboard });
+  }
   // a forwarded post with a picture: its premium emoji are in the caption
   if (!msg.text && /^emoji/.test(learnStep || '') && msg.caption_entities) msg = { ...msg, text: msg.caption, entities: msg.caption_entities };
   if (!msg.text) return;
@@ -2256,6 +2319,12 @@ ${fmt.LINE}
       store.save(); tg.setEmojiMap(meta.emojiMap);
       return tg.sendMessage(`✅ ${learned.length}টা প্রিমিয়াম ইমোজি শিখে নিয়েছি: ${learned.join(' ')}\nএখন থেকে বটের মেসেজে এগুলো প্রিমিয়াম দেখাবে। আরও দিতে আবার /emoji`, { keyboard: menuKeyboard });
     }
+    if (st.step === 'post' || st.step === 'post_wish') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      if (st.step === 'post_wish') { const d = postDrafts.get(st.id); if (!d) return tg.sendMessage('পুরনো খসড়া — আবার 📢 চাপুন।'); return makePost(msg.chat.id, d.text, text, st.id); }
+      return makePost(msg.chat.id, text);
+    }
     if (st.step === 'pm_bal') {
       adminState.delete(msg.chat.id);
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
@@ -2306,6 +2375,11 @@ ${fmt.LINE}
   if (text === MENU.check) {
     adminState.set(msg.chat.id, { step: 'check', at: Date.now() });
     return tg.sendMessage('🔎 TrxID লিখে পাঠান। Paymently আর বটের রিপোর্ট দুই জায়গায় খুঁজে জানাব।', { keyboard: cancelKeyboard });
+  }
+  if (text === MENU.post) {
+    adminState.set(msg.chat.id, { step: 'post', at: Date.now() });
+    const ch = store.meta().postChannel;
+    return tg.sendMessage(`📢 <b>টেলিগ্রাম পোস্ট</b>\n\nচ্যানেলে যা দিতে চান সেটা সাধারণভাবে লিখে পাঠান (নোটিশ, অফার, দাম…)। বট সুন্দর করে সাজিয়ে, মিল রেখে প্রিমিয়াম ইমোজি বসিয়ে আগে আপনাকে দেখাবে — ✅ চাপলে তবেই পোস্ট হবে।\n\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ চ্যানেল সেট করতে: আপনার চ্যানেলে বটকে <b>Admin</b> করুন, তারপর চ্যানেলের যেকোনো একটা পোস্ট এখানে Forward করুন।'}`, { keyboard: cancelKeyboard });
   }
   if (text === MENU.eps) {
     adminState.set(msg.chat.id, { step: 'eps_trx', at: Date.now() });

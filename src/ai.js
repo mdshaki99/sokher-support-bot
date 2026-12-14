@@ -367,3 +367,31 @@ export async function readPayment(images, text = '') {
   });
   return res.content.find((b) => b.type === 'tool_use')?.input || { trx_ids: [], payment_channel: 'unknown' };
 }
+
+// 📢 Turn the owner's notice into a neat channel post: title + one emoji per line (emoji chosen by meaning)
+export async function designPost(text, wish = '') {
+  const res = await client.messages.create({
+    model: config.ai.model,
+    max_tokens: 1200,
+    tools: [{
+      name: 'post',
+      description: 'A tidy Telegram channel post',
+      input_schema: {
+        type: 'object',
+        properties: {
+          title_emoji: { type: 'string', description: 'ONE emoji for the title, matching its meaning' },
+          title: { type: 'string', description: 'short, catchy title (same language as the text)' },
+          lines: {
+            type: 'array', maxItems: 14,
+            items: { type: 'object', properties: { emoji: { type: 'string', description: 'ONE emoji that fits this line (💎 diamond, 💰 money/price, ⏰ time, 🎁 offer, ⚠️ warning, ✅ ok, 📞 contact, 🔥 hot, 📢 notice, 🛒 order, 💳 payment, 🎮 game…)' }, text: { type: 'string', description: 'one short line, max ~45 characters' } }, required: ['emoji', 'text'] },
+          },
+          footer: { type: 'string', description: 'optional short closing line, e.g. a thank you or call to action' },
+        },
+        required: ['title_emoji', 'title', 'lines'],
+      },
+    }],
+    tool_choice: { type: 'tool', name: 'post' },
+    messages: [{ role: 'user', content: `এই লেখা থেকে টেলিগ্রাম চ্যানেলের জন্য সুন্দর, প্রফেশনাল একটা পোস্ট বানাও (Sokher TopUp — Free Fire ডায়মন্ড টপ-আপ সাইট)।\nনিয়ম: লেখার ভাষা আর সব তথ্য (দাম, সময়, নম্বর, লিংক) হুবহু রাখবে, নতুন তথ্য বানাবে না। ছোট ছোট লাইনে ভাগ করবে, প্রতিটা লাইনে মানে মিলিয়ে একটা ইমোজি। লাইনের ভেতরে আর কোনো ইমোজি দেবে না।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}\n\nলেখা:\n${text}` }],
+  });
+  return res.content.find((b) => b.type === 'tool_use')?.input || null;
+}
