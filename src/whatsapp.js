@@ -101,3 +101,14 @@ export async function setProfilePhoto(buffer, mime, appId) {
   if (!uj.h) throw new Error('upload: ' + JSON.stringify(uj.error || uj).slice(0, 200));
   return setProfile({ profile_picture_handle: uj.h });
 }
+
+// Health of the business number as Meta sees it (read-only)
+export async function phoneStatus() {
+  const f = 'display_phone_number,verified_name,status,quality_rating,messaging_limit_tier,name_status,code_verification_status,platform_type,throughput,account_mode,is_official_business_account,health_status';
+  const r = await fetch(`${base()}/${config.wa.phoneNumberId}?fields=${f}`, { headers: auth() });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`WhatsApp ${r.status}: ${JSON.stringify(j.error || j).slice(0, 300)}`);
+  const waba = process.env.WA_WABA_ID || '4747259952225029';
+  const s = await fetch(`${base()}/${waba}/subscribed_apps`, { headers: auth() }).then((x) => x.json()).catch(() => null);
+  return { ...j, subscribed: s?.data ? s.data.length : undefined };
+}

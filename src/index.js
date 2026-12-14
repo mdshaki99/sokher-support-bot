@@ -1820,6 +1820,19 @@ ${fmt.LINE}
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
   }
+  if (/^\/wastatus\b/.test(text)) {
+    try {
+      const st = await wa.phoneStatus();
+      const bad = st.status && st.status !== 'CONNECTED';
+      const hs = st.health_status;
+      const issues = (hs?.entities || []).flatMap((e) => (e.errors || []).map((x) => `• ${e.entity_type}: ${x.error_description || x.error_code}${x.possible_solution ? ` → ${x.possible_solution}` : ''}`));
+      return tg.sendMessage(fmt.card(`${bad || issues.length ? '🔴' : '🟢'} <b>WhatsApp নম্বরের অবস্থা</b>`,
+        fmt.tree('📱 <b>নম্বর</b>', [`${tg.esc(st.display_phone_number || '')} · ${tg.esc(st.verified_name || '')}`, `অবস্থা : <b>${tg.esc(st.status || '?')}</b>`, `প্ল্যাটফর্ম : ${tg.esc(st.platform_type || '?')}`, `মোড : ${tg.esc(st.account_mode || '?')}`]),
+        fmt.tree('📊 <b>মান</b>', [`কোয়ালিটি : <b>${tg.esc(st.quality_rating || '?')}</b>`, `দৈনিক লিমিট : ${tg.esc(st.messaging_limit_tier || '?')}`, `নাম অনুমোদন : ${tg.esc(st.name_status || '?')}`, st.subscribed !== undefined ? `Webhook অ্যাপ : ${st.subscribed ? '✅ যুক্ত' : '❌ যুক্ত নেই'}` : '']),
+        hs ? fmt.tree('🩺 <b>Meta-র হেলথ চেক</b>', [`সার্বিক : <b>${tg.esc(hs.can_send_message || '?')}</b>`, ...issues.map((x) => tg.esc(x))]) : '',
+        bad ? '⚠️ <b>নম্বর CONNECTED নেই — মেসেজ আসবে/যাবে না।</b> SIM-টা কি WhatsApp বা WhatsApp Business অ্যাপে খোলা হয়েছে? হলে API থেকে নম্বর বিচ্ছিন্ন হয়ে যায়।' : ''));
+    } catch (e) { return tg.sendMessage(`🔴 WhatsApp নম্বর দেখা যায়নি: <code>${tg.esc(e.message)}</code>\n<i>টোকেন বাতিল/মেয়াদ শেষ হলেও এমন হয়।</i>`); }
+  }
   const fileM = text.match(/^\/file(?:@\w+)?\s*([\s\S]*)$/);
   if (fileM) return sendProblemFile(fileM[1].trim()).catch((e) => tg.sendMessage(`⚠️ ফাইল বানানো যায়নি: ${tg.esc(e.message)}`));
   const odI = text.match(/^\/orderdebug(?:@\w+)?\s*#?(\d+)/);
