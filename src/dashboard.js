@@ -248,10 +248,21 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     waiters.add(wake);
     req.on('close', () => { waiters.delete(wake); clearTimeout(timer); });
   });
-  app.get('/admin/api/app-version', guard, (req, res) => res.json({
-    version: Number(process.env.APP_VERSION || 1),
-    url: process.env.APP_APK_URL || 'https://github.com/mdshaki99/sokher-support-bot/releases/latest/download/sokher-support.apk',
-  }));
+  // newest app build = latest GitHub release "app-vN" (checked at most every 30 min)
+  let relCache = { at: 0, version: 0 };
+  app.get('/admin/api/app-version', guard, async (req, res) => {
+    if (Date.now() - relCache.at > 30 * 60e3) {
+      try {
+        const r = await fetch('https://api.github.com/repos/mdshaki99/sokher-support-bot/releases/latest', { headers: { 'User-Agent': 'sokher-bot', Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(8000) });
+        const j = await r.json();
+        relCache = { at: Date.now(), version: Number(String(j.tag_name || '').match(/app-v(\d+)/)?.[1] || 0) };
+      } catch { relCache.at = Date.now(); }
+    }
+    res.json({
+      version: Number(process.env.APP_VERSION || relCache.version || 1),
+      url: process.env.APP_APK_URL || 'https://github.com/mdshaki99/sokher-support-bot/releases/latest/download/sokher-support.apk',
+    });
+  });
 
   app.get('/admin/api/unread', guard, (req, res) => {
     const list = store.allConvos().filter((c) => c.unread);
