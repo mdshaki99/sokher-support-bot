@@ -839,12 +839,12 @@ async function balanceStart(arg, chatMsgId, opts = {}) {
     const next = Math.round((mode === 'add' ? u.balance + Number(amt) : Number(amt)) * 100) / 100;
     if (next < 0) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `❌ নতুন ব্যালেন্স মাইনাস হয়ে যাচ্ছে (${tk(next)})। কিছু করা হয়নি।`));
     const key = Math.random().toString(36).slice(2, 10);
-    balancePending.set(key, { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, old: u.balance, next, mode, amount: amt, at: Date.now(), step: 1, ticketRef: opts.ticketRef, trx: opts.trx, url: u.url });
+    balancePending.set(key, { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, old: u.balance, next, mode, amount: amt, at: Date.now(), step: 1, ticketRef: opts.ticketRef, trx: opts.trx, alsoUsed: opts.alsoUsed, url: u.url });
     const diff = next - u.balance;
     return edit(fmt.card('💰 <b>ব্যালেন্স পরিবর্তন — নিশ্চিত করুন</b>',
       ['👤 ইউজার', fmt.fields([['User', u.name], ['Email', u.email], ['Support pin', users[0].pin], ['Phone', u.phone]])],
       ['টাকা', `🏦 এখন: <b>${tk(u.balance)}</b>\n🔄 হবে: <b>${tk(next)}</b>\n${diff >= 0 ? '➕' : '➖'} পার্থক্য: <b>${tk(Math.abs(diff))}</b>`],
-      diff > 0 ? (opts.trx ? `🔒 আগে Paymently-তে <code>${tg.esc(opts.trx)}</code> <b>Used</b> করবে, তারপর টাকা যোগ করবে` : '⚠️ কোনো TrxID দেওয়া হয়নি — Paymently-তে Used হবে না। কাস্টমার একই TrxID ওয়েবসাইটেও দিতে পারবে! TrxID-সহ দিতে: <code>/balance পিন +টাকা TrxID</code>') : '',
+      diff > 0 ? (opts.trx ? (opts.alsoUsed?.length ? `🔒 টাকা যোগ হলেই <code>${tg.esc(opts.trx)}</code> (EPS <code>${tg.esc(opts.alsoUsed[0])}</code>) <b>Used</b> হিসেবে লক হবে — আর কেউ এটা দিয়ে টাকা নিতে পারবে না` : `🔒 আগে Paymently-তে <code>${tg.esc(opts.trx)}</code> <b>Used</b> করবে, তারপর টাকা যোগ করবে`) : '⚠️ কোনো TrxID দেওয়া হয়নি — Paymently-তে Used হবে না। কাস্টমার একই TrxID ওয়েবসাইটেও দিতে পারবে! TrxID-সহ দিতে: <code>/balance পিন +টাকা TrxID</code>') : '',
       `⚠️ ✅ চাপলেই ওয়েবসাইটে সেভ হবে। ১০ মিনিট পর এই বাটন কাজ করবে না।`),
       [[{ text: '✅ হ্যাঁ, সেভ করো', callback_data: `b:${key}:yes`, style: 'success' }, { text: '❌ বাতিল', callback_data: `b:${key}:no`, style: 'danger' }],
        [{ text: '🌐 প্যানেলে দেখুন', url: u.url }]]);
@@ -865,7 +865,7 @@ async function balanceLookup(term, opts = {}) {
     await edit(`👤 ইউজার পেয়েছি, এখনকার ব্যালেন্স দেখছি…`);
     const u = await site.userInfo(users[0].id);
     const key = Math.random().toString(36).slice(2, 10);
-    balancePending.set(key, { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, phone: u.phone, url: u.url, old: u.balance, at: Date.now(), step: 0, ticketRef: opts.ticketRef, trx: opts.trx });
+    balancePending.set(key, { userId: u.id, name: u.name, email: u.email, pin: users[0].pin, phone: u.phone, url: u.url, old: u.balance, at: Date.now(), step: 0, ticketRef: opts.ticketRef, trx: opts.trx, alsoUsed: opts.alsoUsed });
     return edit(fmt.card('💰 <b>ব্যালেন্স</b>',
       ['👤 ইউজার', fmt.fields([['User', u.name], ['Email', u.email], ['Support pin', users[0].pin], ['Phone', u.phone]])],
       `🏦 এখনকার ব্যালেন্স: <b>${tk(u.balance)}</b>\n\nকী করবেন?`),
@@ -939,7 +939,7 @@ async function balanceApply(p, who) {
     const paidBefore = lockTrx && usedTrx(lockTrx);
     if (paidBefore && paidBefore.what !== 'resolved') return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `<code>${tg.esc(lockTrx)}</code> দিয়ে আগেই টাকা দেওয়া হয়েছে:\n${tg.esc(usedLine(paidBefore))}`) };
     let pmNote = '';
-    if (lockTrx && paymently.configured()) {
+    if (lockTrx && paymently.configured() && !p.alsoUsed?.length) {
       const meta0 = store.meta();
       meta0.pmLocks ||= {};
       const K = String(lockTrx).toUpperCase();
@@ -966,6 +966,8 @@ async function balanceApply(p, who) {
       // the same TrxID must not work again on the website → mark it Used in Paymently
       const trx0 = p.trx || (t0 && (t0.suggest?.trx || t0.trx_id));
       if (!t0 && p.trx && added0 > 0) markTrxUsed(p.trx, { what: 'balance', amount: added0, ref: '', by: who });
+      if (added0 > 0) for (const x of p.alsoUsed || []) markTrxUsed(x, { what: 'balance', amount: added0, ref: t0?.ref || '', by: who, wa: t0?.wa });
+      if (added0 > 0 && p.alsoUsed?.length && !pmNote) pmNote = `🔒 EPS পেমেন্ট <code>${tg.esc(p.trx)}</code> (${p.alsoUsed.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}) <b>Used</b> হিসেবে লক — বটে আর কেউ এটা দিয়ে টাকা নিতে পারবে না`;
       if (trx0 && added0 > 0 && paymently.configured() && !pmNote) pmNote = await pmUsedNote(trx0);
       if (p.ticketRef) await closeAutoMsgs(p.ticketRef, `${added0} টাকা যোগ করা হয়েছে · ${who}`);
       const t = store.getTicket(p.ticketRef);
@@ -1039,7 +1041,8 @@ async function epsLogin(chatId) {
 }
 
 let epsAfterLogin = null; // TrxID waiting for the login to finish
-let epsAfterLoginRef = null; // report to re-check (with a new suggestion) after the login
+let epsAfterLoginRef = null;
+const epsOffers = new Map(); // bKash TrxID → { amount, epsIds } from the last /eps check // report to re-check (with a new suggestion) after the login
 const orderBusy = new Set();
 
 async function epsSearchText(trx) {
@@ -1063,8 +1066,20 @@ async function epsSearchText(trx) {
     phone ? `📞 নম্বর: <code>${tg.esc(phone)}</code>` : '',
     when ? `🕒 সময়: ${tg.esc(String(when).replace('T', ' ').slice(0, 19))}` : '',
   ].filter(Boolean).join('\n');
-  const web = await websiteForEps(f, trx);
-  return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web || '') };
+  const facts = {};
+  const web = await websiteForEps(f, trx, facts);
+  const success = /success|complete|paid/i.test(String(statusTxt));
+  const epsIds = [get(/^transactionCode$/i), get(/merchantTransactionId/i)].filter(Boolean).map(String);
+  const pay = facts.site?.transaction || facts.site?.deposit;
+  const paySt = pay ? String(Object.entries(pay).find(([k]) => /status/i.test(k))?.[1] || '') : '';
+  const webPaid = Boolean(facts.site?.transaction) || (pay && /paid|success|complete/i.test(paySt) && !/unpaid/i.test(paySt)) || Boolean(facts.site?.order);
+  const used = usedTrx(trx) || epsIds.map(usedTrx).find(Boolean);
+  const offer = success && !webPaid && !used ? { trx, amount: numOf(amount), epsIds } : null;
+  const note = used ? `⛔ <b>এই পেমেন্ট দিয়ে আগেই টাকা দেওয়া হয়েছে</b>\n${tg.esc(usedLine(used))}`
+    : !success ? '⚠️ পেমেন্ট SUCCESS না — টাকা যোগ করবেন না'
+    : webPaid ? 'ℹ️ ওয়েবসাইটে এই পেমেন্ট আগেই জমা/অর্ডার হয়েছে — আবার টাকা যোগ করবেন না'
+    : `💡 <b>টাকা এসেছে, ওয়েবসাইটে জমা হয়নি</b> — নিচের বাটনে ${numOf(amount) || ''} টাকা যোগ করুন`;
+  return { text: fmt.card(title, ['✅ EPS-এ পাওয়া গেছে', pretty], web || '', note), offer };
 }
 
 // EPS IDs → website: deposit (user, amount, PAID/UNPAID) and the order made with it
@@ -1104,8 +1119,13 @@ async function epsCheck(trx, chatId) {
   const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
   const t0 = Date.now();
   try {
-    const { text, diag } = await epsSearchText(trx);
-    await say(`${text}\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`);
+    const { text, diag, offer } = await epsSearchText(trx);
+    const body = `${text}\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
+    if (offer) {
+      const k = `${offer.trx}`.slice(0, 30);
+      epsOffers.set(k, { ...offer, at: Date.now() });
+      await tg.editMessage(wait.message_id, body, [[{ text: `💰 ${offer.amount || ''} টাকা যোগ + 🔒 Used`, callback_data: `eb:${k}`, style: 'success' }]]).catch(() => tg.sendMessage(body));
+    } else await say(body);
     if (diag && /পাওয়া যায়নি|অনুমতি/.test(text)) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
   } catch (e) {
     if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
@@ -1651,6 +1671,18 @@ async function onTelegramUpdate(u) {
       await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `🔒 ${QUICK_LABEL[action].replace(/ — জানান/, '')} · ${adminName(q.from)}`, callback_data: 'noop' }], [{ text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }]] } }).catch(() => {});
       return;
     }
+    if (kind === 'eb') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const o = epsOffers.get(ref);
+      if (!o || Date.now() - o.at > 30 * MIN) return tg.answerCallback(q.id, 'পুরনো — আবার /eps TrxID দিন', true);
+      const u0 = usedTrx(o.trx) || o.epsIds.map(usedTrx).find(Boolean);
+      if (u0) return tg.answerCallback(q.id, `⛔ আগেই টাকা দেওয়া হয়েছে (${u0.ref || u0.by || ''})`, true);
+      await tg.answerCallback(q.id, '💰');
+      const t = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && [x.trx_id, ...(x.extraTrx || [])].some((v) => String(v || '').toUpperCase() === o.trx.toUpperCase()))[0];
+      if (t?.support_pin) return balanceStart(`${t.support_pin} +${o.amount}`, t.tgMainId, { ticketRef: t.ref, trx: o.trx, alsoUsed: o.epsIds });
+      adminState.set(q.message.chat.id, { step: 'eps_bal', trx: o.trx, amount: o.amount, epsIds: o.epsIds, at: Date.now() });
+      return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
+    }
     if (kind === 'sf') { await tg.answerCallback(q.id, '📄 ফাইল বানাচ্ছি…'); return sendProblemFile('').catch(() => {}); }
     if (kind === 'noop') return tg.answerCallback(q.id, 'এটা আগেই করা হয়েছে');
     if (kind === 'ov') {
@@ -1778,6 +1810,11 @@ ${fmt.LINE}
     if (st.step === 'eps_captcha') {
       adminState.delete(msg.chat.id);
       return epsAnswer(text);
+    }
+    if (st.step === 'eps_bal') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      return balanceStart(`${text.trim()} +${st.amount}`, msg.message_id, { trx: st.trx, alsoUsed: st.epsIds });
     }
     if (st.step === 'balance_amt') {
       adminState.delete(msg.chat.id);
