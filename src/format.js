@@ -50,11 +50,32 @@ export const fields = (pairs, skip = /^_|select\/deselect|updated/i) =>
 export function card(title, ...sections) {
   const parts = sections.filter((s) => s && (Array.isArray(s) ? s[1] : true))
     .map((s) => (Array.isArray(s) ? `${s[0] ? `<b>${s[0]}</b>\n` : ''}${s[1]}` : s));
-  // like the log channels: each block in its own quote box, one after another.
-  // \u2063 (invisible) marks where the premium decoration rows go — see telegram.js premium()
-  const boxes = [`\u2063${title}`, ...parts];
-  const last = boxes.length - 1;
-  return boxes.map((b, i) => `<blockquote>${b}${i === last ? '\u2063' : ''}</blockquote>`).join('\n');
+  return `${title}\n${LINE}\n${parts.join(`\n${LINE}\n`)}`; // logStyle() turns this into quote boxes
+}
+
+// ───── Log-channel look (applied to every HTML message sent to Telegram) ─────
+// blocks split by ━━━ → each its own quote box, a blank line between boxes,
+// inside a box: first line = heading, the rest hang on ├─ … └─ branches.
+// \u2063 / \u2064 (invisible) mark the top / bottom premium-emoji rows (telegram.js premium()).
+const TREE = /^\s*(?:├|└|│)/;
+function branch(par) {
+  const lines = par.split('\n');
+  if (lines.length < 2 || /<pre|<\/?blockquote/.test(par)) return par;
+  const head = lines[0];
+  const rest = lines.slice(1).map((l) => l.replace(/^\s+/, ''));
+  if (rest.some((l) => TREE.test(l))) return par;
+  return [head, ...rest.map((l, i) => `${i === rest.length - 1 ? '└─' : '├─'} ${l}`)].join('\n');
+}
+export function logStyle(html) {
+  if (typeof html !== 'string' || !html.includes(LINE) || html.includes('<blockquote')) return html;
+  let blocks = html.split(/\n*━{6,}\n*/).map((b) => b.trim()).filter(Boolean);
+  // a one-line title sits on top of the first box
+  if (blocks.length > 1 && !blocks[0].includes('\n')) blocks = [`${blocks[0]}\n\n${blocks[1]}`, ...blocks.slice(2)];
+  const out = blocks.map((b) => {
+    const pars = b.split(/\n\s*\n/).map(branch).join('\n\n');
+    return `<blockquote>\u2063${pars}\u2064</blockquote>`;
+  }).join('\n\n');
+  return out.length > 4000 ? html : out;
 }
 
 // Tree-style block (like the log channels): heading, then ├─ … └─ rows

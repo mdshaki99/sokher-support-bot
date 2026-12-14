@@ -1,3 +1,4 @@
+import { logStyle } from './format.js';
 // Telegram Bot API helpers (uses long polling, so no extra webhook is needed).
 import { config } from './config.js';
 
@@ -32,7 +33,7 @@ function re() {
   return emojiRe;
 }
 // emoji at the start of a line that has no saved match → a premium one from the pool (same emoji → same pick)
-const LINE_EMOJI = /(^|\n)((?:<(?:blockquote|b|i)>|\u2063|[├└│─ \t])*)(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
+const LINE_EMOJI = /(^|\n)((?:<(?:blockquote|b|i)>|\u2063|\u2064|[├└│─ \t])*)(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
 export function premium(html) {
   const r = re();
   if (!on() || typeof html !== 'string') return html;
@@ -51,7 +52,8 @@ export function premium(html) {
   let k = 0;
   return out
     .replace(LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
-    .replace(/\u2063/g, () => (k++ === 0 ? `${decorRow(seed)}\n` : `\n${decorRow(seed + 'z')}`));
+    .replace(/\u2063/g, () => `${decorRow(seed + 't' + k++)}\n`)
+    .replace(/\u2064/g, () => `\n${decorRow(seed + 'b' + k++)}`);
 }
 function premiumButtons(rows) {
   if (!Array.isArray(rows) || Date.now() < emojiOffUntil || !re()) return rows;
@@ -64,6 +66,8 @@ function premiumButtons(rows) {
 }
 
 export async function call(method, body) {
+  // every report/log looks like the log channels: quote boxes, branches, spacing
+  if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML') body = { ...body, text: logStyle(body.text) };
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
     const fancy = { ...body, text: premium(body.text) };
     if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
