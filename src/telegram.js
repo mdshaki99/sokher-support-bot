@@ -40,8 +40,8 @@ export function premium(html) {
   let inCode = 0;
   const out = !r ? html : html.split(/(<[^>]+>)/).map((part) => {
     if (part.startsWith('<')) {
-      if (/^<(code|pre)\b/i.test(part)) inCode++;
-      else if (/^<\/(code|pre)>/i.test(part)) inCode = Math.max(0, inCode - 1);
+      if (/^<(code|pre|tg-emoji)\b/i.test(part)) inCode++; // never wrap an emoji that is already premium
+      else if (/^<\/(code|pre|tg-emoji)>/i.test(part)) inCode = Math.max(0, inCode - 1);
       return part;
     }
     if (inCode) return part;
