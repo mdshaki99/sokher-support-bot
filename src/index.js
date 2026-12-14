@@ -77,7 +77,9 @@ async function getImage(id) {
 }
 
 const chatUrl = (wa) => dashboardUrl().replace('/admin?', `/admin/c/${wa}?`);
-const waLink = (wa) => `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>`;
+const isPhone = (wa) => /^\d+$/.test(String(wa || ''));
+// phone → clickable +880…; username customer (no phone) → @username or the ID
+const waLink = (wa) => (isPhone(wa) ? `<a href="https://wa.me/${wa}">+${tg.esc(wa)}</a>` : `👤 ${tg.esc(store.getConvo(wa).username ? '@' + store.getConvo(wa).username : wa)}`);
 
 // ---- TrxIDs the bot already paid out (balance added / order completed / marked solved) ----
 function usedTrx(trx) {
@@ -222,6 +224,7 @@ async function sendToCustomer(waId, text) {
 // ---------- live chat (human takeover) ----------
 const LIVE_MIN = Number(process.env.LIVE_MINUTES || 30); // bot comes back by itself if the admin goes quiet
 const normWa = (v) => {
+  if (/^[A-Z]{2}\.[\w.]+$/i.test(String(v || '').trim())) return String(v).trim(); // username ID (BSUID)
   let d = String(v || '').replace(/\D/g, '');
   if (d.startsWith('0') && d.length === 11) d = '88' + d;
   return d;
@@ -2663,8 +2666,23 @@ app.post('/webhook', (req, res) => {
     for (const entry of req.body.entry || []) {
       for (const change of entry.changes || []) {
         const v = change.value || {};
-        const names = Object.fromEntries((v.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
-        for (const m of v.messages || []) onWhatsAppMessage(m, names[m.from]);
+        // WhatsApp usernames (2026): a customer with a username may come without a phone number —
+        // then "from" is missing and only the business-scoped ID (from_user_id / contacts.user_id, e.g. "BD.123…") is given.
+        const meta = store.meta();
+        meta.bsuidPhone ||= {};
+        const byId = {};
+        for (const c of v.contacts || []) {
+          if (c.user_id && c.wa_id && meta.bsuidPhone[c.user_id] !== c.wa_id) { meta.bsuidPhone[c.user_id] = c.wa_id; store.save(); }
+          for (const k of [c.wa_id, c.user_id]) if (k) byId[k] = c;
+        }
+        for (const m of v.messages || []) {
+          const uid = m.from_user_id || (v.contacts || [])[0]?.user_id;
+          m.from = m.from || meta.bsuidPhone[uid] || uid;
+          if (!m.from) { console.error('[webhook] প্রেরক নেই', JSON.stringify(m).slice(0, 300)); continue; }
+          const c = byId[m.from] || byId[uid] || (v.contacts || [])[0];
+          if (c?.profile?.username) { const cv = store.getConvo(m.from); if (cv.username !== c.profile.username) { cv.username = c.profile.username; store.save(); } }
+          onWhatsAppMessage(m, c?.profile?.name);
+        }
         for (const s of v.statuses || []) {
           if (s.status === 'failed') console.error('[wa failed]', s.recipient_id, JSON.stringify(s.errors));
         }

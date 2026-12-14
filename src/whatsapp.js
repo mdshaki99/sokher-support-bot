@@ -9,7 +9,7 @@ async function post(body) {
   const r = await fetch(`${base()}/${config.wa.phoneNumberId}/messages`, {
     method: 'POST',
     headers: { ...auth(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messaging_product: 'whatsapp', ...body }),
+    body: JSON.stringify(toRecipient({ messaging_product: 'whatsapp', ...body })),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -18,6 +18,12 @@ async function post(body) {
     throw e;
   }
   return j;
+}
+
+// customer with a WhatsApp username and no phone → send to the business-scoped ID via "recipient"
+function toRecipient(b) {
+  if (b.to && !/^\d+$/.test(String(b.to))) { const { to, ...rest } = b; return { ...rest, recipient_type: 'individual', recipient: String(to) }; }
+  return b;
 }
 
 export const sendText = (to, text) =>

@@ -98,4 +98,4 @@ export function logMsg(wa, from, text, imageId) {
   save();
   for (const fn of logListeners) { try { fn(wa, from, text, imageId); } catch {} }
 }
-export const allConvos = () => Object.values(db.convos);
+export const allConvos = () => Object.values(db.convos).filter((c) => c.wa && c.wa !== 'undefined');

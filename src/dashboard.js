@@ -159,7 +159,7 @@ export function mountDashboard(app, d) {
         return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}">
 <div class="top"><span class="name">${esc(c.name || 'নাম নেই')}</span><span class="when">${ago(c.lastActivity)}</span></div>
 <div class="prev">${esc(prefix + prev)}</div>
-${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span>` : ''}<span class="tag">+${esc(c.wa)}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
+${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span>` : ''}<span class="tag">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : 'ইউজারনেম আইডি')}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
 </a>`;
       })
       .join('');
@@ -331,7 +331,7 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
     res.send(
       page(
         c.name || c.wa,
-        `<header><a href="/admin?key=${key}">←</a><h1>${esc(c.name || 'কাস্টমার')}<br><small style="font-weight:400;font-size:12px">+${esc(c.wa)}</small></h1>
+        `<header><a href="/admin?key=${key}">←</a><h1>${esc(c.name || 'কাস্টমার')}<br><small style="font-weight:400;font-size:12px">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : c.wa)}</small></h1>
 <a href="https://wa.me/${esc(c.wa)}" style="font-size:14px">WhatsApp</a></header>
 <div class="wrap">${req.query.msg ? `<div class="flash ${req.query.bad ? 'bad' : 'ok'}">${esc(req.query.msg)}</div>` : ''}${bar}${reports}${flash}<div class="chat">${msgs || '<p class="note">কোনো মেসেজ নেই</p>'}</div></div>
 <div class="compose"><div class="modes">${
@@ -508,14 +508,14 @@ ${list.map((t) => reportCard(t, key)).join('') || `<p class="note">${q ? 'কি
   });
 
   app.post('/admin/r/:ref/recheck', form, guard, async (req, res) => {
-    const back2 = /^\/admin\/(reports|c\/[\w]+)$/.test(req.body.back || '') ? req.body.back : '/admin/reports';
+    const back2 = /^\/admin\/(reports|c\/[\w.]+)$/.test(req.body.back || '') ? req.body.back : '/admin/reports';
     const r = await d.recheck(req.params.ref).catch((e) => ({ ok: false, msg: e.message }));
     go(res, req.body.key, back2, r.msg, !r.ok);
   });
 
   app.post('/admin/r/:ref', form, guard, async (req, res) => {
     const key = req.body.key;
-    const back2 = /^\/admin\/(reports|c\/[\w]+)$/.test(req.body.back || '') ? req.body.back : '/admin/reports';
+    const back2 = /^\/admin\/(reports|c\/[\w.]+)$/.test(req.body.back || '') ? req.body.back : '/admin/reports';
     if (req.body.a === 'claim') {
       const t = store.getTicket(req.params.ref);
       if (t && !t.claimedBy) { store.updateTicket(t.ref, { claimedBy: 'ড্যাশবোর্ড', claimedAt: Date.now() }); d.refreshReport?.(t.ref); }
@@ -626,7 +626,7 @@ h.onclick=function(){var o=b.classList.contains('open');document.querySelectorAl
   });
   app.post('/admin/c/:wa/block', form, guard, (req, res) => {
     if (d.blocked()[req.params.wa]) d.unblockWa(req.params.wa); else d.blockWa(req.params.wa, 'ড্যাশবোর্ড', 'ড্যাশবোর্ড');
-    const to = /^\/admin\/(reports|c\/[\w]+)$/.test(req.body.back || '') ? req.body.back : `/admin/c/${encodeURIComponent(req.params.wa)}`;
+    const to = /^\/admin\/(reports|c\/[\w.]+)$/.test(req.body.back || '') ? req.body.back : `/admin/c/${encodeURIComponent(req.params.wa)}`;
     go(res, req.body.key, to, d.blocked()[req.params.wa] ? '🚫 ব্লক করা হয়েছে' : '✅ আনব্লক করা হয়েছে');
   });
 
