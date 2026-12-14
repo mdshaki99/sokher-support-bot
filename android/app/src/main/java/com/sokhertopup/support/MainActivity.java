@@ -145,6 +145,7 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         WebSettings s = web.getSettings();
+        s.setMediaPlaybackRequiresUserGesture(true);
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setLoadWithOverviewMode(true);
@@ -173,6 +174,34 @@ public class MainActivity extends Activity {
                 bar.setVisibility(p < 100 ? View.VISIBLE : View.GONE);
                 bar.setProgress(p);
             }
+
+            // 📎 photo / video / audio picker for sending to customers
+            @Override
+            public boolean onShowFileChooser(WebView v, android.webkit.ValueCallback<android.net.Uri[]> cb, FileChooserParams params) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*", "audio/*"});
+                    startActivityForResult(Intent.createChooser(i, "ফাইল বেছে নিন"), 41);
+                } catch (Exception e) { fileCb = null; return false; }
+                return true;
+            }
+
+            // 🎤 voice recording in the chat page
+            @Override
+            public void onPermissionRequest(final android.webkit.PermissionRequest req) {
+                runOnUiThread(() -> {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        req.grant(req.getResources());
+                    } else {
+                        pendingMic = req;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 42);
+                    }
+                });
+            }
         });
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
@@ -184,6 +213,30 @@ public class MainActivity extends Activity {
         WatchService.start(this);
         new Handler(Looper.getMainLooper()).postDelayed(this::askBattery, 2500);
         checkUpdate();
+    }
+
+    private android.webkit.ValueCallback<android.net.Uri[]> fileCb;
+    private android.webkit.PermissionRequest pendingMic;
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 41 && fileCb != null) {
+            android.net.Uri[] out = null;
+            if (res == RESULT_OK && data != null && data.getData() != null) out = new android.net.Uri[]{data.getData()};
+            fileCb.onReceiveValue(out);
+            fileCb = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req == 42 && pendingMic != null) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) pendingMic.grant(pendingMic.getResources());
+            else pendingMic.deny();
+            pendingMic = null;
+        }
     }
 
     @Override

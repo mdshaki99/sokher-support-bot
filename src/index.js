@@ -21,8 +21,8 @@ const WINDOW = 23.5 * HOUR; // WhatsApp free-reply window (24h) with a safety ma
 // ---------- helpers ----------
 /** Send a WhatsApp text and record it in the dashboard log. */
 async function sendAs(waId, text, who = 'bot') {
-  await wa.sendText(waId, text);
-  store.logMsg(waId, who, text);
+  const r = await wa.sendText(waId, text);
+  store.logMsg(waId, who, text, undefined, { wid: r?.messages?.[0]?.id });
   if (who === 'admin') { const c = store.getConvo(waId); if (c.liveUntil && c.liveUntil > Date.now()) c.liveUntil = Date.now() + LIVE_MIN * MIN; }
 }
 
@@ -213,6 +213,51 @@ async function notifyCustomer(t, text, templateStatus) {
 }
 
 /** Send a free-text message from the team to any customer (24h rule respected). */
+// 📎 Photo / voice / video / file from the dashboard → WhatsApp (converted to a format WhatsApp accepts)
+const WA_OK = { image: /^image\/(jpeg|png)$/, audio: /^audio\/(ogg|mpeg|mp4|aac|amr)/, video: /^video\/(mp4|3gpp)$/ };
+async function ffmpegConvert(buffer, args, outExt) {
+  const { default: ffmpegPath } = await import('ffmpeg-static');
+  const { spawn } = await import('node:child_process');
+  const fsp = (await import('node:fs/promises')).default;
+  const os = await import('node:os');
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'wa-'));
+  const inF = path.join(dir, 'in'); const outF = path.join(dir, `out.${outExt}`);
+  await fsp.writeFile(inF, buffer);
+  await new Promise((ok, bad) => {
+    const p = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', inF, ...args, outF]);
+    let err = ''; p.stderr.on('data', (d) => { err += d; });
+    p.on('close', (code) => (code === 0 ? ok() : bad(new Error(`রূপান্তর হয়নি: ${err.slice(0, 200)}`))));
+    setTimeout(() => p.kill('SIGKILL'), 120e3);
+  });
+  const out = await fsp.readFile(outF);
+  fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  return out;
+}
+async function sendMediaToCustomer(waId, buffer, mime, name = '', caption = '', voice = false) {
+  const convo = store.getConvo(waId);
+  if (Date.now() - (convo.lastInbound || 0) >= WINDOW) return { ok: false, error: 'কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে' };
+  mime = String(mime || 'application/octet-stream').split(';')[0].toLowerCase();
+  let kind = /^image\//.test(mime) ? 'image' : /^audio\//.test(mime) || voice ? 'audio' : /^video\//.test(mime) ? 'video' : 'document';
+  // convert what WhatsApp won't take
+  if (kind === 'audio' && (voice || !WA_OK.audio.test(mime) || /webm/.test(mime))) { buffer = await ffmpegConvert(buffer, ['-vn', '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000'], 'ogg'); mime = 'audio/ogg'; }
+  else if (kind === 'image' && !WA_OK.image.test(mime)) { buffer = await ffmpegConvert(buffer, ['-frames:v', '1', '-q:v', '3'], 'jpg'); mime = 'image/jpeg'; }
+  else if (kind === 'video' && (!WA_OK.video.test(mime) || buffer.length > 15.5e6)) {
+    buffer = await ffmpegConvert(buffer, ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-vf', 'scale=min(720\,iw):-2', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart'], 'mp4'); mime = 'video/mp4';
+  }
+  const LIMIT = { image: 5e6, audio: 16e6, video: 16e6, document: 100e6 }[kind];
+  if (buffer.length > LIMIT) return { ok: false, error: `ফাইল খুব বড় (${(buffer.length / 1e6).toFixed(1)}MB, সর্বোচ্চ ${LIMIT / 1e6}MB)` };
+  const fname = name || `${kind}.${mime.split('/')[1] || 'bin'}`;
+  const id = await wa.uploadMedia(buffer, mime, fname);
+  // keep our own copy so the dashboard can show/play it
+  cacheImage(id, { buffer, mime });
+  (async () => { const fsp = (await import('node:fs/promises')).default; const f = path.join(mediaDir(), safeId(id)); await fsp.mkdir(mediaDir(), { recursive: true }); await fsp.writeFile(f, buffer); await fsp.writeFile(`${f}.mime`, mime); })().catch(() => {});
+  const r = await wa.sendMedia(waId, kind, id, caption, fname);
+  const label = { image: '🖼 ছবি', audio: '🎤 ভয়েস', video: '🎬 ভিডিও', document: `📄 ${fname}` }[kind] + (caption ? ` · ${caption}` : '');
+  store.logMsg(waId, 'admin', label, kind === 'image' ? id : undefined, { media: kind === 'image' ? undefined : { k: kind, id, name: fname }, wid: r?.messages?.[0]?.id });
+  setLive(convo, true);
+  return { ok: true, kind };
+}
+
 async function sendToCustomer(waId, text) {
   const convo = store.getConvo(waId);
   if (Date.now() - convo.lastInbound >= WINDOW) return false;
@@ -527,6 +572,8 @@ function onWhatsAppMessage(m, profileName) {
   else if (m.type === 'document' && /^image\//.test(m.document?.mime_type || ''))
     part = { imageId: m.document.id, text: m.document.caption || '' };
   else if (m.type === 'audio' || m.type === 'voice') part = { audioId: (m.audio || m.voice).id };
+  else if (m.type === 'video') part = { unsupported: 'video', media: { k: 'video', id: m.video.id }, text: m.video.caption || '' };
+  else if (m.type === 'document') part = { unsupported: 'document', media: { k: 'document', id: m.document.id, name: m.document.filename || '' }, text: m.document.caption || '' };
   else if (m.type === 'interactive' || m.type === 'button')
     part = { text: m.interactive?.button_reply?.title || m.button?.text || '' };
   else part = { unsupported: m.type };
@@ -568,7 +615,10 @@ async function handleParts(waId, parts) {
     p.unsupported = 'voice';
   }
   for (const p of parts) {
-    store.logMsg(waId, 'customer', p.unsupported ? `(${p.unsupported} – বট বোঝে না)` : p.text, p.imageId);
+    // keep voice / video / files playable in the dashboard
+    const media = p.audioId ? { k: 'audio', id: p.audioId } : p.media;
+    const label = p.audioId ? (p.text || '🎤 ভয়েস মেসেজ') : p.media?.k === 'video' ? `🎬 ভিডিও${p.text ? ` · ${p.text}` : ''}` : p.media?.k === 'document' ? `📄 ${p.media.name || 'ফাইল'}` : null;
+    store.logMsg(waId, 'customer', label || (p.unsupported ? `(${p.unsupported} – বট বোঝে না)` : p.text), p.imageId, { media });
   }
   const texts = parts.map((p) => p.text).filter(Boolean);
   const imageIds = parts.map((p) => p.imageId).filter(Boolean);
@@ -1945,6 +1995,16 @@ ${fmt.LINE}
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
     return saveVideo(msg, vCap[1].trim()).catch((e) => tg.sendMessage(`⚠️ ভিডিও রাখা যায়নি: ${tg.esc(e.message)}`));
   }
+  // 🖼 WhatsApp profile photo: just "/logo" → the saved Sokher Help Center logo
+  if (/^\/logo(?:@\w+)?\s*$/.test(msg.text || '')) {
+    if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    try {
+      const fsp = (await import('node:fs/promises')).default;
+      const buf = await fsp.readFile(new URL('../assets/wa-logo.jpg', import.meta.url));
+      await wa.setProfilePhoto(buf, 'image/jpeg', process.env.WA_APP_ID || '1148752528138597');
+      return tg.sendMessage('✅ হোয়াটসঅ্যাপ নম্বরের প্রোফাইল ছবিতে লোগো বসানো হয়েছে। (কাস্টমারদের ফোনে দেখাতে কিছুক্ষণ লাগতে পারে)', { replyTo: msg.message_id });
+    } catch (e) { return tg.sendMessage(`⚠️ প্রোফাইল ছবি বদলানো যায়নি: ${tg.esc(e.message)}`, { replyTo: msg.message_id }); }
+  }
   // 🖼 WhatsApp profile photo: send a photo with caption "/logo"
   if (/^\/logo\b/.test(msg.caption || '') && msg.photo) {
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
@@ -2755,7 +2815,7 @@ let appPush = () => {};
 mountDashboard(app, {
   onAppEvent: (fn) => { appEvent = fn; },
   appStatus: (info, pushFn) => { appInfo = info; appPush = pushFn; },
-  sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,
+  sendToCustomer, sendMediaToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,
   ticketAction, statsText, sendBackup, blockWa, unblockWa, blocked, sendPinVideo,
   videos: () => videos(),
   quickReplies: () => (store.meta().quickReplies ||= []),
@@ -2860,6 +2920,8 @@ app.post('/webhook', (req, res) => {
         }
         for (const s of v.statuses || []) {
           if (s.status === 'failed') console.error('[wa failed]', s.recipient_id, JSON.stringify(s.errors));
+          const to = s.recipient_id || s.recipient_user_id;
+          if (s.id && to) store.setMsgStatus(store.meta().bsuidPhone?.[to] && !store.allConvos().some((c) => c.wa === to) ? store.meta().bsuidPhone[to] : to, s.id, s.status);
         }
       }
     }

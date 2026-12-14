@@ -88,10 +88,21 @@ export const waForTg = (messageId) => (db.tgMap || {})[messageId];
 /** Full chat log for the dashboard: from = customer | bot | admin */
 const logListeners = [];
 export const onLog = (fn) => logListeners.push(fn);
-export function logMsg(wa, from, text, imageId) {
+// WhatsApp delivery ticks for our messages: sent → delivered → read (never goes backwards)
+const RANK = { sent: 1, delivered: 2, read: 3, failed: 4 };
+export function setMsgStatus(wa, wid, st) {
+  const list = [getConvo(wa)];
+  for (const c of list) {
+    const m = (c.log || []).findLast?.((x) => x.wid === wid) || (c.log || []).filter((x) => x.wid === wid).pop();
+    if (m && (RANK[st] || 0) > (RANK[m.st] || 0)) { m.st = st; if (st === 'read') c.seenAt = Date.now(); save(); return true; }
+  }
+  return false;
+}
+export function logMsg(wa, from, text, imageId, extra = {}) {
   const c = getConvo(wa);
   c.log = c.log || [];
-  c.log.push({ t: Date.now(), from, text: text ? String(text).slice(0, 4000) : '', img: imageId || undefined });
+  c.log.push({ t: Date.now(), from, text: text ? String(text).slice(0, 4000) : '', img: imageId || undefined,
+    media: extra.media || undefined, wid: extra.wid || undefined, st: extra.wid ? 'sent' : undefined });
   if (c.log.length > 300) c.log.splice(0, c.log.length - 300);
   c.lastActivity = Date.now();
   if (from === 'customer') { c.unread = (c.unread || 0) + 1; c.lastCustomerAt = Date.now(); }

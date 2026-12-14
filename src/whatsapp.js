@@ -76,6 +76,10 @@ export async function uploadMedia(buffer, mime, filename) {
   return j.id;
 }
 
+// any media we uploaded: image | audio | video | document
+export const sendMedia = (to, kind, mediaId, caption = '', filename = '') =>
+  post({ to, type: kind, [kind]: { id: mediaId, ...(caption && kind !== 'audio' ? { caption: String(caption).slice(0, 1000) } : {}), ...(kind === 'document' && filename ? { filename } : {}) } });
+
 export const sendVideo = (to, mediaId, caption = '') =>
   post({ to, type: 'video', video: { id: mediaId, ...(caption ? { caption: String(caption).slice(0, 1000) } : {}) } });
 

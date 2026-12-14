@@ -66,6 +66,12 @@ input[type=search]{width:100%;padding:11px 12px;border:1px solid #d1d7db;border-
 .msg small{display:block;font-size:11px;color:#667781;margin-top:3px;text-align:right}
 .customer{align-self:flex-start;background:#fff}.bot{align-self:flex-end;background:#d9fdd3}.admin{align-self:flex-end;background:#d6e9ff}
 .msg img{max-width:100%;border-radius:6px;display:block;margin-bottom:4px}
+.msg audio{width:240px;max-width:100%;display:block;margin:2px 0 4px}.msg video{max-width:100%;max-height:320px;border-radius:6px;display:block;margin-bottom:4px}
+.tick{font-size:12px;margin-left:4px;letter-spacing:-3px}.tick.read{color:#53bdeb}.tick.fail{color:#d92d20;letter-spacing:0}
+.tag.wait{background:#fff1d6;color:#9a5b00;font-weight:700}.tag.seen{background:#e1f3fb;color:#0a6f99}.tag.sent{background:#f0f2f5;color:#54656f}
+.filt{display:flex;gap:6px;margin:8px 0;overflow-x:auto}.filt button{flex:none;border:1px solid #d1d7db;background:#fff;color:#111b21;border-radius:16px;padding:6px 12px;font-size:13.5px}.filt button.on{background:#0b6e4f;color:#fff;border-color:#0b6e4f}
+.att{display:flex;gap:6px;max-width:760px;margin:0 auto 6px}.att button,.att label{background:#fff;color:#111b21;border:1px solid #d1d7db;border-radius:16px;padding:6px 12px;font-size:14px;cursor:pointer}.att .rec{background:#d92d20;color:#fff;border-color:#d92d20}
+#upst{font-size:13px;color:#54656f;align-self:center}
 .who{font-size:11px;font-weight:600;margin-bottom:2px;color:#0b6e4f}.admin .who{color:#1d5fb8}.customer .who{color:#667781}
 .report{background:#fff;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:14px}
 .compose{position:fixed;left:0;right:0;bottom:0;background:#f0f2f5;border-top:1px solid #d1d7db;padding:8px}
@@ -156,10 +162,18 @@ export function mountDashboard(app, d) {
         const last = c.log[c.log.length - 1];
         const prefix = last.from === 'customer' ? '' : last.from === 'bot' ? '🤖 ' : '👤 আপনি: ';
         const prev = last.text || (last.img ? '📷 ছবি' : '');
-        return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}">
+        // who is waiting for us / did the customer see our last message?
+        const waiting = last.from === 'customer';
+        const st = !waiting ? (c.log.filter((m) => m.from !== 'customer' && m.st).at(-1)?.st || '') : '';
+        const state = waiting ? 'wait' : st === 'read' ? 'seen' : 'sent';
+        const stateTag = waiting ? '<span class="tag wait">⏳ উত্তর বাকি</span>'
+          : st === 'read' ? '<span class="tag seen">✓✓ কাস্টমার দেখেছে</span>'
+            : st === 'delivered' ? '<span class="tag sent">✓✓ পৌঁছেছে, দেখেনি</span>'
+              : st === 'sent' ? '<span class="tag sent">✓ গেছে</span>' : st === 'failed' ? '<span class="tag unread">⚠️ যায়নি</span>' : '';
+        return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}" data-f="${c.unread ? 'unread ' : ''}${state}">
 <div class="top"><span class="name">${esc(c.name || 'নাম নেই')}</span><span class="when">${ago(c.lastActivity)}</span></div>
 <div class="prev">${esc(prefix + prev)}</div>
-${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span>` : ''}<span class="tag">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : 'ইউজারনেম আইডি')}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
+${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন · আপনি দেখেননি</span>` : ''}${stateTag}<span class="tag">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : 'ইউজারনেম আইডি')}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
 </a>`;
       })
       .join('');
@@ -173,6 +187,8 @@ ${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span
 <input type="search" placeholder="🔍 নাম বা নম্বর দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
 <link rel="manifest" href="/admin/manifest.webmanifest?key=${key}"><meta name="theme-color" content="#0b6e4f">
 <div id="notif" class="box" style="display:none;padding:12px"><b>📲 ফোনে নোটিফিকেশন</b><p style="font-size:13.5px;margin:6px 0 10px;color:#54656f">চালু করলে ড্যাশবোর্ড বন্ধ থাকলেও কাস্টমারের মেসেজ আসলে ফোনে নোটিফিকেশন আসবে।</p><button id="pushOn">🔔 নোটিফিকেশন চালু করুন</button> <span id="pushMsg" style="font-size:13px"></span></div>
+<div class="filt" id="filt"><button class="on" data-f="">সব</button><button data-f="unread">🔴 দেখিনি (${convos.filter((c) => c.unread).length})</button><button data-f="wait">⏳ উত্তর বাকি (${convos.filter((c) => c.log.at(-1).from === 'customer').length})</button><button data-f="seen">✓✓ দেখেছে</button></div>
+<script>document.getElementById('filt').onclick=function(e){var f=e.target.dataset.f;if(f===undefined)return;[].forEach.call(this.children,function(b){b.classList.toggle('on',b===e.target)});document.querySelectorAll('.card').forEach(function(c){c.style.display=!f||(' '+c.dataset.f+' ').indexOf(' '+f+' ')>-1?'':'none'})}</script>
 ${cards || '<p class="note">এখনো কোনো কথোপকথন নেই।</p>'}
 <script>
 (function(){
@@ -320,9 +336,17 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
     const who = { customer: '👤 কাস্টমার', bot: '🤖 বট', admin: '🧑‍💼 আপনি' };
     const msgs = (c.log || [])
       .map(
-        (m) => `<div class="msg ${m.from}"><div class="who">${who[m.from] || m.from}</div>${
-          m.img ? `<a href="/admin/media/${esc(m.img)}?key=${key}"><img loading="lazy" src="/admin/media/${esc(m.img)}?key=${key}" alt="ছবি"></a>` : ''
-        }${esc(m.text)}<small>${time(m.t)}</small></div>`
+        (m) => {
+          const src = (id) => `/admin/media/${esc(id)}?key=${key}`;
+          const med = m.media?.k === 'audio' ? `<audio controls preload="none" src="${src(m.media.id)}"></audio>`
+            : m.media?.k === 'video' ? `<video controls preload="metadata" src="${src(m.media.id)}"></video>`
+              : m.media?.k === 'document' ? `<a href="${src(m.media.id)}" target="_blank">📥 খুলুন</a><br>` : '';
+          const tick = m.from === 'customer' || !m.st ? '' : m.st === 'read' ? '<span class="tick read" title="কাস্টমার দেখেছে">✓✓</span>'
+            : m.st === 'delivered' ? '<span class="tick" title="পৌঁছেছে, দেখেনি">✓✓</span>' : m.st === 'failed' ? '<span class="tick fail">⚠️ যায়নি</span>' : '<span class="tick" title="গেছে">✓</span>';
+          return `<div class="msg ${m.from}"><div class="who">${who[m.from] || m.from}</div>${
+            m.img ? `<a href="${src(m.img)}"><img loading="lazy" src="${src(m.img)}" alt="ছবি"></a>` : ''
+          }${med}${esc(m.text)}<small>${time(m.t)}${tick}</small></div>`;
+        }
       )
       .join('');
     const open24 = Date.now() - (c.lastInbound || 0) < 23.5 * 3600e3;
@@ -340,7 +364,26 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
             : `🤖 বট উত্তর দিচ্ছে <form method="post" action="/admin/c/${esc(c.wa)}/mode"><input type="hidden" name="key" value="${key}"><input type="hidden" name="mode" value="live"><button>💬 আমি কথা বলব</button></form>`
         }</div>${open24 && d.quickReplies().length ? `<div class="chips">${d.quickReplies().map((x) => `<button type="button" onclick="var t=document.querySelector('.compose textarea');t.value=this.dataset.t;t.focus()" data-t="${esc(x)}">${esc(x.slice(0, 28))}${x.length > 28 ? '…' : ''}</button>`).join('')}</div>` : ''}${
           open24
-            ? `<form method="post" action="/admin/c/${esc(c.wa)}/send"><input type="hidden" name="key" value="${key}"><textarea name="text" placeholder="কাস্টমারকে লিখুন…" required></textarea><button>পাঠান</button></form>`
+            ? `<div class="att"><label>📎 ছবি / ভিডিও<input id="fil" type="file" accept="image/*,video/*,audio/*" hidden></label><button type="button" id="mic">🎤 ভয়েস</button><span id="upst"></span></div>
+<form method="post" action="/admin/c/${esc(c.wa)}/send"><input type="hidden" name="key" value="${key}"><textarea name="text" placeholder="কাস্টমারকে লিখুন…" required></textarea><button>পাঠান</button></form>
+<script>(function(){
+var U='/admin/c/${esc(c.wa)}/media?key=${encodeURIComponent(String(req.query.key || ''))}', st=document.getElementById('upst');
+function send(blob,name,voice){st.textContent='⏳ পাঠানো হচ্ছে…';
+  var cap=document.querySelector('.compose textarea').value.trim();
+  fetch(U+'&name='+encodeURIComponent(name||'')+'&voice='+(voice?1:0)+'&caption='+encodeURIComponent(cap),{method:'POST',headers:{'Content-Type':blob.type||'application/octet-stream'},body:blob})
+  .then(function(r){return r.json()}).then(function(j){if(j.ok){st.textContent='✔️ পাঠানো হয়েছে';location.reload()}else st.textContent='⚠️ '+(j.error||'পাঠানো যায়নি')})
+  .catch(function(){st.textContent='⚠️ পাঠানো যায়নি'})}
+document.getElementById('fil').onchange=function(){var f=this.files[0];if(f)send(f,f.name,false)};
+var rec=null,chunks=[],mic=document.getElementById('mic');
+mic.onclick=function(){
+  if(rec&&rec.state==='recording'){rec.stop();return}
+  if(!navigator.mediaDevices||!window.MediaRecorder){st.textContent='⚠️ এই ফোনে রেকর্ড হয় না';return}
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(s){
+    chunks=[];rec=new MediaRecorder(s);rec.ondataavailable=function(e){chunks.push(e.data)};
+    rec.onstop=function(){s.getTracks().forEach(function(t){t.stop()});mic.classList.remove('rec');mic.textContent='🎤 ভয়েস';send(new Blob(chunks,{type:rec.mimeType||'audio/webm'}),'voice',true)};
+    rec.start();mic.classList.add('rec');mic.textContent='⏹ থামিয়ে পাঠান';st.textContent='🔴 রেকর্ড হচ্ছে…'
+  }).catch(function(){st.textContent='⚠️ মাইকের অনুমতি দেওয়া হয়নি'})}
+})()</script>`
             : '<p class="note">কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে, তাই হোয়াটসঅ্যাপের নিয়মে এখন মেসেজ পাঠানো যাবে না।</p>'
         }</div><script>window.scrollTo(0,document.body.scrollHeight)</script>`
       )
@@ -369,9 +412,27 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
   app.get('/admin/media/:id', guard, async (req, res) => {
     try {
       const img = await d.getImage(req.params.id);
-      res.set('Content-Type', img.mime).set('Cache-Control', 'private, max-age=86400').send(img.buffer);
+      const buf = img.buffer; const total = buf.length;
+      res.set('Content-Type', img.mime).set('Cache-Control', 'private, max-age=86400').set('Accept-Ranges', 'bytes');
+      const m = String(req.get('range') || '').match(/bytes=(\d*)-(\d*)/);
+      if (m) {
+        const start = m[1] ? Number(m[1]) : 0; const end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1;
+        return res.status(206).set('Content-Range', `bytes ${start}-${end}/${total}`).send(buf.subarray(start, end + 1));
+      }
+      res.send(buf);
     } catch {
-      res.status(404).send('ছবি পাওয়া যায়নি');
+      res.status(404).send('ফাইল পাওয়া যায়নি');
+    }
+  });
+
+  // 📎 photo / voice / video from the dashboard → customer
+  app.post('/admin/c/:wa/media', express.raw({ type: () => true, limit: '60mb' }), guard, async (req, res) => {
+    try {
+      const r = await d.sendMediaToCustomer(req.params.wa, req.body, req.get('content-type'), String(req.query.name || ''), String(req.query.caption || ''), req.query.voice === '1');
+      res.json(r);
+    } catch (e) {
+      console.error('[dashboard media]', e.message);
+      res.json({ ok: false, error: e.message.slice(0, 200) });
     }
   });
 
