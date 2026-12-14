@@ -280,7 +280,7 @@ function actionRows(wa, { kinds = ['done', 'info', 'reject'], orderIds = [], pin
   for (const id of orderIds.slice(0, 3)) {
     rows.push([{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:w${wa}:${id}`, style: 'success' }, { text: `📦 #${id} দেখুন`, callback_data: `o:${id}` }]);
     rows.push([{ text: `💸 #${id} বাতিল + টাকা ফেরত`, callback_data: `cx:w${wa}:${id}`, style: 'danger' }, { text: `❌ শুধু বাতিল`, callback_data: `cn:w${wa}:${id}` }]);
-    rows.push([{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]);
+    rows.push([{ text: `🔄 #${id} Retry on Bot`, callback_data: `rb:w${wa}:${id}`, style: 'primary' }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }]);
   }
   const q = kinds.map((k) => ({ text: QUICK_LABEL[k], callback_data: `w:${wa}:${k}`, ...(k === 'reject' ? { style: 'danger' } : k === 'info' ? { style: 'primary' } : { style: 'success' }) }));
   for (let i = 0; i < q.length; i += 2) rows.push(q.slice(i, i + 2));
@@ -383,30 +383,39 @@ function toolHandlers(convo) {
         for (const o of orders.filter((x) => !/complete/i.test(x.status || '')).slice(0, 2)) {
           const d = await site.order(o.id).catch(() => null);
           if (!d) continue;
-          if (d.failureReason) o.problem = d.failureReason;
-          if (d.note) o.problem_note = d.note;
+          if (d.failureReason || d.note) {
+            const r = orderReason(d.failureReason || d.note);
+            o.problem_bn = r.cust;            // what to tell the customer (already in Bangla)
+            o._raw = d.failureReason || d.note; // for the Telegram card only
+            o._why = r;
+            if (r.ask === 'uid') o.customer_must = 'সঠিক Player ID (UID) পাঠাতে হবে';
+          }
           const acc = (d.fields || []).filter(([k]) => /player|uid|game\s*id|account|name|server/i.test(k)).slice(0, 4);
           if (acc.length) o.customer_gave = Object.fromEntries(acc);
         }
-        const hasProblem = orders.some((o) => o.problem || o.problem_note);
+        const hasProblem = orders.some((o) => o.problem_bn);
+        const needUid = orders.some((o) => o.customer_must);
         const cancelled = orders.filter((o) => /cancel/i.test(o.status || ''));
         if (cancelled.some((o) => /পাওয়া যায়নি/.test(o.refund || ''))) {
           tg.sendMessage(fmt.card('❌ <b>কাস্টমার বাতিল অর্ডারের খোঁজ নিচ্ছে — ফেরতের রেকর্ড নেই</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
-            cancelled.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.amount || '')}\n💸 ${tg.esc(o.refund)}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}`).join('\n')),
+            cancelled.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.amount || '')}\n💸 ${tg.esc(o.refund)}${o._why ? `\n❗ ${tg.esc(o._why.title)}` : ''}`).join('\n')),
             { buttons: [...cancelled.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]), ...actionRows(convo.wa, { kinds: ['refunded', 'info', 'reject'], pin: input.support_pin })] }).catch(() => {});
         }
         const stuck = orders.filter((o) => /looking|critical|hold|pending/i.test(o.status || ''));
         if (stuck.length && !convo._orderNoticeAt || (stuck.length && Date.now() - (convo._orderNoticeAt || 0) > 10 * MIN)) {
           convo._orderNoticeAt = Date.now();
           tg.sendMessage(fmt.card('📦 <b>কাস্টমার আটকে থাকা অর্ডারের খোঁজ নিচ্ছে</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
-            stuck.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.status || '')}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}${o.problem_note ? `\n📝 ${tg.esc(o.problem_note)}` : ''}${!o.problem && !o.problem_note ? '\n<i>কারণ পড়া যায়নি</i>' : ''}`).join('\n')),
+            stuck.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.status || '')}${o._why ? `\n${o._why.icon} <b>${tg.esc(o._why.title)}</b>\n👉 <i>${tg.esc(o._why.todo)}</i>\n📝 <i>${tg.esc(String(o._raw).slice(0, 120))}</i>` : '\n<i>কারণ পড়া যায়নি</i>'}`).join('\n\n')),
             { buttons: actionRows(convo.wa, { kinds: ['wait', 'info', 'fixed', 'done'], orderIds: stuck.map((o) => o.id), pin: input.support_pin }) }).catch(() => {});
         }
         const wallet = await site.userInfo(u.id).then((x) => x.balance).catch(() => null);
+        for (const o of orders) { delete o._raw; delete o._why; }
         return { ok: true, account: u.name, wallet_balance: wallet === null ? undefined : `${wallet.toFixed(2)} টাকা`, orders,
-          how_to_answer: hasProblem
-            ? 'অর্ডারে সমস্যা আছে (problem/problem_note)। ইংরেজি/টেকনিক্যাল লেখা কপি করবে না — সহজ বাংলায় ১-২ লাইনে কাস্টমারকে বোঝাবে কী সমস্যা আর তাকে কী করতে হবে। যেমন Invalid Player ID হলে: "আপনার দেওয়া Player ID (UID) সঠিক নয়, তাই অর্ডারটি আটকে আছে। ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID (৭-১৬ সংখ্যার) পাঠান।" customer_gave-এ তার দেওয়া তথ্য থাকলে সেটাও উল্লেখ করবে। "bot", "voucher", "stock", "refund the box" জাতীয় ভেতরের কথা বলবে না। কাস্টমার সঠিক তথ্য দিলে order_fix টুল কল করবে।'
-            : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।',
+          how_to_answer: needUid
+            ? 'অর্ডারে UID ভুল (customer_must)। এক মেসেজে বলবে: problem_bn, তাই অর্ডারটি আটকে আছে — ফ্রি ফায়ারের প্রোফাইল থেকে সঠিক UID পাঠান। customer_gave-এ তার দেওয়া UID থাকলে সেটা উল্লেখ করবে। কাস্টমার সঠিক UID দিলে order_fix টুল কল করবে।'
+            : hasProblem
+              ? 'অর্ডারে সমস্যা আছে। শুধু problem_bn লেখাটা দিয়ে এক মেসেজে বলবে কী সমস্যা, তারপর বলবে "আমরা দেখছি, কিছুক্ষণের মধ্যেই সমাধান পাবেন"। কাস্টমারের কাছে UID বা অন্য কোনো তথ্য চাইবে না, প্রশ্ন করবে না, আলাদা আলাদা মেসেজ দেবে না। নিজে থেকে কারণ বানাবে না। টিমকে আগেই জানানো হয়েছে।'
+              : 'স্ট্যাটাস সহজ ভাষায় ১-২ লাইনে বলবে।',
           cancelled_note: cancelled.length ? 'বাতিল অর্ডার: refund-এ টাকা ফেরত দেওয়া হয়েছে লেখা থাকলে বলবে টাকা ওয়ালেটে ফেরত গেছে, ব্যালেন্স দেখে নিতে। ফেরতের রেকর্ড না থাকলে বলবে "আমরা যাচাই করে দেখছি, একটু অপেক্ষা করুন" (টিমকে আগেই জানানো হয়েছে)। problem থাকলে বাতিলের কারণ সহজ বাংলায় বলবে।' : undefined };
       } catch (e) {
         console.error('[check_order]', e.message);
@@ -1316,6 +1325,7 @@ function suggestButtons(t, sg) {
   // an order that isn't cancelled yet → cancel buttons right in the suggestion
   if (sg.orderId && !/বাতিল/.test(sg.title || '')) {
     rows.push([{ text: `💸 #${sg.orderId} বাতিল + টাকা ফেরত`, callback_data: `cx:${t.ref}:${sg.orderId}`, style: 'danger' }, { text: '❌ শুধু বাতিল', callback_data: `cn:${t.ref}:${sg.orderId}` }]);
+    rows.push([{ text: `🔄 #${sg.orderId} Retry on Bot`, callback_data: `rb:${t.ref}:${sg.orderId}`, style: 'primary' }]);
   }
   // the other choices are always there too
   const small = { done: '✅ সমাধান', info: '❓ তথ্য চাই', reject: '❌ মেলেনি' };
@@ -1530,13 +1540,13 @@ async function orderText(id) {
 // why the order is being cancelled, in plain Bangla (goes into the panel's Delivery Message and to the customer)
 async function cancelReasonBn(id, refund) {
   const o = await site.order(id).catch(() => ({}));
-  const why = o.failureReason || o.note ? orderReason(o.failureReason || o.note) : null;
-  const reason = why && why.key !== 'none' && !/^[A-Za-z]/.test(why.title) ? why.title : 'অর্ডারটি এই মুহূর্তে সম্পন্ন করা সম্ভব হয়নি';
-  return `আপনার অর্ডার #${id} বাতিল করা হয়েছে। কারণ: ${reason}।${refund ? ' টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।' : ''}`;
+  const why = orderReason(o.failureReason || o.note || '');
+  return `আপনার অর্ডার #${id} বাতিল করা হয়েছে। কারণ: ${why.cust}।${refund ? ' টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।' : ''}`;
 }
 const orderActButtons = (id, ref = '-') => [
   [{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:${ref}:${id}`, style: 'success' }, { text: '💸 বাতিল + টাকা ফেরত', callback_data: `cx:${ref}:${id}`, style: 'danger' }],
-  [{ text: '❌ শুধু বাতিল', callback_data: `cn:${ref}:${id}` }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }],
+  [{ text: '🔄 Retry on Bot', callback_data: `rb:${ref}:${id}`, style: 'primary' }, { text: '❌ শুধু বাতিল', callback_data: `cn:${ref}:${id}` }],
+  [{ text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }],
 ];
 async function orderView(raw) {
   const v = String(raw || '').trim().replace(/^#/, '');
@@ -1710,6 +1720,37 @@ async function onTelegramUpdate(u) {
       if (!t?.trx_id) return tg.answerCallback(q.id, 'রিপোর্টে TrxID নেই');
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
+    }
+    if (kind === 'rb' || kind === 'ry') {
+      // 🔄 Retry on Bot — owner confirms; the customer is told only if it then completes
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const id = String(action || '').replace(/\D/g, '');
+      if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
+      const tk = /^R\d+$/i.test(ref || '') ? store.getTicket(ref) : null;
+      const wa = tk ? tk.wa : /^w/.test(ref || '') ? String(ref).slice(1) : '';
+      if (kind === 'rb') {
+        await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
+        const cur = await orderText(id).catch((e) => `⚠️ ${tg.esc(e.message)}`);
+        return tg.sendMessage(`${cur}\n${fmt.LINE}\n🔄 <b>অর্ডার #${id} আবার বটে পাঠাবেন (Retry on Bot)?</b>\n<i>সমস্যা ঠিক হয়ে থাকলে (স্টক/ব্যালেন্স ভরা, কাস্টমার প্যাকেজ কিনেছে) তবেই দিন।</i>`,
+          { buttons: [[{ text: `🔄 হ্যাঁ, #${id} Retry`, callback_data: `ry:${ref}:${id}`, style: 'primary' }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      }
+      if (orderBusy.has(id)) return tg.answerCallback(q.id, 'কাজ চলছে…');
+      orderBusy.add(id);
+      await tg.answerCallback(q.id, '🔄 আবার পাঠাচ্ছি…');
+      await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ #${id} Retry হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
+      try {
+        const r = await site.retryBot(id);
+        const done = /complete/i.test(r.after);
+        let told = '';
+        if (done && wa) told = await sendAs(wa, `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। ধন্যবাদ! 💜`, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
+        const why = r.failure ? orderReason(r.failure) : null;
+        return tg.sendMessage(fmt.card(done ? `✅ <b>#${id} Retry করে কমপ্লিট হয়েছে</b>` : `🔄 <b>#${id} আবার বটে পাঠানো হয়েছে</b>`,
+          ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 আগে: ${tg.esc(r.before || '?')}\n📦 এখন: <b>${tg.esc(r.after || '?')}</b>${r.note ? `\n💬 ${tg.esc(r.note)}` : ''}${why && !done ? `\n${why.icon} ${tg.esc(why.title)}` : ''}`],
+          done ? told : '👉 কয়েক মিনিট পর 📦 দিয়ে আবার দেখুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`),
+          { replyTo: q.message.message_id, buttons: done ? undefined : orderActButtons(id, ref) });
+      } catch (e) {
+        return tg.sendMessage(`❌ <b>#${id} Retry</b>: ${tg.esc(e.message)}`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      } finally { orderBusy.delete(id); }
     }
     if (kind === 'cn' || kind === 'cz') {
       // ❌ cancel only (no money back) — owner confirms; the customer is NOT messaged automatically
@@ -2581,19 +2622,25 @@ async function stuckOrders() {
 }
 
 // Plain-Bangla reason + what to do, from the panel's English "Bot Processing Results"
+// Plain-Bangla reason from the panel's English "Bot Processing Results".
+// title/todo = for the owner; cust = what the customer is told; ask = does the CUSTOMER need to send something?
 function orderReason(r = '') {
   const x = String(r);
-  if (!x) return { key: 'none', icon: '❔', title: 'কারণ লেখা নেই', todo: 'প্যানেলে অর্ডার খুলে দেখুন' };
-  if (/invalid player id|\buid\b/i.test(x)) return { key: 'uid', icon: '🎮', title: 'কাস্টমারের UID ভুল', todo: 'কাস্টমারের কাছে সঠিক UID নিয়ে Retry দিন, নয়তো Cancel & Refund' };
+  const GEN = 'অর্ডারটি এই মুহূর্তে সম্পন্ন করা সম্ভব হয়নি';
+  if (!x) return { key: 'none', icon: '❔', title: 'কারণ লেখা নেই', todo: 'প্যানেলে অর্ডার খুলে দেখুন', cust: GEN };
+  if (/invalid player id|wrong (player|uid)|player id.*(invalid|not found)|\buid\b.*(invalid|wrong|not found)/i.test(x)) return { key: 'uid', icon: '🎮', title: 'কাস্টমারের UID ভুল', todo: 'কাস্টমারের কাছে সঠিক UID নিয়ে Retry দিন, নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার দেওয়া Player ID (UID) সঠিক নয়', ask: 'uid' };
+  // "Your account does not have any Level Up package" → the customer's game ID doesn't have the Level Up pass
+  if (/does not have any .*level ?up|level ?up package/i.test(x)) return { key: 'nolevelup', icon: '🎮', title: 'কাস্টমারের আইডিতে Level Up প্যাকেজ কেনা নেই', todo: 'Retry দিন (কাস্টমার প্যাকেজ কিনে থাকলে), নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার ফ্রি ফায়ার আইডিতে Level Up প্যাকেজ কেনা নেই' };
+  if (/does not have any|not eligible|already (purchased|claimed|have)|limit reached/i.test(x)) return { key: 'noteligible', icon: '🎮', title: 'কাস্টমারের আইডিতে এই প্যাকেজ নেওয়া যাচ্ছে না', todo: 'Retry দিন, নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার ফ্রি ফায়ার আইডিতে এই প্যাকেজটি নেওয়া যাচ্ছে না' };
   if (/insufficient balance/i.test(x)) {
     const svc = x.match(/^(\w+)\s*:/)?.[1];
-    return { key: `bal-${svc || ''}`, icon: '💸', title: `${svc ? `${svc} ` : ''}প্রোভাইডারে ব্যালেন্স নেই`, todo: 'প্রোভাইডারে টাকা ভরে Retry দিন' };
+    return { key: `bal-${svc || ''}`, icon: '💸', title: `${svc ? `${svc} ` : ''}প্রোভাইডারে ব্যালেন্স নেই`, todo: 'প্রোভাইডারে টাকা ভরে Retry দিন', cust: GEN };
   }
-  if (/payment status unknown|manual chec/i.test(x)) return { key: 'unknown', icon: '⚠️', title: 'প্রোভাইডারে পেমেন্ট হয়েছে কিনা অজানা', todo: 'প্রোভাইডারে হাতে চেক করুন — হয়ে থাকলে Complete, না হলে Retry' };
-  if (/ambiguous|missing_report|missing its/i.test(x)) return { key: 'ambig', icon: '❓', title: 'বট নিশ্চিত না ডেলিভারি হয়েছে কিনা', todo: 'গেমে/প্রোভাইডারে হাতে চেক করে Complete বা Retry দিন' };
-  if (/timeout|time out|5\d\d|server|unavailable|connection/i.test(x)) return { key: 'server', icon: '🌐', title: 'প্রোভাইডার সার্ভারে সমস্যা', todo: 'একটু পর Retry দিন' };
-  if (/stock|voucher|does not have any|package/i.test(x)) return { key: 'stock', icon: '📦', title: 'এই প্যাকেজটি এখন স্টকে নেই', todo: 'স্টক ভরে Retry দিন, নয়তো বাতিল + টাকা ফেরত' };
-  return { key: x.slice(0, 40), icon: '❗', title: x.slice(0, 70), todo: 'প্যানেলে অর্ডার খুলে দেখুন' };
+  if (/payment status unknown|manual chec/i.test(x)) return { key: 'unknown', icon: '⚠️', title: 'প্রোভাইডারে পেমেন্ট হয়েছে কিনা অজানা', todo: 'প্রোভাইডারে হাতে চেক করুন — হয়ে থাকলে Complete, না হলে Retry', cust: GEN };
+  if (/ambiguous|missing_report|missing its/i.test(x)) return { key: 'ambig', icon: '❓', title: 'বট নিশ্চিত না ডেলিভারি হয়েছে কিনা', todo: 'গেমে/প্রোভাইডারে হাতে চেক করে Complete বা Retry দিন', cust: GEN };
+  if (/timeout|time out|5\d\d|server|unavailable|connection/i.test(x)) return { key: 'server', icon: '🌐', title: 'প্রোভাইডার সার্ভারে সমস্যা', todo: 'একটু পর Retry দিন', cust: GEN };
+  if (/out of stock|no stock|stock|voucher/i.test(x)) return { key: 'stock', icon: '📦', title: 'ভাউচার/স্টক নেই', todo: 'স্টক ভরে Retry দিন, নয়তো বাতিল + টাকা ফেরত', cust: 'এই প্যাকেজটি এখন স্টকে নেই' };
+  return { key: x.slice(0, 40), icon: '❗', title: x.slice(0, 70), todo: 'প্যানেলে অর্ডার খুলে দেখুন', cust: GEN };
 }
 const ago = (ms) => {
   const m = Math.max(1, Math.round((Date.now() - ms) / MIN));
@@ -2646,7 +2693,7 @@ async function alertStuckOrders() {
   const buttons = list.slice(0, 10).map((o) => [
     { text: `✅ #${o.id}`, callback_data: `oc:-:${o.id}`, style: 'success' },
     { text: '💸 ফেরত+বাতিল', callback_data: `cx:-:${o.id}`, style: 'danger' },
-    { text: '❌ বাতিল', callback_data: `cn:-:${o.id}` },
+    { text: '🔄 Retry', callback_data: `rb:-:${o.id}` },
   ]);
   if (list.length > 10) buttons.push([{ text: `📄 সবগুলো ফাইলে দেখুন (${list.length})`, callback_data: 'sf' }]);
   const m = await tg.sendMessage(text, { buttons }).catch(() => null);

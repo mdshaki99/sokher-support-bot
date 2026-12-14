@@ -616,6 +616,35 @@ async function openPopup(pg, comp, click) {
   return { snap, data, buttons, form: (data.mountedActionsData || data.mountedTableActionsData || [])[0] || {}, text: strip(html).match(/(cancel[\s\S]{0,300})/i)?.[1] || '' };
 }
 
+// "Retry on Bot" (inside the order's Details): send the order to the top-up bot again
+export async function retryBot(id) {
+  const sid = String(id).replace(/\D/g, '');
+  const before = await order(sid).catch(() => ({}));
+  const page = await get(`${PANEL}/orders`);
+  const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+  if (!comp) throw new Error('অর্ডার তালিকা পাওয়া যায়নি');
+  const { json } = await livewireCall(page.html, comp, { tableSearch: sid }, []);
+  const snap = json?.components?.[0]?.snapshot || comp.snapshot;
+  let r = await livewireCall(page.html, { ...comp, snapshot: snap }, {}, [{ path: '', method: 'mountTableAction', params: ['retry_bot', sid] }]);
+  if (r.res.status >= 400) throw new Error(`Retry চাপা যায়নি (HTTP ${r.res.status})`);
+  const sn = r.json?.components?.[0]?.snapshot;
+  // it asked "are you sure?" → confirm
+  try {
+    const d = unwrap(JSON.parse(sn || '{}').data || {});
+    if ((d.mountedTableActions || []).length) {
+      r = await livewireCall(page.html, { ...comp, snapshot: sn }, {}, [{ path: '', method: 'callMountedTableAction', params: [] }]);
+      if (r.res.status >= 400) throw new Error(`Retry নিশ্চিত করা যায়নি (HTTP ${r.res.status})`);
+    }
+  } catch (e) { if (/HTTP/.test(e.message)) throw e; }
+  let errors = {};
+  try { errors = JSON.parse(r.json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
+  if (Object.keys(errors).length) throw new Error('ওয়েবসাইট নেয়নি: ' + JSON.stringify(errors).slice(0, 200));
+  const notes = JSON.stringify(r.json?.components?.[0]?.effects?.dispatches || r.json?.components?.[0]?.effects || '').match(/"(?:title|body)":"([^"]{3,120})"/g)?.map((x) => x.replace(/^"\w+":"|"$/g, '')).join(' · ') || '';
+  await new Promise((ok) => setTimeout(ok, 6000)); // give the bot a moment
+  const after = await order(sid).catch(() => ({}));
+  return { before: before.status || '', after: after.status || '', failure: after.failureReason || '', note: notes };
+}
+
 export async function cancelDebug(id) {
   const e = await editPageCancel(id).catch((er) => ({ err: er.message, buttons: [] }));
   const lines = [`▶ অর্ডারের পেজ: ${e.err || e.buttons.map((b) => `[${b.label}] → ${b.click}`).join('\n') || 'Cancel বাটন নেই'}`];
