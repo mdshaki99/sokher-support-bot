@@ -1912,6 +1912,14 @@ ${fmt.LINE}
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
   }
+  if (/^\/app(status|test)\b/.test(text)) {
+    const i = appInfo() || {};
+    if (/apptest/.test(text)) appPush({ type: 'msg', wa: '0', name: '🔔 টেস্ট নোটিফিকেশন', text: 'অ্যাপের নোটিফিকেশন কাজ করছে ✅', unread: 1, path: '/admin' });
+    const ago = i.last ? Math.round((Date.now() - i.last.at) / 1000) : null;
+    return tg.sendMessage(fmt.card('📱 <b>অ্যাপের অবস্থা</b>',
+      ago === null ? '🔴 অ্যাপ এখনো সার্ভারের সাথে একবারও যোগাযোগ করেনি' : ago < 90 ? `🟢 অ্যাপ যুক্ত আছে (শেষ যোগাযোগ ${ago} সেকেন্ড আগে)` : `🟠 অ্যাপের শেষ যোগাযোগ ${Math.round(ago / 60)} মিনিট আগে — ফোন অ্যাপটা থামিয়ে দিয়েছে`,
+      `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
+  }
   const inboxM = text.match(/^\/inbox(?:@\w+)?\s*(on|off)?/i);
   if (inboxM) {
     const meta = store.meta();
@@ -2450,8 +2458,11 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
 let appEvent = () => {};
+let appInfo = () => null;
+let appPush = () => {};
 mountDashboard(app, {
   onAppEvent: (fn) => { appEvent = fn; },
+  appStatus: (info, pushFn) => { appInfo = info; appPush = pushFn; },
   sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,
   ticketAction, statsText, sendBackup, blockWa, unblockWa, blocked, sendPinVideo,
   videos: () => videos(),

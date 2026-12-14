@@ -227,6 +227,8 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   // ---- 📱 Android app: long-poll event feed (new customer messages / reports) + version check ----
   const events = [];
   const waiters = new Set();
+  const appPolls = { last: null };
+  d.appStatus?.(() => ({ last: appPolls.last, waiting: waiters.size }), (e) => pushEvent(e));
   const pushEvent = (e) => {
     events.push({ ...e, t: Date.now() + events.length % 1000 / 1000 });
     if (events.length > 300) events.splice(0, events.length - 300);
@@ -239,6 +241,7 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   });
   d.onAppEvent?.(pushEvent);
   app.get('/admin/api/events', guard, (req, res) => {
+    appPolls.last = { at: Date.now(), ua: String(req.get('user-agent') || '').slice(-40) };
     const since = Number(req.query.since) || Date.now();
     const pick = () => events.filter((e) => e.t > since);
     const done = () => { waiters.delete(wake); clearTimeout(timer); const list = pick(); res.json({ now: list.length ? list.at(-1).t : Math.max(since, Date.now() - 1000), events: list }); };
