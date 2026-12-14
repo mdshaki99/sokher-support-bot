@@ -1313,6 +1313,10 @@ function suggestButtons(t, sg) {
     checkbal: t.support_pin ? { text: '👤 কাস্টমারের ব্যালেন্স দেখুন', callback_data: `a:${t.ref}:0` } : null,
   };
   const rows = sg.actions.map((a) => b[a]).filter(Boolean).map((x) => [x]);
+  // an order that isn't cancelled yet → cancel buttons right in the suggestion
+  if (sg.orderId && !/বাতিল/.test(sg.title || '')) {
+    rows.push([{ text: `💸 #${sg.orderId} বাতিল + টাকা ফেরত`, callback_data: `cx:${t.ref}:${sg.orderId}`, style: 'danger' }, { text: '❌ শুধু বাতিল', callback_data: `cn:${t.ref}:${sg.orderId}` }]);
+  }
   // the other choices are always there too
   const small = { done: '✅ সমাধান', info: '❓ তথ্য চাই', reject: '❌ মেলেনি' };
   const rest = Object.keys(small).filter((a) => !sg.actions.includes(a)).map((a) => ({ text: small[a], callback_data: `t:${t.ref}:${a}` }));
@@ -1727,7 +1731,8 @@ async function onTelegramUpdate(u) {
     if (kind === 'cx' || kind === 'cy') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const id = String(action || '').replace(/\D/g, '');
-      const wa = String(ref || '').replace(/^w/, '');
+      const tk = /^R\d+$/i.test(ref || '') ? store.getTicket(ref) : null;
+      const wa = tk ? tk.wa : /^w/.test(ref || '') ? String(ref).slice(1) : '';
       if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
       if (kind === 'cx') {
         await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
@@ -1748,6 +1753,12 @@ async function onTelegramUpdate(u) {
           const msg = `✅ আপনার অর্ডার #${id} বাতিল করে টাকা ওয়ালেটে ফেরত দেওয়া হয়েছে। ওয়েবসাইটে ব্যালেন্স দেখে নিন 🙏`;
           told = await sendAs(wa, msg, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
           void pin;
+        }
+        if (okAll && tk && ['open', 'need_info'].includes(tk.status)) {
+          store.updateTicket(tk.ref, { status: 'done', handledBy: adminName(q.from), autoResolved: `অর্ডার #${id} বাতিল + টাকা ফেরত` });
+          await closeAutoMsgs(tk.ref, `অর্ডার #${id} বাতিল + টাকা ফেরত · ${adminName(q.from)}`).catch(() => {});
+          const fresh = store.getTicket(tk.ref);
+          await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
         }
         return tg.sendMessage(fmt.card(okAll ? `✅ <b>অর্ডার #${id} বাতিল + টাকা ফেরত</b>` : r.cancelled ? `⚠️ <b>#${id} বাতিল হয়েছে, কিন্তু ফেরতের রেকর্ড পাইনি</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>\n💸 ফেরত: ${r.refunded ? `✅ ${tg.esc(Object.values(r.refund).filter(Boolean).join(' · ').slice(0, 120))}` : '❌ রেকর্ড নেই'}`],
