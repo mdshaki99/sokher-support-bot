@@ -57,14 +57,18 @@ export function card(title, ...sections) {
 // blocks split by ━━━ → each its own quote box, a blank line between boxes,
 // inside a box: first line = heading, the rest hang on ├─ … └─ branches.
 // \u2063 / \u2064 (invisible) mark the top / bottom premium-emoji rows (telegram.js premium()).
-const TREE = /^\s*(?:├|└|│)/;
+// every line of a box starts with ONE emoji, so the emojis stand in one column and the text starts at the same place
+const LEAD = /^((?:<[^>]+>)*)(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*/u;
+const TREECH = /^\s*(?:[├└│┌]─*\s*)+/;
 function branch(par) {
-  const lines = par.split('\n');
-  if (lines.length < 2 || /<pre|<\/?blockquote/.test(par)) return par;
-  const head = lines[0];
-  const rest = lines.slice(1).map((l) => l.replace(/^\s+/, ''));
-  if (rest.some((l) => TREE.test(l))) return par;
-  return [head, ...rest.map((l, i) => `${i === rest.length - 1 ? '└─' : '├─'} ${l}`)].join('\n');
+  if (/<pre|<\/?blockquote/.test(par)) return par;
+  return par.split('\n').map((l) => {
+    let x = l.replace(TREECH, '').replace(/^\s+/, '');
+    if (!x) return x;
+    const m = x.match(LEAD);
+    if (m) return `${m[1]}${m[2]} ${x.slice(m[0].length)}`; // one space after the emoji, always
+    return `🔹 ${x}`;
+  }).join('\n');
 }
 export function logStyle(html) {
   if (typeof html !== 'string' || !html.includes(LINE) || html.includes('<blockquote')) return html;

@@ -52,8 +52,8 @@ export function premium(html) {
   let k = 0;
   return out
     .replace(LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
-    .replace(/\u2063/g, () => `${decorRow(seed + 't' + k++)}\n`)
-    .replace(/\u2064/g, () => `\n${decorRow(seed + 'b' + k++)}`);
+    .replace(/\u2063/g, () => `${decorRow(seed + 't' + k++)}\n\n`)   // a little air under the top row
+    .replace(/\u2064/g, () => `\n\n${decorRow(seed + 'b' + k++)}`);
 }
 function premiumButtons(rows) {
   if (!Array.isArray(rows) || Date.now() < emojiOffUntil || !re()) return rows;
