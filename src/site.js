@@ -572,17 +572,41 @@ async function mountOrderCancel(id) {
   // radio buttons / toggles: value + nearby label text
   for (const m of html.matchAll(/<input[^>]*type="radio"[^>]*mountedTableActionsData\.0\.([\w.]+)"[^>]*value="([^"]*)"/g)) (options[m[1]] ||= []).push({ value: m[2], label: m[2] });
   const modal = strip(html).match(/(cancel[\s\S]{0,600})/i)?.[1]?.slice(0, 600) || '';
-  return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, modal, sid };
+  // buttons in the popup: text + what they call (wire:click)
+  const buttons = [];
+  for (const b of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    const click = b[1].match(/wire:click(?:\.\w+)*="([^"]+)"/)?.[1] || '';
+    const label = strip(b[2]).replace(/\s+/g, ' ').trim();
+    if (label || click) buttons.push({ label: label.slice(0, 40), click });
+  }
+  return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, modal, sid, buttons };
 }
 
 export async function cancelDebug(id) {
   const m = await mountOrderCancel(id);
-  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 800)}\nলেখা: ${m.modal}`;
+  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 600)}\nপপআপের বাটন: ${m.buttons.filter((b) => b.label).map((b) => `[${b.label}] → ${b.click || '-'}`).join(' | ').slice(0, 900)}\nলেখা: ${m.modal.slice(0, 400)}`;
 }
 
 // Cancel AND return the money to the wallet. Refuses (changes nothing) unless the form clearly offers "return/refund".
 export async function cancelAndRefund(id) {
   const m = await mountOrderCancel(id);
+  // ⭐ the popup's own "Cancel and Return" button (money goes back to the wallet by itself)
+  const ret = m.buttons.find((b) => /cancel\s*(?:and|&amp;|&)\s*return|return/i.test(b.label) && b.click);
+  if (ret) {
+    const mm = ret.click.match(/^\s*([\w$.]+)\(([\s\S]*)\)\s*$/);
+    if (!mm) throw new Error(`"${ret.label}" বাটন বোঝা যায়নি: ${ret.click}`);
+    let params = [];
+    try { params = mm[2].trim() ? JSON.parse(`[${mm[2].replace(/'/g, '"')}]`) : []; } catch { throw new Error(`"${ret.label}" বাটন বোঝা যায়নি: ${ret.click}`); }
+    let { json, res } = await livewireCall(m.page.html, m.comp, {}, [{ path: '', method: mm[1].replace(/^\$wire\./, ''), params }]);
+    // a nested action (opens a confirm) → confirm it
+    const snapN = json?.components?.[0]?.snapshot;
+    try {
+      const d = unwrap(JSON.parse(snapN || '{}').data || {});
+      if ((d.mountedTableActions || []).length > 1) ({ json, res } = await livewireCall(m.page.html, { ...m.comp, snapshot: snapN }, {}, [{ path: '', method: 'callMountedTableAction', params: [] }]));
+    } catch {}
+    if (res.status >= 400) throw new Error(`সেভ হয়নি (HTTP ${res.status})`);
+    return await verifyCancel(id, m.action + ' → ' + ret.label);
+  }
   const RF = /refund|return|wallet|back/i;
   const updates = {};
   let refundSet = false;
@@ -604,10 +628,14 @@ export async function cancelAndRefund(id) {
   let errors = {};
   try { errors = JSON.parse(json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
   if (Object.keys(errors).length) throw new Error('ওয়েবসাইট নেয়নি: ' + JSON.stringify(errors).slice(0, 200));
+  return verifyCancel(id, m.action);
+}
+async function verifyCancel(id, action) {
+  pageCache.delete('/transactions');
   const after = await order(id).catch(() => ({}));
   const tx = await transactionsForOrder(id).catch(() => []);
   const refund = tx.find((t) => /refund|return|cancel/i.test(Object.values(t).join(' ')));
-  return { status: after.status || '', cancelled: /cancel/i.test(after.status || ''), refunded: !!refund, refund, order: after, action: m.action };
+  return { status: after.status || '', cancelled: /cancel/i.test(after.status || ''), refunded: !!refund, refund, order: after, action };
 }
 
 // ---------------- Order status (owner confirms with a code) ----------------
