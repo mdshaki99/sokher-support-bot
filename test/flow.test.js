@@ -307,6 +307,11 @@ console.log('✔ training (/learn, learn button, /forget)');
   await onTelegramUpdate({ message: { message_id: 9511, chat: { id: -100500 }, from: { id: 1 }, text: '/file NOPE_NOTHING' } });
   assert.match(calls.tg.filter((c) => c.method === 'sendMessage').at(-1).body.text, /পাওয়া যায়নি/);
   console.log('✔ /file');
+  // quick action on a non-report card: tells the customer and locks the buttons
+  await onTelegramUpdate({ callback_query: { id: 'w1', from: { id: 1, first_name: 'Admin' }, message: { message_id: 777, chat: { id: -100500 } }, data: `w:${WA}:refunded` } });
+  assert.match(calls.wa.at(-1).text.body, /ওয়ালেটে ফেরত/);
+  assert.ok(calls.tg.some((c) => c.method === 'editMessageReplyMarkup' && /🔒/.test(JSON.stringify(c.body))));
+  console.log('✔ quick actions');
   await onTelegramUpdate({ message: { message_id: 9503, chat: { id: -100500 }, from: { id: 1 }, text: '/ratings' } });
   assert.ok(calls.tg.filter((c) => c.method === "sendMessage").at(-1).body.text.length > 0);
   for (const x of store.ticketsWhere((x) => x.wa === A)) store.updateTicket(x.ref, { status: 'done' });

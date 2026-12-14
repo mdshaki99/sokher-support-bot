@@ -260,6 +260,32 @@ async function checkAlert() {
 const CUSTOMER_WAIT = 'আমরা যাচাই করে দেখছি। একটু সময় দিন, ধৈর্য ধরে অপেক্ষা করুন, কিছুক্ষণের মধ্যেই সমাধান পাবেন।';
 const CUSTOMER_WAIT_HINT = `তথ্য নেওয়া হয়েছে। কাস্টমারকে শুধু এটুকু বলো (তার ভাষায়): "${CUSTOMER_WAIT}" — রিপোর্ট, অ্যাডমিন, টিমের কাছে পাঠানো, লিমিট বা কোনো সমস্যার কথা বলবে না।`;
 
+// ---- Action buttons for cards that are not payment reports (order problems, escalations, limits) ----
+const QUICK = {
+  done: '✅ আপনার সমস্যার সমাধান হয়েছে। আর কোনো সমস্যা হলে জানাবেন, ধন্যবাদ 🙏',
+  fixed: '✅ আপনার অর্ডারের তথ্য ঠিক করা হয়েছে, অর্ডারটি আবার প্রসেস হচ্ছে। একটু অপেক্ষা করুন 🙏',
+  refunded: '✅ বাতিল অর্ডারের টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে। ওয়েবসাইটে ব্যালেন্স দেখে নিন 🙏',
+  info: 'ℹ️ বিষয়টি যাচাই করতে আরও কিছু তথ্য দরকার। দয়া করে সাপোর্ট পিন, অর্ডার নম্বর আর পরিষ্কার স্ক্রিনশট পাঠান।',
+  reject: '❌ দুঃখিত, যাচাই করে আপনার দেওয়া তথ্যের সাথে মিল পাওয়া যায়নি। সঠিক তথ্য থাকলে আবার পাঠান।',
+  wait: '⏳ আপনার অর্ডারটি প্রসেস হচ্ছে, কিছুক্ষণের মধ্যেই পেয়ে যাবেন। একটু অপেক্ষা করুন 🙏',
+};
+const QUICK_LABEL = { done: '✅ সমাধান — জানান', fixed: '✅ ঠিক করেছি — জানান', refunded: '✅ টাকা ফেরত — জানান', info: '❓ তথ্য চাই', reject: '❌ মেলেনি', wait: '⏳ অপেক্ষা করতে বলুন' };
+function actionRows(wa, { kinds = ['done', 'info', 'reject'], orderIds = [], pin } = {}) {
+  const rows = [];
+  for (const id of orderIds.slice(0, 3)) {
+    rows.push([{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:w${wa}:${id}`, style: 'success' }, { text: `📦 #${id} দেখুন`, callback_data: `o:${id}` }]);
+    rows.push([{ text: `🌐 #${id} প্যানেলে (Retry / Cancel)`, url: site.panelUrl(`/orders/${id}/edit`) }]);
+  }
+  const q = kinds.map((k) => ({ text: QUICK_LABEL[k], callback_data: `w:${wa}:${k}`, ...(k === 'reject' ? { style: 'danger' } : k === 'info' ? { style: 'primary' } : { style: 'success' }) }));
+  for (let i = 0; i < q.length; i += 2) rows.push(q.slice(i, i + 2));
+  const last = [];
+  if (/^\d{4,8}$/.test(String(pin || ''))) last.push({ text: '💰 ব্যালেন্স', callback_data: `bl:${pin}` });
+  last.push({ text: '💬 লাইভ চ্যাট', callback_data: `h:${wa}:live` });
+  rows.push(last);
+  rows.push([{ text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }, { text: '💬 হোয়াটসঅ্যাপ', url: `https://wa.me/${wa}` }]);
+  return rows;
+}
+
 function toolHandlers(convo) {
   return {
     async send_to_admin(input) {
@@ -273,7 +299,8 @@ function toolHandlers(convo) {
         // nothing gets lost: the owner still sees what the customer sent
         tg.sendMessage(fmt.card('⚠️ <b>রিপোর্ট লিমিট — নতুন রিপোর্ট বানানো হয়নি</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
           fmt.fields([['Support pin', input.support_pin], ['TrxID', input.trx_id], ['Amount', input.amount], ['Problem', input.problem]]),
-          `<i>এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা। আগেরগুলো সমাধান করলে আবার নতুন রিপোর্ট পাঠাতে পারবে।</i>`)).catch(() => {});
+          `<i>এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা। আগেরগুলো সমাধান করলে আবার নতুন রিপোর্ট পাঠাতে পারবে।</i>`),
+          { buttons: actionRows(convo.wa, { pin: input.support_pin }) }).catch(() => {});
         return { ok: true, message: CUSTOMER_WAIT_HINT };
       }
       const dup = store.ticketsWhere(
@@ -359,14 +386,14 @@ function toolHandlers(convo) {
         if (cancelled.some((o) => /পাওয়া যায়নি/.test(o.refund || ''))) {
           tg.sendMessage(fmt.card('❌ <b>কাস্টমার বাতিল অর্ডারের খোঁজ নিচ্ছে — ফেরতের রেকর্ড নেই</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
             cancelled.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.amount || '')}\n💸 ${tg.esc(o.refund)}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}`).join('\n')),
-            { buttons: cancelled.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]) }).catch(() => {});
+            { buttons: [...cancelled.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]), ...actionRows(convo.wa, { kinds: ['refunded', 'info', 'reject'], pin: input.support_pin })] }).catch(() => {});
         }
         const stuck = orders.filter((o) => /looking|critical|hold|pending/i.test(o.status || ''));
         if (stuck.length && !convo._orderNoticeAt || (stuck.length && Date.now() - (convo._orderNoticeAt || 0) > 10 * MIN)) {
           convo._orderNoticeAt = Date.now();
           tg.sendMessage(fmt.card('📦 <b>কাস্টমার আটকে থাকা অর্ডারের খোঁজ নিচ্ছে</b>', `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)} · পিন <code>${tg.esc(input.support_pin)}</code>`,
             stuck.map((o) => `🧾 <b>#${tg.esc(o.id)}</b> · ${tg.esc(o.product || '')} · ${tg.esc(o.status || '')}${o.problem ? `\n❗ ${tg.esc(o.problem)}` : ''}${o.problem_note ? `\n📝 ${tg.esc(o.problem_note)}` : ''}${!o.problem && !o.problem_note ? '\n<i>কারণ পড়া যায়নি</i>' : ''}`).join('\n')),
-            { buttons: stuck.slice(0, 3).map((o) => [{ text: `📦 #${o.id} দেখুন`, callback_data: `o:${o.id}` }]) }).catch(() => {});
+            { buttons: actionRows(convo.wa, { kinds: ['wait', 'info', 'fixed', 'done'], orderIds: stuck.map((o) => o.id), pin: input.support_pin }) }).catch(() => {});
         }
         const wallet = await site.userInfo(u.id).then((x) => x.balance).catch(() => null);
         return { ok: true, account: u.name, wallet_balance: wallet === null ? undefined : `${wallet.toFixed(2)} টাকা`, orders,
@@ -384,10 +411,7 @@ function toolHandlers(convo) {
       const m = await tg.sendMessage(fmt.card('🙋 <b>কাস্টমার সমস্যার কথা বলছে — দেখুন</b>',
         `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
         fmt.fields([['Support pin', input.support_pin], ['অর্ডার', id ? `#${id}` : ''], ['সমস্যা', input.problem], ['বট যা দেখেছে', input.bot_saw]])),
-        { buttons: [...(id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }]] : []),
-          ...(/^\d{4,8}$/.test(String(input.support_pin || '')) ? [[{ text: '💰 ব্যালেন্স দেখুন / ঠিক করুন', callback_data: `bl:${input.support_pin}` }]] : []),
-          [{ text: '💬 লাইভ চ্যাটে কথা বলুন', callback_data: `h:${convo.wa}:live` }],
-          [{ text: '📊 পুরো কথোপকথন', url: chatUrl(convo.wa) }]] }).catch(() => null);
+        { buttons: actionRows(convo.wa, { kinds: ['done', 'refunded', 'info', 'reject'], orderIds: id ? [id] : [], pin: input.support_pin }) }).catch(() => null);
       if (m?.message_id) store.mapTg(m.message_id, convo.wa);
       return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
@@ -397,7 +421,7 @@ function toolHandlers(convo) {
         `👤 ${tg.esc(convo.name || '')} · ${waLink(convo.wa)}`,
         fmt.fields([['Support pin', input.support_pin], ['সমস্যা', input.problem], ['কাস্টমারের নতুন তথ্য', input.new_info]]),
         '<i>প্যানেলে অর্ডারে তথ্যটা ঠিক করে Retry দিন, অথবা Cancel &amp; Refund।</i>'),
-        { buttons: id ? [[{ text: `📦 অর্ডার #${id} দেখুন`, callback_data: `o:${id}` }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] : undefined }).catch(() => null);
+        { buttons: actionRows(convo.wa, { kinds: ['fixed', 'info', 'reject', 'done'], orderIds: id ? [id] : [], pin: input.support_pin }) }).catch(() => null);
       if (m?.message_id) store.mapTg(m.message_id, convo.wa);
       return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
@@ -1289,6 +1313,11 @@ async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
 async function completeOrderFor(ref, id, who) {
   const r = await site.setOrderStatus(id, 'completed');
   let note = '';
+  if (r.ok && /^w\d+$/.test(ref || '')) {
+    const wa = ref.slice(1);
+    note = await sendAs(wa, `✅ আপনার অর্ডার #${id} কমপ্লিট হয়েছে। ধন্যবাদ 🙏`, 'admin').then(() => 'কাস্টমারকে জানানো হয়েছে').catch(() => 'কাস্টমারকে জানানো যায়নি (২৪ ঘণ্টার নিয়ম)');
+    ref = '';
+  }
   if (r.ok && ref) {
     const t0 = store.getTicket(ref);
     if (t0) markTrxUsed(t0.suggest?.trx || t0.trx_id, { what: 'order', orderId: id, ref, by: who, wa: t0.wa });
@@ -1297,7 +1326,7 @@ async function completeOrderFor(ref, id, who) {
     if (t && ['open', 'need_info'].includes(t.status)) note = (await ticketAction(ref, 'done', who)).msg;
   }
   const text = fmt.card(r.ok ? `✅ <b>অর্ডার #${tg.esc(id)} কমপ্লিট হয়েছে</b>` : `⚠️ <b>অর্ডার #${tg.esc(id)} সেভ হয়েছে কিন্তু মিলছে না</b>`,
-    `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`, ref && note ? `📋 রিপোর্ট ${ref}: ${tg.esc(note)}` : '', `👤 ${tg.esc(who)}`);
+    `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`, note ? `📲 ${ref ? `রিপোর্ট ${ref}: ` : ''}${tg.esc(note)}` : '', `👤 ${tg.esc(who)}`);
   return { ok: r.ok, text, url: site.panelUrl(`/orders/${id}/edit`) };
 }
 
@@ -1556,6 +1585,20 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
     }
+    if (kind === 'w') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const wa = ref; const text = QUICK[action];
+      if (!text) return tg.answerCallback(q.id, '?');
+      try {
+        await sendAs(wa, text, 'admin');
+      } catch (e) {
+        return tg.answerCallback(q.id, '⚠️ পাঠানো যায়নি — কাস্টমার গত ২৪ ঘণ্টায় মেসেজ দেয়নি (হোয়াটসঅ্যাপের নিয়ম)', true);
+      }
+      await tg.answerCallback(q.id, '📲 কাস্টমারকে জানানো হয়েছে');
+      await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `🔒 ${QUICK_LABEL[action].replace(/ — জানান/, '')} · ${adminName(q.from)}`, callback_data: 'noop' }], [{ text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }]] } }).catch(() => {});
+      return;
+    }
+    if (kind === 'noop') return tg.answerCallback(q.id, 'এটা আগেই করা হয়েছে');
     if (kind === 'ov') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const t = store.getTicket(ref);
@@ -1572,7 +1615,7 @@ async function onTelegramUpdate(u) {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const id = String(action || '').replace(/\D/g, '');
       if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
-      const t = store.getTicket(ref);
+      const t = /^R\d+$/i.test(ref) ? store.getTicket(ref) : null;
       if (t && !['open', 'need_info'].includes(t.status)) { closeAutoMsgs(ref, `রিপোর্ট আগেই বন্ধ (${STATUS[t.status]})`); return tg.answerCallback(q.id, '⛔ রিপোর্ট আগেই বন্ধ', true); }
       if (kind === 'oc') {
         await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
@@ -1580,7 +1623,7 @@ async function onTelegramUpdate(u) {
         return tg.sendMessage(`${cur}
 ${fmt.LINE}
 ❓ <b>অর্ডার #${id} কমপ্লিট করবেন?</b>
-<i>ডায়মন্ড পাঠানো হয়ে থাকলে তবেই হ্যাঁ দিন। কমপ্লিট হলে রিপোর্ট ${ref} বন্ধ হবে আর কাস্টমার জানবে।</i>`,
+<i>ডায়মন্ড পাঠানো হয়ে থাকলে তবেই হ্যাঁ দিন। কমপ্লিট হলে ${t ? `রিপোর্ট ${ref} বন্ধ হবে আর ` : ''}কাস্টমার জানবে।</i>`,
           { replyTo: t?.tgMainId, buttons: [[{ text: `✅ হ্যাঁ, #${id} কমপ্লিট করো`, callback_data: `oy:${ref}:${id}`, style: 'success' }], [{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
       }
       if (orderBusy.has(id)) return tg.answerCallback(q.id, 'কাজ চলছে…');
