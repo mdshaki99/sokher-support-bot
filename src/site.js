@@ -583,8 +583,47 @@ async function mountOrderCancel(id) {
   return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, modal, sid, buttons, raw: html };
 }
 
+// The order's own page (/orders/{id}/edit) — header buttons like "Cancel" / "Refund & Cancel"
+async function editPageCancel(id) {
+  const sid = String(id).replace(/\D/g, '');
+  const r = await get(`${PANEL}/orders/${sid}/edit`);
+  const comp = components(r.html).find((c) => /edit-order|order-resource/i.test(c.name)) || components(r.html)[0];
+  if (!comp) throw new Error('অর্ডারের পেজ পাওয়া যায়নি');
+  const html = ent(r.html);
+  const buttons = [];
+  for (const b of html.matchAll(/<(?:button|a)\b([^>]*)>([\s\S]*?)<\/(?:button|a)>/g)) {
+    const click = b[1].match(/wire:click(?:\.\w+)*="([^"]+)"/)?.[1] || '';
+    const label = strip(b[2]).replace(/\s+/g, ' ').trim();
+    if (click && /cancel|refund|return/i.test(label + ' ' + click)) buttons.push({ label: label.slice(0, 40), click });
+  }
+  return { page: r, comp, buttons, sid };
+}
+// open a button's popup (read-only) and list the popup's own buttons + fields
+async function openPopup(pg, comp, click) {
+  const mm = click.match(/^\s*([\w$.]+)\(([\s\S]*)\)\s*$/);
+  if (!mm) return null;
+  let params = []; try { params = mm[2].trim() ? JSON.parse(`[${mm[2].replace(/'/g, '"')}]`) : []; } catch { return null; }
+  const { json } = await livewireCall(pg.html, comp, {}, [{ path: '', method: mm[1].replace(/^\$wire\./, ''), params }]);
+  const snap = json?.components?.[0]?.snapshot;
+  const html = ent(json?.components?.[0]?.effects?.html || '');
+  const data = snap ? unwrap(JSON.parse(snap).data || {}) : {};
+  const buttons = [];
+  for (const b of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    const c = b[1].match(/wire:click(?:\.\w+)*="([^"]+)"/)?.[1] || '';
+    const label = strip(b[2]).replace(/\s+/g, ' ').trim();
+    if (/cancel|refund|return|confirm|submit|yes|close/i.test(label + ' ' + c)) buttons.push({ label: label.slice(0, 40), click: c });
+  }
+  return { snap, data, buttons, form: (data.mountedActionsData || data.mountedTableActionsData || [])[0] || {}, text: strip(html).match(/(cancel[\s\S]{0,300})/i)?.[1] || '' };
+}
+
 export async function cancelDebug(id) {
+  const e = await editPageCancel(id).catch((er) => ({ err: er.message, buttons: [] }));
+  const lines = [`▶ অর্ডারের পেজ: ${e.err || e.buttons.map((b) => `[${b.label}] → ${b.click}`).join('\n') || 'Cancel বাটন নেই'}`];
+  // (only listed — pressing could cancel right away)
   const m = await mountOrderCancel(id);
+  return lines.join('\n') + '\n▶ ' + (await cancelDebugView(m));
+}
+async function cancelDebugView(m) {
   return `বাটন: ${m.action}\nঅবস্থা: ${m.form.status || "?"}\nপপআপের বাটন: ${m.buttons.filter((b) => /cancel|refund|return|complete|retry|close/i.test(b.label)).map((b) => `[${b.label}] → ${b.click || '(কিছু না)'}`).join('\n') || '-'}\nঅন্য action: ${[...new Set([...m.raw.matchAll(/(?:mountTableAction|mountAction|callMountedTableAction|mountedTableActions)[^"<>]{0,80}(?:cancel|refund|return)[^"<>]{0,60}/gi)].map((x) => x[0]))].slice(0, 8).join('\n') || '-'}`;
 }
 
@@ -592,6 +631,21 @@ export async function cancelDebug(id) {
 const isRefundBtn = (l) => /refund|return/i.test(l) && /cancel/i.test(l);
 const isCancelBtn = (l) => /cancel/i.test(l) && !/refund|return/i.test(l);
 export async function cancelOrder(id, { refund = false } = {}) {
+  // 1) the order's own page: a "Refund & Cancel" / "Cancel" button
+  const e = await editPageCancel(id).catch(() => null);
+  const pick = (list) => list.find((b) => b.click && (refund ? /refund|return/i.test(b.label) : isCancelBtn(b.label)) && !/close/i.test(b.click));
+  const eb = e && pick(e.buttons);
+  if (eb) {
+    // press it; if it asks "are you sure?" → confirm (that's the same choice, nothing else)
+    const p = await openPopup(e.page, e.comp, eb.click);
+    if (!p?.snap) throw new Error(`"${eb.label}" চাপা যায়নি`);
+    if ((p.data.mountedActions || []).length) {
+      const { res } = await livewireCall(e.page.html, { ...e.comp, snapshot: p.snap }, {}, [{ path: '', method: 'callMountedAction', params: [] }]);
+      if (res.status >= 400) throw new Error(`নিশ্চিত করা যায়নি (HTTP ${res.status})`);
+    }
+    return verifyCancel(id, `পেজ → ${eb.label}`);
+  }
+  // 2) the Details popup on the orders list
   const m = await mountOrderCancel(id);
   const btn = m.buttons.find((b) => b.click && (refund ? isRefundBtn(b.label) : isCancelBtn(b.label)) && !/close|closeTableActionModal|\$dispatch\('close/i.test(b.click));
   if (!btn) {
