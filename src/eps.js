@@ -16,6 +16,24 @@ const softHide = (t) => (PASS ? String(t).split(PASS).join('***') : String(t)).r
 
 export const configured = () => Boolean(LOGIN_URL && USER && PASS);
 export const isLoggedIn = () => loggedIn || Boolean(api?.jwt);
+// 💾 keep the login across bot restarts (the token + cookies are saved on the bot's disk, never shown anywhere)
+export function getSession() {
+  if (!api?.jwt) return null;
+  return { base: api.base, jwt: api.jwt, user: api.user, hash: api.hash, loginAt: api.loginAt, jar: [...jar.entries()] };
+}
+export function restoreSession(s) {
+  if (!s?.jwt || !s.base) return false;
+  // a JWT says when it expires — don't restore a dead one
+  try { const exp = JSON.parse(Buffer.from(s.jwt.split('.')[1], 'base64url').toString()).exp; if (exp && exp * 1000 < Date.now() + 60e3) return false; } catch {}
+  api = { base: s.base, jwt: s.jwt, user: s.user, hash: s.hash, loginAt: s.loginAt, js: null };
+  jar = new Map(s.jar || []);
+  loggedIn = true;
+  return true;
+}
+let onSessionLost = () => {};
+let onLogin = () => {};
+export const whenLoggedIn = (fn) => { onLogin = fn; };
+export const whenSessionLost = (fn) => { onSessionLost = fn; };
 export const waitingForCaptcha = () => Boolean(pending && Date.now() - pending.at < 10 * 60e3);
 
 const origin = () => new URL(LOGIN_URL).origin;
@@ -327,6 +345,7 @@ async function apiLogin(p, answer) {
   api.loginAt = Date.now();
   api.hash = hash.value;
   loggedIn = true;
+  try { onLogin(getSession()); } catch {}
   return { title: 'EPS API', url: api.base };
 }
 
@@ -442,6 +461,7 @@ export async function partnerSearch(trx, _retried = false) {
 }
 async function partnerSearchOnce(trx) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
@@ -485,6 +505,7 @@ async function partnerSearchOnce(trx) {
     // Just logged in → it's not an expired session; don't loop on captchas
     if (Date.now() - (api.loginAt || 0) < 5 * 60e3) return { found: false, diag, authError: true };
     api.jwt = null; loggedIn = false;
+    try { onSessionLost(); } catch {}
     throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
   }
   if (r.status === 404) return { found: false, notFoundPath: true, diag: softHide(`API: POST ${path} → 404 (EPS-এর ঠিকানা বদলেছে?)\nসব TransectionHistory: ${rec.allPaths.join(', ') || '-'}\nউত্তর: ${String(r.text).slice(0, 200)}`) };

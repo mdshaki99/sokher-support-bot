@@ -1203,15 +1203,21 @@ async function websiteForEps(fields, trx, facts) {
 
 // Short EPS section for other cards (only if EPS is already logged in — never asks for a captcha)
 async function epsShort(trx, facts) {
-  if (!eps.configured() || !eps.isLoggedIn()) return '';
+  if (!eps.configured()) return '';
+  // never leave EPS out silently — say clearly when it could NOT be checked
+  const notChecked = (why) => { if (facts) facts.epsPending = true; return `<b>🏦 EPS</b>\n${why}\n👉 <i>EPS-এ এই TrxID থাকতে পারে — দেখা হয়নি</i>`; };
+  if (!eps.isLoggedIn()) return notChecked('🔐 EPS-এ লগইন নেই — চেক হয়নি (🏦 EPS চেক চাপলে লগইন হবে)');
   try {
     const r = await eps.partnerSearch(trx);
+    if (r.authError || r.notFoundPath) return notChecked('⚠️ EPS উত্তর দেয়নি — চেক হয়নি');
     if (!r.found) return '<b>🏦 EPS</b>\n❌ EPS-এ এই TrxID নেই';
     const get = (re) => r.fields.find(([k]) => re.test(k))?.[1];
     if (facts) facts.epsAmount = numOf(get(/^(total)?amount$|transactionamount|totalamount/i)) || null;
     const web = await websiteForEps(r.fields, trx, facts);
     return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>${web ? `\n${fmt.LINE}\n${web}` : ''}`;
-  } catch { return ''; }
+  } catch (e) {
+    return notChecked(e.needLogin ? '🔐 EPS-এর লগইন শেষ হয়ে গেছে — চেক হয়নি' : `⚠️ EPS চেক করা যায়নি (${tg.esc(String(e.message).slice(0, 80))})`);
+  }
 }
 
 async function epsCheck(trx, chatId) {
@@ -1289,13 +1295,13 @@ async function autoPaymentlyCheck(t) {
     } else {
       const ep = await epsShort(t.trx_id, facts);
       if (ep) parts.push(ep);
-      const found = /✅/.test(ep);
+      const found = /✅/.test(ep) && !facts.epsPending;
       if (found) facts.epsFound = true;
       if (found) {
         money = { amount: facts.epsAmount || Number(String(t.amount || '').replace(/[^\d.]/g, '')) || null, via: 'EPS' };
         facts.notFound = false;
       } else if (ep) facts.notFound = facts.notFound || ch === 'eps_merchant' || !paymently.configured();
-      const epsLine = found ? `✅ EPS-এ পাওয়া গেছে` : '❌ EPS-এ নেই';
+      const epsLine = found ? `✅ EPS-এ পাওয়া গেছে` : facts.epsPending ? '🔐 EPS চেক হয়নি' : '❌ EPS-এ নেই';
       line = line ? `${line} · ${epsLine}` : epsLine;
       if (!found && ch === 'eps_merchant') warn = [warn, '❌ EPS পেমেন্ট বলছে, কিন্তু EPS-এ TrxID নেই'].filter(Boolean).join('\n');
     }
@@ -1708,6 +1714,7 @@ async function checkTrx(raw, { replyTo } = {}) {
     const okToAdd = sm.approved && pm.mark !== '🔁';
     if (okToAdd && amt) { pbOffers.set(trx.toUpperCase(), { trx, amount: amt, at: Date.now() }); rows.push([{ text: `💰 ${amt} টাকা যোগ + 🔒 Used`, callback_data: `pb:${trx}`, style: 'success' }]); }
   }
+  if (/EPS চেক হয়নি|EPS-এ লগইন নেই|লগইন শেষ/.test(text)) rows.push([{ text: '🔐 EPS লগইন করে আবার চেক', callback_data: `el:${trx.slice(0, 40)}`, style: 'primary' }]);
   const buttons = rows.length ? rows : undefined;
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text, buttons).then(() => true).catch(() => false);
@@ -1983,6 +1990,13 @@ async function onTelegramUpdate(u) {
       if (t?.support_pin) return balanceStart(`${t.support_pin} +${o.amount}`, t.tgMainId, { ticketRef: t.ref, trx: o.trx, alsoUsed: o.epsIds });
       adminState.set(q.message.chat.id, { step: 'eps_bal', trx: o.trx, amount: o.amount, epsIds: o.epsIds, at: Date.now() });
       return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
+    }
+    if (kind === 'el') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      await tg.answerCallback(q.id, '🔐');
+      if (ref && ref !== '-') epsAfterLogin = ref;
+      if (eps.isLoggedIn()) return ref && ref !== '-' ? epsCheck(ref, q.message.chat.id) : tg.sendMessage('✅ EPS-এ লগইন আছে।');
+      return epsLogin(q.message.chat.id);
     }
     if (kind === 'rv') { await tg.answerCallback(q.id, '📂 খুলছি…'); return reopenReport(ref).catch((e) => tg.sendMessage(`⚠️ ${tg.esc(e.message)}`)); }
     if (kind === 'pb') {
@@ -2911,6 +2925,16 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
 tg.setEmojiMap(store.meta().emojiMap || {});
+// EPS login survives restarts
+eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });
+eps.whenSessionLost(() => {
+  store.meta().epsSession = null; store.save();
+  tg.sendMessage('🔐 <b>EPS-এর লগইন শেষ হয়ে গেছে</b>\nEPS-এ পেমেন্ট চেক করতে আবার লগইন লাগবে — নিচের বাটন চাপুন।', { buttons: [[{ text: '🔐 EPS লগইন', callback_data: 'el:-', style: 'primary' }]] }).catch(() => {});
+});
+if (eps.configured() && store.meta().epsSession) {
+  if (eps.restoreSession(store.meta().epsSession)) console.log('[eps] আগের লগইন চালু');
+  else { store.meta().epsSession = null; store.save(); }
+}
 tg.setDecor(store.meta().emojiDecor || []);
 let appEvent = () => {};
 let appInfo = () => null;
