@@ -50,7 +50,8 @@ export const fields = (pairs, skip = /^_|select\/deselect|updated/i) =>
 export function card(title, ...sections) {
   const parts = sections.filter((s) => s && (Array.isArray(s) ? s[1] : true))
     .map((s) => (Array.isArray(s) ? `${s[0] ? `<b>${s[0]}</b>\n` : ''}${s[1]}` : s));
-  return `${title}\n${LINE}\n${parts.join(`\n${LINE}\n`)}`;
+  // \u2063 (invisible) marks where premium decoration rows go — see telegram.js premium()
+  return `\u2063${title}\n${LINE}\n${parts.join(`\n${LINE}\n`)}\u2063`;
 }
 
 // Tree-style block (like the log channels): heading, then ├─ … └─ rows

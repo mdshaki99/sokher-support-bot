@@ -8,6 +8,14 @@ const url = (m) => `https://api.telegram.org/bot${config.tg.token}/${m}`;
 let emojiMap = {};
 let emojiOffUntil = 0;
 export const setEmojiMap = (m) => { emojiMap = m || {}; emojiRe = null; };
+// decoration pool: premium emoji ids shown as a row at the top and bottom of every card (like the log channels)
+let decorPool = [];
+export const setDecor = (list) => { decorPool = Array.isArray(list) ? list.filter(Boolean) : []; };
+const on = () => Date.now() >= emojiOffUntil && (re() || decorPool.length);
+function decorRow(n = 3) {
+  const pick = [...decorPool].sort(() => Math.random() - 0.5).slice(0, n);
+  return pick.map((id) => `<tg-emoji emoji-id="${id}">✨</tg-emoji>`).join('  ');
+}
 let emojiRe = null;
 const strip = (e) => e.replace(/\uFE0F/g, '');
 function re() {
@@ -19,9 +27,9 @@ function re() {
 }
 export function premium(html) {
   const r = re();
-  if (!r || Date.now() < emojiOffUntil || typeof html !== 'string') return html;
+  if (!on() || typeof html !== 'string') return html;
   let inCode = 0;
-  return html.split(/(<[^>]+>)/).map((part) => {
+  const out = !r ? html : html.split(/(<[^>]+>)/).map((part) => {
     if (part.startsWith('<')) {
       if (/^<(code|pre)\b/i.test(part)) inCode++;
       else if (/^<\/(code|pre)>/i.test(part)) inCode = Math.max(0, inCode - 1);
@@ -30,6 +38,8 @@ export function premium(html) {
     if (inCode) return part;
     return part.replace(r, (m) => { const id = emojiMap[strip(m)] || emojiMap[m]; return id ? `<tg-emoji emoji-id="${id}">${m}</tg-emoji>` : m; });
   }).join('');
+  if (!decorPool.length) return out;
+  return out.replace(/^\u2063/, () => `${decorRow()}\n`).replace(/\u2063$/, () => `\n${decorRow()}`);
 }
 function premiumButtons(rows) {
   if (!Array.isArray(rows) || Date.now() < emojiOffUntil || !re()) return rows;
@@ -42,7 +52,7 @@ function premiumButtons(rows) {
 }
 
 export async function call(method, body) {
-  if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && Date.now() >= emojiOffUntil && re()) {
+  if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
     const fancy = { ...body, text: premium(body.text) };
     if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
     try { return await rawCall(method, fancy); } catch (e) {

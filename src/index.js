@@ -1756,7 +1756,7 @@ ${fmt.LINE}
     return tg.answerCallback(q.id, r.msg, !r.ok);
   }
 
-  const msg = u.message || u.channel_post;
+  let msg = u.message || u.channel_post;
   if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
   const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
@@ -1805,6 +1805,8 @@ ${fmt.LINE}
     adminState.delete(msg.chat.id);
     return learnFromFile(msg);
   }
+  // a forwarded post with a picture: its premium emoji are in the caption
+  if (!msg.text && /^emoji/.test(learnStep || '') && msg.caption_entities) msg = { ...msg, text: msg.caption, entities: msg.caption_entities };
   if (!msg.text) return;
   let text = msg.text.trim();
 
@@ -1845,15 +1847,23 @@ ${fmt.LINE}
       adminState.delete(msg.chat.id);
       return epsAnswer(text);
     }
-    if (st.step === 'emoji') {
-      const ents = (msg.entities || []).filter((e) => e.type === 'custom_emoji' && e.custom_emoji_id);
+    if (st.step === 'emoji' || st.step === 'emoji_decor') {
+      const body = msg.text ?? msg.caption ?? '';
+      const ents = (msg.entities || msg.caption_entities || []).filter((e) => e.type === 'custom_emoji' && e.custom_emoji_id);
       if (!ents.length) return tg.sendMessage('এগুলো প্রিমিয়াম ইমোজি না। প্রিমিয়াম ইমোজির তালিকা থেকে বেছে পাঠান (বা /emoji দিয়ে প্যাকের লিংক দিন)।');
       adminState.delete(msg.chat.id);
       const meta = store.meta();
       meta.emojiMap ||= {};
+      meta.emojiDecor ||= [];
+      if (st.step === 'emoji_decor') {
+        const ids = [...new Set(ents.map((e) => e.custom_emoji_id))];
+        meta.emojiDecor = [...new Set([...meta.emojiDecor, ...ids])].slice(-300);
+        store.save(); tg.setDecor(meta.emojiDecor);
+        return tg.sendMessage(`🎀 ${ids.length}টা সাজানোর ইমোজি যোগ হয়েছে (মোট ${meta.emojiDecor.length})।\nএখন প্রতিটা কার্ডের উপরে ও নিচে এগুলো থেকে ৩টা করে বসবে। আরও দিতে আবার <code>/emoji decor</code>`, { keyboard: menuKeyboard });
+      }
       const learned = [];
       for (const e of ents) {
-        const ch = msg.text.substr(e.offset, e.length).replace(/\uFE0F/g, '');
+        const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, '');
         if (!ch) continue;
         meta.emojiMap[ch] = e.custom_emoji_id;
         learned.push(ch);
@@ -1974,6 +1984,11 @@ ${fmt.LINE}
   if (emM) {
     const meta = store.meta();
     const arg = emM[1].trim();
+    if (/^decor\s+reset$/i.test(arg)) { meta.emojiDecor = []; store.save(); tg.setDecor([]); return tg.sendMessage('🗑 সাজানোর ইমোজি মুছে ফেলা হয়েছে।'); }
+    if (/^decor$/i.test(arg)) {
+      adminState.set(msg.chat.id, { step: 'emoji_decor', at: Date.now() });
+      return tg.sendMessage('🎀 <b>সাজানোর ইমোজি</b>\n\nএখন যেকোনো চ্যানেলের সুন্দর পোস্ট (যেমন লাইক লগ) এখানে <b>Forward</b> করুন, অথবা নিজে অনেকগুলো প্রিমিয়াম ইমোজি পাঠান।\nবট সব ইমোজি তুলে নেবে, আর প্রতিটা কার্ডের উপরে ও নিচে এগুলো থেকে ৩টা করে বসাবে।\nমুছতে: <code>/emoji decor reset</code>');
+    }
     if (/^reset$/i.test(arg)) { meta.emojiMap = {}; store.save(); tg.setEmojiMap({}); return tg.sendMessage('🗑 প্রিমিয়াম ইমোজি মুছে ফেলা হয়েছে — এখন সাধারণ ইমোজি যাবে।'); }
     const pack = arg.match(/(?:addemoji\/|addstickers\/|^pack\s+)([\w-]+)/i)?.[1] || (/^pack\s+/i.test(arg) ? arg.split(/\s+/)[1] : null);
     if (pack) {
@@ -1995,7 +2010,7 @@ ${fmt.LINE}
       return tg.sendMessage(keys.length ? `✨ প্রিমিয়াম ইমোজি (${keys.length}টা):\n${keys.join(' ')}` : 'এখনো কোনো প্রিমিয়াম ইমোজি শেখানো হয়নি।');
     }
     adminState.set(msg.chat.id, { step: 'emoji', at: Date.now() });
-    return tg.sendMessage('✨ <b>প্রিমিয়াম ইমোজি শেখান</b>\n\nএখন একটা মেসেজে আপনার পছন্দের <b>প্রিমিয়াম ইমোজিগুলো</b> পাঠান (যত খুশি)।\nযেমন প্রিমিয়াম ✅ 💰 🆘 📦 🔎 ❌ 🚨 — বট মনে রাখবে, আর এরপর থেকে সব মেসেজে সাধারণ ✅-এর জায়গায় আপনার প্রিমিয়াম ✅ বসবে।\n\nঅথবা পুরো প্যাক: <code>/emoji https://t.me/addemoji/PackName</code>\nদেখতে: <code>/emoji list</code> · মুছতে: <code>/emoji reset</code>');
+    return tg.sendMessage('✨ <b>প্রিমিয়াম ইমোজি শেখান</b>\n\nএখন একটা মেসেজে আপনার পছন্দের <b>প্রিমিয়াম ইমোজিগুলো</b> পাঠান (যত খুশি)।\nযেমন প্রিমিয়াম ✅ 💰 🆘 📦 🔎 ❌ 🚨 — বট মনে রাখবে, আর এরপর থেকে সব মেসেজে সাধারণ ✅-এর জায়গায় আপনার প্রিমিয়াম ✅ বসবে।\n💡 অন্য চ্যানেলের পোস্ট <b>Forward</b> করলেও হবে।\n\n🎀 কার্ডের উপরে-নিচে সাজাতে: <code>/emoji decor</code>\nঅথবা পুরো প্যাক: <code>/emoji https://t.me/addemoji/PackName</code>\nদেখতে: <code>/emoji list</code> · মুছতে: <code>/emoji reset</code>');
   }
   const inboxM = text.match(/^\/inbox(?:@\w+)?\s*(on|off)?/i);
   if (inboxM) {
@@ -2546,6 +2561,7 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
 tg.setEmojiMap(store.meta().emojiMap || {});
+tg.setDecor(store.meta().emojiDecor || []);
 let appEvent = () => {};
 let appInfo = () => null;
 let appPush = () => {};
