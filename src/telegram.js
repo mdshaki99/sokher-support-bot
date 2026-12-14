@@ -65,20 +65,52 @@ function premiumButtons(rows) {
   }));
 }
 
+// 🧹 one bad premium emoji must not switch ALL premium emoji off: find it, drop it, send again
+const goodIds = new Set();
+let onBadEmoji = () => {};
+export const whenEmojiBad = (fn) => { onBadEmoji = fn; };
+const idsIn = (b) => [...String(b.text || '').matchAll(/emoji-id="(\d+)"/g)].map((m) => m[1])
+  .concat((b.reply_markup?.inline_keyboard || []).flat().map((x) => x?.icon_custom_emoji_id).filter(Boolean));
+function dropIds(ids) {
+  const bad = new Set(ids);
+  for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
+  emojiRe = null;
+  decorPool = decorPool.filter((x) => !bad.has(x));
+  try { onBadEmoji([...bad]); } catch {}
+}
+const emojiErr = (e) => /emoji|entit|parse|icon|premium|document|sticker|Bad Request/i.test(e.message) && !/not modified|not found|chat not found|blocked|too long|message to edit/i.test(e.message);
+
 export async function call(method, body) {
   // every report/log looks like the log channels: quote boxes, branches, spacing
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML') body = { ...body, text: logStyle(body.text) };
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
     const fancy = { ...body, text: premium(body.text) };
     if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
-    try { return await rawCall(method, fancy); } catch (e) {
-      // premium not accepted (e.g. Premium expired) → send the normal emoji and pause for an hour
-      if (/emoji|entit|parse|icon|premium|Bad Request/i.test(e.message) && !/not modified|not found|chat not found|blocked/i.test(e.message)) {
-        emojiOffUntil = Date.now() + 3600e3;
-        console.error('[premium emoji off]', e.message);
-        return rawCall(method, body);
+    try { const r = await rawCall(method, fancy); for (const id of idsIn(fancy)) goodIds.add(id); return r; } catch (e) {
+      if (!emojiErr(e)) throw e;
+      console.error('[premium emoji]', e.message);
+      // the new (never worked before) emoji in this message are the suspects → drop them and try again
+      const suspects = [...new Set(idsIn(fancy))].filter((id) => !goodIds.has(id));
+      if (suspects.length) {
+        const saveMap = { ...emojiMap }; const savePool = [...decorPool];
+        const bad = new Set(suspects);
+        for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
+        emojiRe = null; decorPool = decorPool.filter((x) => !bad.has(x));
+        const again = { ...body, text: premium(body.text) };
+        if (body.reply_markup?.inline_keyboard) again.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
+        try {
+          const r = await rawCall(method, again);
+          for (const id of idsIn(again)) goodIds.add(id);
+          dropIds(suspects); // it worked without them → they were the problem
+          return r;
+        } catch (e2) {
+          emojiMap = saveMap; decorPool = savePool; emojiRe = null; // not their fault → keep them
+          if (!emojiErr(e2)) throw e2;
+        }
       }
-      throw e;
+      // still failing (e.g. Premium expired) → normal emoji, try premium again in 10 minutes
+      emojiOffUntil = Date.now() + 600e3;
+      return rawCall(method, body);
     }
   }
   return rawCall(method, body);

@@ -2943,6 +2943,15 @@ if (eps.configured() && store.meta().epsSession) {
   else { store.meta().epsSession = null; store.save(); }
 }
 tg.setDecor(store.meta().emojiDecor || []);
+// premium emoji that Telegram refused → removed from the saved lists (the rest keep working)
+tg.whenEmojiBad((ids) => {
+  const m = store.meta(); const bad = new Set(ids);
+  for (const k of Object.keys(m.emojiMap || {})) if (bad.has(m.emojiMap[k])) delete m.emojiMap[k];
+  m.emojiDecor = (m.emojiDecor || []).filter((x) => !bad.has(x));
+  m.emojiBadCount = (m.emojiBadCount || 0) + ids.length;
+  store.save();
+  console.error('[premium emoji] বাদ দেওয়া হলো', ids.join(','));
+});
 let appEvent = () => {};
 let appInfo = () => null;
 let appPush = () => {};
