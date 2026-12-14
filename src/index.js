@@ -1363,6 +1363,7 @@ async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
 async function completeOrderFor(ref, id, who) {
   const r = await site.setOrderStatus(id, 'completed');
   let note = '';
+  if (ref === '-') ref = '';
   if (r.ok && /^w\d+$/.test(ref || '')) {
     const wa = ref.slice(1);
     note = await sendAs(wa, `✅ আপনার অর্ডার #${id} কমপ্লিট হয়েছে। ধন্যবাদ 🙏`, 'admin').then(() => 'কাস্টমারকে জানানো হয়েছে').catch(() => 'কাস্টমারকে জানানো যায়নি (২৪ ঘণ্টার নিয়ম)');
@@ -2130,6 +2131,11 @@ function statsText(ms, label) {
 // ---------- /file: every problem, numbered, as one nice HTML file ----------
 async function sendProblemFile(query = '') {
   const q = query.toLowerCase();
+  const dash = dashboardUrl();
+  const dashBase = dash.split('/admin?')[0];
+  const dkey = new URL(dash).searchParams.get('key') || '';
+  const dl = (path, extra = '') => `${dashBase}${path}?key=${encodeURIComponent(dkey)}${extra}`;
+  const stuck = !query && site.configured() ? await stuckOrders().catch(() => null) : null;
   const statusWord = { open: ['open', 'খোলা', 'pending'], need_info: ['info', 'তথ্য'], done: ['done', 'সমাধান', 'solved'], rejected: ['reject', 'মেলেনি'] };
   const stFilter = Object.entries(statusWord).find(([, w]) => w.includes(q))?.[0];
   const list = store.ticketsWhere((t) => {
@@ -2151,7 +2157,8 @@ ${row('👤', 'কাস্টমার', t.name)}${row('📱', 'WhatsApp', '+' 
 ${row('📂', 'ধরন', CATEGORIES[t.category] || t.category)}${row('💬', 'সমস্যা', t.problem)}
 ${checks.length ? `<div class="ck">${checks.map((x) => `<div class="${/✅/.test(x) ? 'ok' : /❌|⚠️|🚨/.test(x) ? 'bad' : 'wait'}">🔎 ${e(x)}</div>`).join('')}</div>` : ''}
 ${t.suggest ? `<div class="sg">💡 ${e(t.suggest.title)}</div>` : ''}${t.fraud ? `<div class="bad">🚨 ${e(t.fraud)}</div>` : ''}
-${row('👨‍💼', 'দেখেছেন', t.handledBy || t.claimedBy)}${t.autoResolved ? row('✅', 'ফল', t.autoResolved) : ''}</div>`;
+${row('👨‍💼', 'দেখেছেন', t.handledBy || t.claimedBy)}${t.autoResolved ? row('✅', 'ফল', t.autoResolved) : ''}
+<div class="bt">${['open', 'need_info'].includes(t.status) ? `<a class="g" href="${e(dl('/admin/reports', `&q=${encodeURIComponent(t.ref)}`))}">✅ সমাধান / ❌ মেলেনি</a>` : ''}${t.support_pin && ['open', 'need_info'].includes(t.status) ? `<a href="${e(dl('/admin/tools', `&pin=${encodeURIComponent(t.support_pin)}&ref=${t.ref}&trx=${encodeURIComponent(t.trx_id || '')}&amount=${encodeURIComponent(t.suggest?.amount || '')}`))}#balance">💰 ব্যালেন্স</a>` : ''}${t.trx_id ? `<a href="${e(dl('/admin/tools/trx', `&trx=${encodeURIComponent(t.trx_id)}`))}">🔎 পেমেন্ট চেক</a>` : ''}<a href="${e(chatUrl(t.wa))}">💬 চ্যাট</a><a href="https://wa.me/${e(t.wa)}">📱 WhatsApp</a></div></div>`;
   }).join('\n');
   const html = `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sokhertopup সমস্যা</title>
 <style>body{margin:0;font-family:system-ui,"Noto Sans Bengali",sans-serif;background:#f0f2f5;color:#111b21}header{background:#0b6e4f;color:#fff;padding:14px 16px}header h1{margin:0;font-size:19px}header div{font-size:13px;opacity:.9;margin-top:4px}
@@ -2159,10 +2166,15 @@ ${row('👨‍💼', 'দেখেছেন', t.handledBy || t.claimedBy)}${t.au
 .w{max-width:720px;margin:0 auto;padding:0 10px 30px}.c{background:#fff;border-radius:14px;padding:12px 14px;margin:10px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}.c.f{border:2px solid #f3a59e}
 .h{display:flex;justify-content:space-between;align-items:center;font-size:16px}.p{font-size:12px;padding:3px 9px;border-radius:12px}.s{font-size:12px;color:#8696a0;margin:2px 0 8px}
 .r{display:flex;gap:8px;font-size:14px;padding:3px 0;border-bottom:1px dashed #eef0f2}.k{color:#667781;min-width:120px}.v{font-weight:500;word-break:break-word}.m{font-family:ui-monospace,monospace}
-.ck div,.sg,.bad{font-size:13px;padding:6px 9px;border-radius:8px;margin-top:6px}.ok{background:#effaf3;border-left:4px solid #1f9d55}.bad{background:#fef3f2;border-left:4px solid #d92d20}.wait{background:#fffaf0;border-left:4px solid #f0b429}.sg{background:#ecfdf3;border:1px solid #7bd3a3;font-weight:600}</style></head>
+.ck div,.sg,.bad{font-size:13px;padding:6px 9px;border-radius:8px;margin-top:6px}.ok{background:#effaf3;border-left:4px solid #1f9d55}.bad{background:#fef3f2;border-left:4px solid #d92d20}.wait{background:#fffaf0;border-left:4px solid #f0b429}.sg{background:#ecfdf3;border:1px solid #7bd3a3;font-weight:600}
+.bt{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.bt a{flex:1 1 auto;text-align:center;text-decoration:none;font-size:13.5px;padding:9px 10px;border-radius:10px;background:#eef6f3;color:#0b6e4f;font-weight:600}.bt a.g{background:#0b6e4f;color:#fff}.bt a.r{background:#fdeeee;color:#b42318}
+h2{font-size:16px;margin:16px 4px 4px}</style></head>
 <body><header><h1>📋 Sokhertopup — সমস্যার তালিকা</h1><div>${query ? `🔎 খোঁজা হয়েছে: ${e(query)} · ` : ''}মোট ${list.length}টি · তৈরি ${e(fmtTime(Date.now()))}</div></header>
 <div class="sum"><span>⏳ খোলা ${count('open')}</span><span>❓ তথ্য চাওয়া ${count('need_info')}</span><span>✅ সমাধান ${count('done')}</span><span>❌ মেলেনি ${count('rejected')}</span></div>
-<div class="w">${cards}</div></body></html>`;
+<div class="w">${stuck && stuck.length ? `<h2>📦 আটকে থাকা অর্ডার (${stuck.length})</h2>${stuck.slice(0, 40).map((o) => `<div class="c"><div class="h"><b>🧾 অর্ডার #${e(o.id)}</b><span class="p" style="background:#fff4de;color:#8a5300">${e(o.Status || '')}</span></div>
+${row('👤', 'ইউজার', o.User)}${row('📦', 'প্রোডাক্ট', [o.Product, o.Variation].filter(Boolean).join(' · '))}${row('💰', 'টাকা', o.Amount)}${row('⏱', 'আটকে আছে', Math.round((Date.now() - o.since) / 60000) + ' মিনিট')}
+${o.reason ? `<div class="bad">❗ ${e(o.reason)}</div>` : ''}
+<div class="bt"><a class="g" href="${e(dl('/admin/tools', `&oid=${o.id}`))}#order">✅ কমপ্লিট করুন</a><a href="${e(dl('/admin/tools/order', `&q=${o.id}`))}">📦 বিস্তারিত</a><a class="r" href="${e(site.panelUrl(`/orders/${o.id}/edit`))}">🌐 প্যানেলে (Retry/Cancel)</a></div></div>`).join('')}<h2>🆘 সমস্যার রিপোর্ট</h2>` : ''}${cards}</div></body></html>`;
   const fd = new FormData();
   fd.append('chat_id', config.tg.chatId);
   fd.append('caption', `📋 <b>সমস্যার তালিকা</b>${query ? ` · 🔎 ${tg.esc(query)}` : ''}\n├─ মোট: <b>${list.length}</b>টি\n├─ ⏳ খোলা: ${count('open') + count('need_info')}\n└─ ✅ সমাধান: ${count('done')} · ❌ মেলেনি: ${count('rejected')}\n<i>ফাইলটা খুললে ব্রাউজারে সুন্দর করে দেখাবে।</i>`);
@@ -2198,25 +2210,60 @@ async function remindOpenReports() {
   }
 }
 
-async function alertStuckOrders() {
-  if (!site.configured()) return;
+// Every 15 min: one tidy report of every LOOKING / CRITICAL order, with the reason and buttons.
+// The previous report is deleted so the chat doesn't fill up.
+async function stuckOrders() {
+  const lists = await Promise.all(['looking', 'critical'].map((st) => site.orders({ status: st }).catch(() => null)));
+  if (lists.some((l) => l === null)) return null;
   const meta = store.meta();
   const seen = (meta.stuckSeen ||= {});
   const now = Date.now();
-  const lists = await Promise.all(['looking', 'critical'].map((st) => site.orders({ status: st }).catch(() => null)));
-  if (lists.some((l) => l === null)) return;
-  const current = new Map();
-  for (const o of lists.flat()) if (o._id || o.ID) current.set(String(o._id || o.ID), o);
-  for (const id of Object.keys(seen)) if (!current.has(id)) delete seen[id];
-  const late = [];
-  for (const [id, o] of current) {
-    seen[id] ||= { first: now, alerted: false };
-    if (!seen[id].alerted && now - seen[id].first > 20 * MIN) { seen[id].alerted = true; late.push(o); }
+  const all = lists.flat().filter((o) => o._id || o.ID);
+  const ids = new Set(all.map((o) => String(o._id || o.ID)));
+  for (const id of Object.keys(seen)) if (!ids.has(id)) delete seen[id];
+  for (const o of all) {
+    const id = String(o._id || o.ID);
+    seen[id] ||= { first: now };
+    // read the reason (View Details popup) once per order, keep it
+    if (seen[id].reason === undefined && Object.values(seen).filter((x) => x.reason !== undefined && x.at > now - 60e3).length < 8) {
+      const d = await site.order(id).catch(() => null);
+      seen[id].reason = d ? [d.failureReason, d.note].filter(Boolean).join(' — ') : '';
+      seen[id].at = now;
+    }
   }
   store.save();
-  if (!late.length) return;
-  await tg.sendMessage(fmt.card('⚠️ <b>অর্ডার আটকে আছে</b> (২০ মিনিটের বেশি)', late.slice(0, 10).map(fmtOrder).join('\n')),
-    { buttons: late.slice(0, 8).map((o) => [{ text: `📦 #${o._id || o.ID} ${String(o.User || '').slice(0, 18)}`, callback_data: `o:${o._id || o.ID}` }]) }).catch(() => {});
+  return all.map((o) => ({ ...o, id: String(o._id || o.ID), since: seen[String(o._id || o.ID)].first, reason: seen[String(o._id || o.ID)].reason || '' }));
+}
+
+async function alertStuckOrders() {
+  if (!site.configured()) return;
+  const list = await stuckOrders();
+  if (!list) return;
+  const meta = store.meta();
+  if (meta.stuckMsgId) { await tg.call('deleteMessage', { chat_id: config.tg.chatId, message_id: meta.stuckMsgId }).catch(() => {}); meta.stuckMsgId = null; store.save(); }
+  if (!list.length) return;
+  list.sort((a, b) => a.since - b.since);
+  const mins = (ms) => Math.max(1, Math.round((Date.now() - ms) / MIN));
+  const short = (r) => {
+    if (!r) return 'কারণ লেখা নেই';
+    if (/invalid player id|uid/i.test(r)) return '🎮 Player ID (UID) ভুল';
+    if (/stock|voucher/i.test(r) && !/invalid/i.test(r)) return '📦 ভাউচার/স্টক সমস্যা';
+    if (/timeout|time out|server/i.test(r)) return '🌐 সার্ভার/টাইমআউট';
+    return r.slice(0, 90);
+  };
+  const byReason = {};
+  for (const o of list) byReason[short(o.reason)] = (byReason[short(o.reason)] || 0) + 1;
+  const rows = list.slice(0, 12).map((o, i) => `${i === Math.min(list.length, 12) - 1 ? '└─' : '├─'} <b>#${tg.esc(o.id)}</b> · ${tg.esc(String(o.User || '').slice(0, 20))} · ${tg.esc(String(o.Variation || o.Product || '').slice(0, 24))} · ${tg.esc(o.Amount || '')}\n${i === Math.min(list.length, 12) - 1 ? '   ' : '│  '} ${fmt.statusIcon(o.Status)} ${tg.esc(o.Status || '')} · ⏱ ${mins(o.since)} মিনিট · ❗ ${tg.esc(short(o.reason))}`);
+  const text = fmt.card(`📦 <b>আটকে থাকা অর্ডার: ${list.length}টি</b>\n└─ 🕒 ${fmtTime(Date.now())} · প্রতি ১৫ মিনিটে আপডেট`,
+    fmt.tree('📊 <b>কারণ অনুযায়ী</b>', Object.entries(byReason).map(([r, n]) => `${tg.esc(r)} : <b>${n}</b>`)),
+    `🧾 <b>অর্ডার</b>\n${rows.join('\n')}${list.length > 12 ? `\n<i>…আরও ${list.length - 12}টি</i>` : ''}`);
+  const buttons = list.slice(0, 8).flatMap((o) => [[
+    { text: `✅ #${o.id} কমপ্লিট`, callback_data: `oc:-:${o.id}`, style: 'success' },
+    { text: `📦 #${o.id}`, callback_data: `o:${o.id}` },
+    { text: '🌐 প্যানেল', url: site.panelUrl(`/orders/${o.id}/edit`) },
+  ]]);
+  const m = await tg.sendMessage(text, { buttons }).catch(() => null);
+  if (m?.message_id) { meta.stuckMsgId = m.message_id; store.save(); }
 }
 
 // Every minute: daily summary 11:55 PM, backup 11:58 PM (Dhaka), reminders, stuck orders every 10 min
@@ -2238,7 +2285,7 @@ setInterval(() => {
   }
   if (process.env.NODE_ENV !== 'test') {
     remindOpenReports().catch((e) => console.error('[remind]', e.message));
-    if (tick % 10 === 0) alertStuckOrders().catch((e) => console.error('[stuck]', e.message));
+    if (tick % 15 === 0) alertStuckOrders().catch((e) => console.error('[stuck]', e.message));
     if (tick % 30 === 5) watchWhatsAppHealth().catch((e) => console.error('[wa health]', e.message));
   }
 }, 60e3).unref();
