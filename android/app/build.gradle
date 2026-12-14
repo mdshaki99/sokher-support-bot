@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+// versionCode comes from the CI run number, so every build is a newer version
+def ciVersion = (System.getenv('APP_VERSION_CODE') ?: '1').toInteger()
+
+android {
+    namespace 'com.sokhertopup.support'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.sokhertopup.support'
+        minSdk 24
+        targetSdk 34
+        versionCode ciVersion
+        versionName "1.${ciVersion}"
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('KEYSTORE_FILE')
+            if (ks != null && new File(ks).exists()) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS') ?: 'sokher'
+                keyPassword System.getenv('KEY_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

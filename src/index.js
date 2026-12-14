@@ -331,6 +331,7 @@ function toolHandlers(convo) {
       t.tgMessageIds.push(msg.message_id);
       t.tgMainId = msg.message_id;
       store.mapTg(msg.message_id, convo.wa);
+      appEvent({ type: 'report', ref: t.ref, no: problemNo(t), name: convo.name || '+' + convo.wa, text: `${CATEGORIES[t.category] || ''} · TrxID ${t.trx_id || '-'}${t.amount ? ` · ${t.amount}৳` : ''}`, path: `/admin/reports?q=${t.ref}` });
       for (const id of convo.images) {
         try {
           const img = await getImage(id);
@@ -2448,7 +2449,9 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
+let appEvent = () => {};
 mountDashboard(app, {
+  onAppEvent: (fn) => { appEvent = fn; },
   sendToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,
   ticketAction, statsText, sendBackup, blockWa, unblockWa, blocked, sendPinVideo,
   videos: () => videos(),

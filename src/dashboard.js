@@ -186,9 +186,10 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
       });
     }).catch(function(e){box.style.display='';msg.textContent='⚠️ '+e.message});
   }
-  if(window.Notification && Notification.permission!=='granted') box.style.display='';
+  var inApp=/SokherApp/.test(navigator.userAgent);
+  if(!inApp && window.Notification && Notification.permission!=='granted') box.style.display='';
   document.getElementById('pushOn').onclick=function(){setup(true)};
-  if(window.Notification && Notification.permission==='granted') setup(false);
+  if(!inApp && window.Notification && Notification.permission==='granted') setup(false);
   function beep(){try{var a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();setTimeout(function(){o.stop();a.close()},250)}catch(e){}}
   function poll(){fetch('/admin/api/unread?key='+encodeURIComponent(K)).then(function(r){return r.json()}).then(function(j){
     document.title=(j.total?'('+j.total+') ':'')+'Sokhertopup সাপোর্ট';
@@ -222,6 +223,35 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     const n = await push.notify({ title: '🔔 নোটিফিকেশন কাজ করছে', body: 'কাস্টমার মেসেজ দিলে এভাবে আসবে', url: `/admin?key=${encodeURIComponent(req.query.key)}`, tag: 'test' });
     res.json({ ok: n > 0, sent: n });
   });
+
+  // ---- 📱 Android app: long-poll event feed (new customer messages / reports) + version check ----
+  const events = [];
+  const waiters = new Set();
+  const pushEvent = (e) => {
+    events.push({ ...e, t: Date.now() + events.length % 1000 / 1000 });
+    if (events.length > 300) events.splice(0, events.length - 300);
+    for (const w of waiters) w();
+  };
+  store.onLog((wa, from, text, imageId) => {
+    if (from !== 'customer') return;
+    const c = store.getConvo(wa);
+    pushEvent({ type: 'msg', wa, name: c.name || '+' + wa, text: String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : 'নতুন মেসেজ')).slice(0, 200), unread: c.unread || 1, path: `/admin/c/${wa}` });
+  });
+  d.onAppEvent?.(pushEvent);
+  app.get('/admin/api/events', guard, (req, res) => {
+    const since = Number(req.query.since) || Date.now();
+    const pick = () => events.filter((e) => e.t > since);
+    const done = () => { waiters.delete(wake); clearTimeout(timer); const list = pick(); res.json({ now: list.length ? list.at(-1).t : Math.max(since, Date.now() - 1000), events: list }); };
+    const wake = () => { if (pick().length) done(); };
+    if (pick().length) return done();
+    const timer = setTimeout(done, 25000);
+    waiters.add(wake);
+    req.on('close', () => { waiters.delete(wake); clearTimeout(timer); });
+  });
+  app.get('/admin/api/app-version', guard, (req, res) => res.json({
+    version: Number(process.env.APP_VERSION || 1),
+    url: process.env.APP_APK_URL || 'https://github.com/mdshaki99/sokher-support-bot/releases/latest/download/sokher-support.apk',
+  }));
 
   app.get('/admin/api/unread', guard, (req, res) => {
     const list = store.allConvos().filter((c) => c.unread);
