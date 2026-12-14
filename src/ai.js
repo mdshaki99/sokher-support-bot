@@ -368,30 +368,29 @@ export async function readPayment(images, text = '') {
   return res.content.find((b) => b.type === 'tool_use')?.input || { trx_ids: [], payment_channel: 'unknown' };
 }
 
-// 📢 Turn the owner's notice into a neat channel post: title + one emoji per line (emoji chosen by meaning)
-export async function designPost(text, wish = '') {
+// 📢 Channel post: the owner's words stay EXACTLY as written — the AI only picks one matching emoji per line
+export async function designPost(lines, wish = '') {
   const res = await client.messages.create({
     model: config.ai.model,
-    max_tokens: 1200,
+    max_tokens: 600,
     tools: [{
-      name: 'post',
-      description: 'A tidy Telegram channel post',
+      name: 'emojis',
+      description: 'One emoji per line, by meaning',
       input_schema: {
         type: 'object',
         properties: {
-          title_emoji: { type: 'string', description: 'ONE emoji for the title, matching its meaning' },
-          title: { type: 'string', description: 'short, catchy title (same language as the text)' },
-          lines: {
-            type: 'array', maxItems: 14,
-            items: { type: 'object', properties: { emoji: { type: 'string', description: 'ONE emoji that fits this line (💎 diamond, 💰 money/price, ⏰ time, 🎁 offer, ⚠️ warning, ✅ ok, 📞 contact, 🔥 hot, 📢 notice, 🛒 order, 💳 payment, 🎮 game…)' }, text: { type: 'string', description: 'one short line, max ~45 characters' } }, required: ['emoji', 'text'] },
-          },
-          footer: { type: 'string', description: 'optional short closing line, e.g. a thank you or call to action' },
+          title_emoji: { type: 'string', description: 'ONE emoji for line 1 (the title)' },
+          emojis: { type: 'array', items: { type: 'string' }, description: `exactly ${lines.length - 1} emojis, one for each line after the title, in order` },
         },
-        required: ['title_emoji', 'title', 'lines'],
+        required: ['title_emoji', 'emojis'],
       },
     }],
-    tool_choice: { type: 'tool', name: 'post' },
-    messages: [{ role: 'user', content: `এই লেখা থেকে টেলিগ্রাম চ্যানেলের জন্য সুন্দর, প্রফেশনাল একটা পোস্ট বানাও (Sokher TopUp — Free Fire ডায়মন্ড টপ-আপ সাইট)।\nনিয়ম: লেখার ভাষা আর সব তথ্য (দাম, সময়, নম্বর, লিংক) হুবহু রাখবে, নতুন তথ্য বানাবে না। ছোট ছোট লাইনে ভাগ করবে, প্রতিটা লাইনে মানে মিলিয়ে একটা ইমোজি। লাইনের ভেতরে আর কোনো ইমোজি দেবে না।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}\n\nলেখা:\n${text}` }],
+    tool_choice: { type: 'tool', name: 'emojis' },
+    messages: [{ role: 'user', content: `টেলিগ্রাম পোস্টের প্রতিটা লাইনের জন্য একটা করে ইমোজি বাছো — লাইনে যে জিনিসের কথা আছে ঠিক সেটার ইমোজি:
+ডায়মন্ড/Diamond → 💎 · ডলার → 💵 · টাকা/দাম/কম দামে → 💰 · বাংলাদেশ → 🇧🇩 · অফার/Mystery Box/গিফট → 🎁 · প্রাইজ/জেতা → 🏆 · ভাগ্য → 🍀 · সময়/আজ/রাত → ⏰ · Weekly/Monthly/মেম্বারশিপ → 📅 · দ্রুত → ⚡ · নির্ভরযোগ্য/নিরাপদ → 🛡 · ওয়েবসাইট/লিংক → 🌐 · পেমেন্ট/বিকাশ/নগদ → 💳 · নোটিশ → 📢 · সতর্কতা → ⚠️ · গেম/Free Fire → 🎮 · দুঃখ/চিন্তা → 😟 · খুশি/আনন্দ → 🥳 · হট/স্পেশাল → 🔥
+লেখা বদলাবে না, শুধু ইমোজি।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}
+
+${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}` }],
   });
   return res.content.find((b) => b.type === 'tool_use')?.input || null;
 }

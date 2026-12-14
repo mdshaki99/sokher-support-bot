@@ -1765,19 +1765,35 @@ async function checkTrx(raw, { replyTo } = {}) {
 
 // ---------- 📢 Telegram channel post: owner writes → bot designs (emoji per line, design 24) → preview → post ----------
 const postDrafts = new Map(); // id → { text, wish, html, at }
-function postHtml(p) {
+// the owner's text split into lines — words untouched (one long paragraph is split at । ! ?)
+function postLines(text) {
+  let lines = String(text).split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 3) lines = lines.flatMap((l) => (l.length > 70 ? l.split(/(?<=[।!?])\s+/) : [l])).map((l) => l.trim()).filter(Boolean);
+  return lines.slice(0, 30);
+}
+const FIRST_EMOJI = /^\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*\s*/u;
+function postHtml(lines, e) {
   const esc = tg.esc;
-  const lines = (p.lines || []).filter((l) => l?.text);
-  const body = lines.map((l, i) => `${(l.emoji || '🔹').trim()} ${i === lines.length - 1 ? '┗━➤' : '┣━➤'} ${esc(l.text.trim())}`).join('\n');
-  // ⁣ / ⁤ → the premium emoji rows on top and bottom (telegram.js)
-  return `<blockquote>⁣<b>${(p.title_emoji || '📢').trim()} ${esc(p.title || '')}</b>\n\n${body}${p.footer ? `\n\n💜 <i>${esc(p.footer)}</i>` : ''}⁤</blockquote>`;
+  const pick = (x, d) => (String(x || '').match(/\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*|\p{Regional_Indicator}{2}/u) || [d])[0];
+  const link = (t) => esc(t).replace(/((?:https?:\/\/|www\.)[^\s<]+)/g, (u) => `<a href="${u.startsWith('http') ? u : `https://${u}`}">${u}</a>`);
+  const [title, ...rest] = lines;
+  const em = (e?.emojis || []);
+  const body = rest.map((l, i) => {
+    const own = l.match(FIRST_EMOJI); // the owner already put an emoji first → keep it
+    const icon = own ? own[0].trim() : pick(em[i], '🔹');
+    return `${icon} ${i === rest.length - 1 ? '┗━➤' : '┣━➤'} ${link(own ? l.slice(own[0].length) : l)}`;
+  }).join('\n');
+  const te = pick(e?.title_emoji, '📢');
+  // ⁦ = posts: premium only where it is the SAME emoji (meaning stays), never a random one
+  return `⁦<blockquote>⁣${te} <b>${link(title)}</b> ${te}${body ? `\n\n${body}` : ''}⁤</blockquote>`;
 }
 async function makePost(chatId, text, wish = '', id = null) {
   const wait = await tg.sendMessage('🎨 পোস্ট সাজাচ্ছি…', { chatId });
   try {
-    const p = await designPost(text, wish);
-    if (!p) throw new Error('সাজানো যায়নি');
-    const html = postHtml(p);
+    const lines = postLines(text);
+    if (!lines.length) throw new Error('লেখা পাইনি');
+    const e = lines.length > 0 ? await designPost(lines, wish) : null;
+    const html = postHtml(lines, e);
     id = id || Date.now().toString(36);
     postDrafts.set(id, { text, wish, html, at: Date.now() });
     const ch = store.meta().postChannel;
@@ -2071,8 +2087,8 @@ async function onTelegramUpdate(u) {
       if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
       const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
       if (kind === 'px') { postDrafts.delete(ref); await lock('❌ বাতিল করা হয়েছে'); return tg.answerCallback(q.id, 'বাতিল'); }
-      if (kind === 'pr') { await tg.answerCallback(q.id, '🔄'); await lock('🔄 নতুন করে সাজানো হচ্ছে…'); return makePost(q.message.chat.id, d.text, `${d.wish || ''} আগেরটা থেকে আলাদা করে, অন্যরকম ইমোজি আর শিরোনামে`.trim(), ref); }
-      if (kind === 'pw') { adminState.set(q.message.chat.id, { step: 'post_wish', id: ref, at: Date.now() }); await tg.answerCallback(q.id, '✏️'); return tg.sendMessage('✏️ কী বদলাতে চান লিখুন (যেমন: "শিরোনাম বড় করো", "দাম আগে দাও", "আরও ছোট করো")', { keyboard: cancelKeyboard }); }
+      if (kind === 'pr') { await tg.answerCallback(q.id, '🔄'); await lock('🔄 নতুন করে সাজানো হচ্ছে…'); return makePost(q.message.chat.id, d.text, `${d.wish || ''} আগেরটার থেকে অন্য ইমোজি দাও (মানে মিল রেখে)`.trim(), ref); }
+      if (kind === 'pw') { adminState.set(q.message.chat.id, { step: 'post_wish', id: ref, at: Date.now() }); await tg.answerCallback(q.id, '✏️'); return tg.sendMessage('✏️ ইমোজি নিয়ে কী বদলাতে চান লিখুন (যেমন: "৩ নম্বর লাইনে 🔥 দাও", "আরও খুশির ইমোজি")।\nলেখা বদলাতে চাইলে ❌ চেপে নতুন করে লিখুন।', { keyboard: cancelKeyboard }); }
       const ch = store.meta().postChannel;
       if (!ch) return tg.answerCallback(q.id, 'আগে চ্যানেল সেট করুন: চ্যানেলের একটা পোস্ট বটে Forward করুন', true);
       await tg.answerCallback(q.id, '📢 পোস্ট করছি…');

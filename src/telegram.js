@@ -47,11 +47,12 @@ export function premium(html) {
     if (inCode) return part;
     return part.replace(r, (m) => { const id = emojiMap[strip(m)] || emojiMap[m]; return id ? `<tg-emoji emoji-id="${id}">${m}</tg-emoji>` : m; });
   }).join('');
-  if (!decorPool.length) return out;
+  const keepMeaning = out.includes('\u2066'); // a channel post: no random line emoji
+  if (!decorPool.length) return out.replace(/\u2066/g, '');
   const seed = out.slice(0, 80);
   let k = 0;
-  return out
-    .replace(LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
+  return out.replace(/\u2066/g, '')
+    .replace(keepMeaning ? /(?!)/g : LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
     .replace(/\u2063/g, () => `${decorRow(seed + 't' + k++)}\n\n`)   // a little air under the top row
     .replace(/\u2064/g, () => `\n\n${decorRow(seed + 'b' + k++)}`);
 }
@@ -83,6 +84,8 @@ const emojiErr = (e) => /emoji|entit|parse|icon|premium|document|sticker|Bad Req
 export async function call(method, body) {
   // every report/log looks like the log channels: quote boxes, branches, spacing
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML') body = { ...body, text: logStyle(body.text) };
+  const marked = typeof body?.text === 'string' && body.text.includes('\u2066');
+  const plain = marked ? { ...body, text: body.text.replace(/\u2066/g, '') } : body;
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
     const fancy = { ...body, text: premium(body.text) };
     if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
@@ -110,10 +113,10 @@ export async function call(method, body) {
       }
       // still failing (e.g. Premium expired) → normal emoji, try premium again in 10 minutes
       emojiOffUntil = Date.now() + 600e3;
-      return rawCall(method, body);
+      return rawCall(method, plain);
     }
   }
-  return rawCall(method, body);
+  return rawCall(method, plain);
 }
 
 export async function rawCall(method, body) {
