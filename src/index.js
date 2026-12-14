@@ -1576,6 +1576,7 @@ const BOT_COMMANDS = [
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'balance', description: 'ব্যালেন্স: /balance পিন টাকা' },
+  { command: 'emoji', description: 'প্রিমিয়াম ইমোজি বসান (/emoji প্যাক-লিংক)' },
   { command: 'inbox', description: 'সব কাস্টমার মেসেজ টেলিগ্রামে: /inbox on বা off' },
   { command: 'file', description: 'সব সমস্যার সুন্দর ফাইল (/file পিন/TrxID/খোলা দিয়ে খোঁজা)' },
   { command: 'eps', description: 'EPS চেক: /eps বিকাশTrxID' },
@@ -1844,6 +1845,22 @@ ${fmt.LINE}
       adminState.delete(msg.chat.id);
       return epsAnswer(text);
     }
+    if (st.step === 'emoji') {
+      const ents = (msg.entities || []).filter((e) => e.type === 'custom_emoji' && e.custom_emoji_id);
+      if (!ents.length) return tg.sendMessage('এগুলো প্রিমিয়াম ইমোজি না। প্রিমিয়াম ইমোজির তালিকা থেকে বেছে পাঠান (বা /emoji দিয়ে প্যাকের লিংক দিন)।');
+      adminState.delete(msg.chat.id);
+      const meta = store.meta();
+      meta.emojiMap ||= {};
+      const learned = [];
+      for (const e of ents) {
+        const ch = msg.text.substr(e.offset, e.length).replace(/\uFE0F/g, '');
+        if (!ch) continue;
+        meta.emojiMap[ch] = e.custom_emoji_id;
+        learned.push(ch);
+      }
+      store.save(); tg.setEmojiMap(meta.emojiMap);
+      return tg.sendMessage(`✅ ${learned.length}টা প্রিমিয়াম ইমোজি শিখে নিয়েছি: ${learned.join(' ')}\nএখন থেকে বটের মেসেজে এগুলো প্রিমিয়াম দেখাবে। আরও দিতে আবার /emoji`, { keyboard: menuKeyboard });
+    }
     if (st.step === 'eps_bal') {
       adminState.delete(msg.chat.id);
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
@@ -1951,6 +1968,34 @@ ${fmt.LINE}
     return tg.sendMessage(fmt.card('📱 <b>অ্যাপের অবস্থা</b>',
       ago === null ? '🔴 অ্যাপ এখনো সার্ভারের সাথে একবারও যোগাযোগ করেনি' : ago < 90 ? `🟢 অ্যাপ যুক্ত আছে (শেষ যোগাযোগ ${ago} সেকেন্ড আগে)` : `🟠 অ্যাপের শেষ যোগাযোগ ${Math.round(ago / 60)} মিনিট আগে — ফোন অ্যাপটা থামিয়ে দিয়েছে`,
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
+  }
+  // ✨ Premium emoji: /emoji then send premium emoji, or /emoji pack <link/name>
+  const emM = text.match(/^\/emoji(?:@\w+)?\s*([\s\S]*)$/);
+  if (emM) {
+    const meta = store.meta();
+    const arg = emM[1].trim();
+    if (/^reset$/i.test(arg)) { meta.emojiMap = {}; store.save(); tg.setEmojiMap({}); return tg.sendMessage('🗑 প্রিমিয়াম ইমোজি মুছে ফেলা হয়েছে — এখন সাধারণ ইমোজি যাবে।'); }
+    const pack = arg.match(/(?:addemoji\/|addstickers\/|^pack\s+)([\w-]+)/i)?.[1] || (/^pack\s+/i.test(arg) ? arg.split(/\s+/)[1] : null);
+    if (pack) {
+      try {
+        const set = await tg.call('getStickerSet', { name: pack });
+        let n = 0;
+        meta.emojiMap ||= {};
+        for (const st of set.stickers || []) {
+          if (!st.custom_emoji_id || !st.emoji) continue;
+          const k = st.emoji.replace(/\uFE0F/g, '');
+          if (!meta.emojiMap[k] || /replace/i.test(arg)) { meta.emojiMap[k] = st.custom_emoji_id; n++; }
+        }
+        store.save(); tg.setEmojiMap(meta.emojiMap);
+        return tg.sendMessage(`✅ প্যাক <b>${tg.esc(set.title || pack)}</b> থেকে ${n}টা ইমোজি যোগ হয়েছে (মোট ${Object.keys(meta.emojiMap).length})।\nপরীক্ষা: ✅ 💰 🆘 📦 🔎 🏦 🧾 👤 📱 ⏳ ❌ 🚨 💡 🔒`);
+      } catch (e) { return tg.sendMessage(`⚠️ প্যাকটা পাওয়া যায়নি: ${tg.esc(e.message)}\nলিংক দিন এভাবে: <code>/emoji https://t.me/addemoji/PackName</code>`); }
+    }
+    if (/^list$/i.test(arg)) {
+      const keys = Object.keys(meta.emojiMap || {});
+      return tg.sendMessage(keys.length ? `✨ প্রিমিয়াম ইমোজি (${keys.length}টা):\n${keys.join(' ')}` : 'এখনো কোনো প্রিমিয়াম ইমোজি শেখানো হয়নি।');
+    }
+    adminState.set(msg.chat.id, { step: 'emoji', at: Date.now() });
+    return tg.sendMessage('✨ <b>প্রিমিয়াম ইমোজি শেখান</b>\n\nএখন একটা মেসেজে আপনার পছন্দের <b>প্রিমিয়াম ইমোজিগুলো</b> পাঠান (যত খুশি)।\nযেমন প্রিমিয়াম ✅ 💰 🆘 📦 🔎 ❌ 🚨 — বট মনে রাখবে, আর এরপর থেকে সব মেসেজে সাধারণ ✅-এর জায়গায় আপনার প্রিমিয়াম ✅ বসবে।\n\nঅথবা পুরো প্যাক: <code>/emoji https://t.me/addemoji/PackName</code>\nদেখতে: <code>/emoji list</code> · মুছতে: <code>/emoji reset</code>');
   }
   const inboxM = text.match(/^\/inbox(?:@\w+)?\s*(on|off)?/i);
   if (inboxM) {
@@ -2500,6 +2545,7 @@ app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody =
 
 app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে ✅'));
 
+tg.setEmojiMap(store.meta().emojiMap || {});
 let appEvent = () => {};
 let appInfo = () => null;
 let appPush = () => {};

@@ -3,7 +3,62 @@ import { config } from './config.js';
 
 const url = (m) => `https://api.telegram.org/bot${config.tg.token}/${m}`;
 
+// ---- ✨ Premium (custom) emoji: plain emoji in our messages are swapped for the owner's premium ones ----
+// The map (emoji → custom_emoji_id) is learned from /emoji (store.meta().emojiMap); set here by index.js.
+let emojiMap = {};
+let emojiOffUntil = 0;
+export const setEmojiMap = (m) => { emojiMap = m || {}; emojiRe = null; };
+let emojiRe = null;
+const strip = (e) => e.replace(/\uFE0F/g, '');
+function re() {
+  if (emojiRe) return emojiRe;
+  const keys = Object.keys(emojiMap).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!keys.length) return null;
+  emojiRe = new RegExp(keys.map((k) => [...k].map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\uFE0F?').join('')).join('|'), 'gu');
+  return emojiRe;
+}
+export function premium(html) {
+  const r = re();
+  if (!r || Date.now() < emojiOffUntil || typeof html !== 'string') return html;
+  let inCode = 0;
+  return html.split(/(<[^>]+>)/).map((part) => {
+    if (part.startsWith('<')) {
+      if (/^<(code|pre)\b/i.test(part)) inCode++;
+      else if (/^<\/(code|pre)>/i.test(part)) inCode = Math.max(0, inCode - 1);
+      return part;
+    }
+    if (inCode) return part;
+    return part.replace(r, (m) => { const id = emojiMap[strip(m)] || emojiMap[m]; return id ? `<tg-emoji emoji-id="${id}">${m}</tg-emoji>` : m; });
+  }).join('');
+}
+function premiumButtons(rows) {
+  if (!Array.isArray(rows) || Date.now() < emojiOffUntil || !re()) return rows;
+  return rows.map((row) => row.map((b) => {
+    if (!b?.text || b.icon_custom_emoji_id) return b;
+    const m = b.text.match(/^(\S+?)\s+/u);
+    const id = m && (emojiMap[strip(m[1])] || emojiMap[m[1]]);
+    return id ? { ...b, text: b.text.slice(m[0].length), icon_custom_emoji_id: id } : b;
+  }));
+}
+
 export async function call(method, body) {
+  if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && Date.now() >= emojiOffUntil && re()) {
+    const fancy = { ...body, text: premium(body.text) };
+    if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
+    try { return await rawCall(method, fancy); } catch (e) {
+      // premium not accepted (e.g. Premium expired) → send the normal emoji and pause for an hour
+      if (/emoji|entit|parse|icon|premium|Bad Request/i.test(e.message) && !/not modified|not found|chat not found|blocked/i.test(e.message)) {
+        emojiOffUntil = Date.now() + 3600e3;
+        console.error('[premium emoji off]', e.message);
+        return rawCall(method, body);
+      }
+      throw e;
+    }
+  }
+  return rawCall(method, body);
+}
+
+async function rawCall(method, body) {
   const isForm = body instanceof FormData;
   const r = await fetch(url(method), {
     method: 'POST',
