@@ -1233,11 +1233,12 @@ async function websiteForEps(fields, trx, facts) {
 async function epsShort(trx, facts) {
   if (!eps.configured()) return '';
   // never leave EPS out silently — say clearly when it could NOT be checked
-  const notChecked = (why) => { if (facts) facts.epsPending = true; return `<b>🏦 EPS</b>\n${why}\n👉 <i>EPS-এ এই TrxID থাকতে পারে — দেখা হয়নি</i>`; };
-  if (!eps.isLoggedIn()) return notChecked('🔐 EPS-এ লগইন নেই — চেক হয়নি (🏦 EPS চেক চাপলে লগইন হবে)');
+  // short lines, one emoji each (long lines wrap and look jumbled)
+  const notChecked = (why, todo) => { if (facts) facts.epsPending = true; return `<b>🏦 EPS</b>\n${why}\n👉 ${todo || 'নিচের লগইন বাটন চাপুন'}`; };
+  if (!eps.isLoggedIn()) return notChecked('🔐 লগইন নেই, তাই চেক হয়নি');
   try {
     const r = await eps.partnerSearch(trx);
-    if (r.authError || r.notFoundPath) return notChecked('⚠️ EPS উত্তর দেয়নি — চেক হয়নি');
+    if (r.authError || r.notFoundPath) return notChecked('⚠️ EPS উত্তর দেয়নি', 'একটু পর আবার চেক করুন');
     if (!r.found) return '<b>🏦 EPS</b>\n❌ EPS-এ এই TrxID নেই';
     const get = (re) => r.fields.find(([k]) => re.test(k))?.[1];
     if (facts) facts.epsAmount = numOf(get(/^(total)?amount$|transactionamount|totalamount/i)) || null;
@@ -1245,7 +1246,9 @@ async function epsShort(trx, facts) {
     return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>${web ? `\n${fmt.LINE}\n${web}` : ''}`;
   } catch (e) {
     if (facts && !e.needLogin) facts.epsRetry = true; // slow/temporary → the auto re-check tries again later
-    return notChecked(e.needLogin ? '🔐 EPS-এর লগইন শেষ হয়ে গেছে — চেক হয়নি' : e.slow ? '🐢 EPS সার্ভার এখন খুব ধীর — উত্তর দেয়নি (একটু পর নিজে আবার দেখবে)' : `⚠️ EPS চেক করা যায়নি (${tg.esc(String(e.message).slice(0, 80))})`);
+    return e.needLogin ? notChecked('🔐 লগইনের মেয়াদ শেষ, চেক হয়নি')
+      : e.slow ? notChecked('🐢 EPS সার্ভার খুব ধীর', 'বট একটু পর নিজে আবার দেখবে')
+        : notChecked(`⚠️ চেক হয়নি: ${tg.esc(String(e.message).slice(0, 50))}`, 'একটু পর আবার চেক করুন');
   }
 }
 
@@ -1280,7 +1283,7 @@ async function epsAnswer(answer) {
     celebrate('login').catch(() => {});
     const ref = epsAfterLoginRef; epsAfterLoginRef = null;
     const rt = ref && store.getTicket(ref);
-    const waitingEps = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.ref !== ref && x.trx_id && Date.now() - x.createdAt < 2 * 864e5 && /EPS চেক বাকি|EPS চেক হয়নি|লগইন নেই/.test(`${x.pm || ''}`));
+    const waitingEps = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.ref !== ref && x.trx_id && Date.now() - x.createdAt < 2 * 864e5 && /EPS চেক বাকি|EPS চেক হয়নি|লগইন নেই|মেয়াদ শেষ/.test(`${x.pm || ''}`));
     if (waitingEps.length) {
       await tg.sendMessage(`🔄 EPS চেক বাকি ছিল এমন ${waitingEps.length}টা রিপোর্ট এখন আবার চেক করছি…`).catch(() => {});
       (async () => { for (const x of waitingEps.slice(0, 15)) await autoPaymentlyCheck({ ...x, _extra: false }).catch(() => {}); })();
@@ -1751,7 +1754,7 @@ async function checkTrx(raw, { replyTo } = {}) {
     const okToAdd = sm.approved && pm.mark !== '🔁';
     if (okToAdd && amt) { pbOffers.set(trx.toUpperCase(), { trx, amount: amt, at: Date.now() }); rows.push([{ text: `💰 ${amt} টাকা যোগ + 🔒 Used`, callback_data: `pb:${trx}`, style: 'success' }]); }
   }
-  if (/EPS চেক হয়নি|EPS-এ লগইন নেই|লগইন শেষ/.test(text)) rows.push([{ text: '🔐 EPS লগইন করে আবার চেক', callback_data: `el:${trx.slice(0, 40)}`, style: 'primary' }]);
+  if (/লগইন নেই, তাই চেক হয়নি|লগইনের মেয়াদ শেষ/.test(text)) rows.push([{ text: '🔐 EPS লগইন করে আবার চেক', callback_data: `el:${trx.slice(0, 40)}`, style: 'primary' }]);
   const buttons = rows.length ? rows : undefined;
   if (wait?.message_id) {
     const edited = await tg.editMessage(wait.message_id, text, buttons).then(() => true).catch(() => false);
