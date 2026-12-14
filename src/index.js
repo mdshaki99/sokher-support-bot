@@ -1285,9 +1285,57 @@ async function autoInfoCheck(t, texts, imageIds) {
   }
 }
 
+// 🤖 Clear-cut cases are answered without the owner: the order for this TrxID is already COMPLETED,
+// or the money is already in the wallet (deposit PAID) — and it is the SAME account as the customer's PIN.
+// Anything odd (another account, fraud flag, cancelled, stuck…) still waits for the owner.
+const sameName = (a, b) => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ');
+async function tryAutoResolve(t, sg, facts) {
+  if (process.env.AUTO_RESOLVE === 'off') return null;
+  if (!sg || sg.kind !== 'done' || t.fraud || !t.support_pin || !facts.site) return null;
+  const cur = store.getTicket(t.ref);
+  if (!cur || !['open', 'need_info'].includes(cur.status)) return null;
+  const s = facts.site;
+  const users = await site.findUsers(t.support_pin).catch(() => []);
+  if (users.length !== 1) return null;
+  const u = users[0];
+  const pay = s.transaction || s.deposit || {};
+  const payUser = pay.User || pay.user || Object.entries(pay).find(([k]) => /^user$/i.test(k))?.[1];
+  let row = null;
+  if (s.order?.id) row = (await site.orders({ search: String(s.order.id) }).catch(() => [])).find((o) => String(o._id || o.ID) === String(s.order.id)) || null;
+  const owner = row?.User || payUser;
+  if (owner && !sameName(owner, u.name)) {
+    // the TrxID was used by ANOTHER account → critical, owner decides
+    return { mismatch: true, owner, account: u.name };
+  }
+  const wallet = await site.userInfo(u.id).then((x) => x.balance).catch(() => null);
+  const amt = numOf(s.order?.amount || row?.Amount || Object.entries(pay).find(([k]) => /amount/i.test(k))?.[1]);
+  const product = [row?.Product, row?.Variation].filter(Boolean).join(' · ');
+  const lines = [`✅ আপনার পেমেন্ট (TrxID: ${t.trx_id}) যাচাই করা হয়েছে।`, ''];
+  if (s.order?.id) {
+    lines.push(`📦 এই টাকায় কিনেছেন: ${product || 'অর্ডার'}`);
+    lines.push(`🧾 অর্ডার #${s.order.id} — ✅ সম্পন্ন${/diamond|ডায়মন্ড|top.?up/i.test(product) ? ' (ডায়মন্ড পাঠানো হয়েছে)' : ''}`);
+    if (amt) lines.push(`💰 দাম: ${amt.toFixed(2)} টাকা`);
+  } else {
+    lines.push(`💰 ${amt ? `${amt.toFixed(2)} টাকা ` : 'টাকা '}আপনার ওয়ালেটে যোগ হয়ে গেছে।`);
+  }
+  if (wallet !== null) lines.push(`🏦 আপনার ওয়ালেট ব্যালেন্স এখন: ${wallet.toFixed(2)} টাকা`);
+  lines.push('', s.order?.id ? 'গেমে না দেখালে একবার গেম বন্ধ করে আবার খুলুন। আর কোনো সমস্যা হলে জানাবেন 🙏' : 'এখন ওয়েবসাইট থেকে অর্ডার করতে পারবেন। কোনো সমস্যা হলে জানাবেন 🙏');
+  const text = lines.join('\n');
+  try { await sendAs(t.wa, text, 'bot'); } catch (e) { return { failed: e.message }; }
+  store.updateTicket(t.ref, { status: 'done', handledBy: '🤖 অটো', autoResolved: s.order?.id ? `অর্ডার #${s.order.id} আগেই সম্পন্ন — কাস্টমারকে জানানো হয়েছে` : 'টাকা আগেই ওয়ালেটে — কাস্টমারকে জানানো হয়েছে' });
+  markTrxUsed(t.trx_id, { what: 'resolved', ref: t.ref, by: '🤖 অটো', wa: t.wa });
+  const fresh = store.getTicket(t.ref);
+  if (fresh?.tgMainId) tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
+  return { ok: true, text, product, wallet, orderId: s.order?.id };
+}
+
 async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   const chTxt = { eps_merchant: '🏦 EPS দিয়ে পেমেন্ট', send_money: '📲 Send Money', unknown: '❔ পেমেন্টের ধরন বোঝা যায়নি' }[ch] || '';
-  const sg = suggestFor(store.getTicket(t.ref) || t, { ...facts, trx: t.trx_id });
+  let sg = suggestFor(store.getTicket(t.ref) || t, { ...facts, trx: t.trx_id });
+  const auto = await tryAutoResolve(store.getTicket(t.ref) || t, sg, facts).catch((e) => { console.error('[auto resolve]', e.message); return null; });
+  if (auto?.mismatch) {
+    sg = { kind: 'fraud', title: `🚨 এই TrxID অন্য অ্যাকাউন্টে ব্যবহার হয়েছে (${auto.owner})`, why: `কাস্টমারের পিনের অ্যাকাউন্ট "${auto.account}", কিন্তু TrxID-এর পেমেন্ট/অর্ডার "${auto.owner}"-এর। অন্যের TrxID হতে পারে — যাচাই না করে কিছু দেবেন না।`, actions: ['info', 'reject', 'block'] };
+  }
   const sgSave = sg ? { ...sg, trx: t.trx_id, at: Date.now() } : null;
   if (t._extra) {
     const cur = store.getTicket(t.ref) || t;
@@ -1296,12 +1344,14 @@ async function finishAuto(t, line, warn, parts, ch, money, facts = {}) {
   const fresh = store.getTicket(t.ref) || t;
   await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch((e) => console.error('[pm edit]', e.message));
   if (!parts.length && !sg) return;
-  const sgBlock = sg ? `💡 <b>সাজেশন: ${tg.esc(sg.title)}</b>\n${tg.esc(sg.why)}` : '';
+  const sgBlock = auto?.ok
+    ? `🤖 <b>অটো সমাধান — কাস্টমারকে জানানো হয়েছে</b>\n${tg.esc(auto.text)}`
+    : sg ? `💡 <b>সাজেশন: ${tg.esc(sg.title)}</b>\n${tg.esc(sg.why)}` : '';
   const cardText = fmt.card(`🔎 <b>${t._extra ? 'নতুন তথ্যের অটো চেক' : 'অটো চেক'}</b> · PROBLEM NO #${problemNo(t)}\n├─ 🧾 <code>${tg.esc(t.trx_id)}</code>\n└─ ${chTxt || '❔'}`, ...parts, sgBlock);
   const open = ['open', 'need_info'].includes(fresh.status);
   // older suggestion cards of this report lose their buttons — only the newest one can be used
   if (open) await closeAutoMsgs(t.ref, 'পুরনো চেক — নিচের নতুন চেক দেখুন');
-  const m = await tg.sendMessage(cardText, { replyTo: fresh.tgMainId, buttons: sg && open ? suggestButtons(fresh, sg) : undefined });
+  const m = await tg.sendMessage(cardText, { replyTo: fresh.tgMainId, buttons: auto?.ok ? [[{ text: '📊 পুরো কথোপকথন', url: chatUrl(t.wa) }]] : sg && open ? suggestButtons(fresh, sg) : undefined });
   if (m?.message_id) {
     store.mapTg(m.message_id, t.wa);
     const cur = store.getTicket(t.ref);
