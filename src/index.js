@@ -1737,6 +1737,7 @@ async function trxCard(trx) {
 }
 
 const pbOffers = new Map();
+const smsDrafts = new Map();
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
@@ -2129,6 +2130,24 @@ async function onTelegramUpdate(u) {
         return tg.sendMessage(`✅ <b>${tg.esc(ch.title || 'চ্যানেলে')}</b> পোস্ট হয়েছে।`, link ? { buttons: [[{ text: '👀 পোস্টটা দেখুন', url: link }]] } : {});
       } catch (e) { return tg.sendMessage(`⚠️ পোস্ট হয়নি: ${tg.esc(e.message)}\nবট কি চ্যানেলের Admin, আর "Post Messages" অনুমতি আছে?`); }
     }
+    if (kind === 'sc' || kind === 'sx') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const d = smsDrafts.get(ref);
+      const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
+      if (!d) return tg.answerCallback(q.id, 'পুরনো — আবার /sms দিন', true);
+      if (kind === 'sx') { smsDrafts.delete(ref); await lock('❌ বাতিল'); return tg.answerCallback(q.id, 'বাতিল'); }
+      smsDrafts.delete(ref);
+      await tg.answerCallback(q.id, '📩 বানাচ্ছি…');
+      await lock(`⏳ Paymently-তে বানানো হচ্ছে · ${adminName(q.from)}`);
+      const r = await paymently.createSms(d);
+      if (!r.ok) return tg.sendMessage(`❌ <b>${d.trx}</b>: ${tg.esc(r.error || 'হয়নি')}`, { replyTo: q.message.message_id });
+      pbOffers.set(d.trx, { trx: d.trx, amount: d.amount, at: Date.now() });
+      await lock(`✅ Paymently-তে তৈরি · ${adminName(q.from)}`);
+      return tg.sendMessage(fmt.card(`✅ <b>Paymently-তে SMS তৈরি হয়েছে</b>`,
+        ['আবার পড়ে দেখা', `🧾 TrxID: <code>${d.trx}</code>\n💰 টাকা: ${tg.esc(String(r.item?.amount || d.amount))}\n📱 নম্বর: ${tg.esc(r.item?.phone_number || d.number)}\n📌 অবস্থা: ${tg.esc(r.status || 'approved')}`],
+        '👉 কাস্টমার এখন নিজেও ওয়েবসাইটে এই TrxID দিয়ে টাকা নিতে পারবে — অথবা নিচের বাটনে আপনি যোগ করে দিন (সাথে সাথে Used হবে)।'),
+      { replyTo: q.message.message_id, buttons: [[{ text: `💰 ${d.amount} টাকা যোগ + 🔒 Used`, callback_data: `pb:${d.trx}`, style: 'success' }]] });
+    }
     if (kind === 'el') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       await tg.answerCallback(q.id, '🔐');
@@ -2489,6 +2508,25 @@ ${fmt.LINE}
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
   }
   // 🧪 READ-ONLY: missing-SMS test — real bKash/Nagad SMS vs the bot's copy (nothing is saved)
+  // 📩 missing SMS → create it in Paymently:  /sms nagad 01732565037 78 76HGEZ9U [bal 1234.56] [at 15/12/2026 01:59]
+  const smsM = text.match(/^\/sms(?:@\w+)?\s+(bkash|nagad|বিকাশ|নগদ)\s+(01\d{9})\s+(\d+(?:\.\d+)?)\s+([A-Za-z0-9]{6,20})((?:\s+.*)?)$/i);
+  if (/^\/sms(?:@\w+)?\s*$/i.test(text) || (/^\/sms\b/i.test(text) && !smsM && !/^\/smstest/i.test(text))) {
+    return tg.sendMessage('📩 <b>হারিয়ে যাওয়া SMS Paymently-তে বানানো</b>\n\nআগে বিকাশ/নগদ অ্যাপে টাকা এসেছে কিনা নিজে মিলিয়ে নিন। তারপর:\n<code>/sms nagad 01732565037 78 76HGEZ9U</code>\n<code>/sms bkash 01300613873 500 DL94LDZB7W</code>\n\nক্রম: মেথড · কাস্টমারের নম্বর · টাকা · TrxID\nচাইলে শেষে: <code>bal 2337.38</code> (অ্যাপের ব্যালেন্স) · <code>at 15/12/2026 01:59</code> (সময়)\n\nবট আগে SMS-টা দেখাবে — ✅ চাপলে তবেই Paymently-তে যাবে।');
+  }
+  if (smsM) {
+    const kind = /নগদ|nagad/i.test(smsM[1]) ? 'nagad' : 'bkash';
+    const rest = smsM[5] || '';
+    const bal = Number((rest.match(/bal\s+([\d,.]+)/i)?.[1] || '').replace(/,/g, '')) || Number(smsM[3]);
+    const at = rest.match(/at\s+(\d\d\/\d\d\/\d{4}\s+\d\d:\d\d)/i)?.[1]?.replace(/\s+/, ' ');
+    const d = { kind, number: smsM[2], amount: Number(smsM[3]), trx: smsM[4].toUpperCase(), balance: bal, at };
+    if (usedTrx(d.trx)) return tg.sendMessage(`⛔ <code>${d.trx}</code> দিয়ে বট আগেই টাকা দিয়েছে — SMS বানানো হবে না।`);
+    const id = Date.now().toString(36);
+    smsDrafts.set(id, d);
+    return tg.sendMessage(fmt.card(`📩 <b>Paymently-তে এই SMS বানানো হবে</b>`,
+      [`${kind === 'nagad' ? 'নগদ' : 'বিকাশ'} · Personal · Approved`, `<pre>${tg.esc(paymently.smsText(kind, d))}</pre>`],
+      `⚠️ <i>বিকাশ/নগদ অ্যাপে টাকা এসেছে নিজে দেখেছেন তো? ✅ চাপলে Paymently-তে রেকর্ড হবে, তারপর টাকা যোগের বাটন আসবে।</i>`),
+    { buttons: [[{ text: '✅ হ্যাঁ, Paymently-তে বানাও', callback_data: `sc:${id}`, style: 'success' }], [{ text: '❌ বাতিল', callback_data: `sx:${id}`, style: 'danger' }]] });
+  }
   const stM = text.match(/^\/smstest(?:@\w+)?((?:\s+[A-Za-z0-9]{6,20})*)\s*$/i);
   if (stM) {
     const w = await tg.sendMessage('🧪 Paymently থেকে আসল SMS পড়ছি… (কিছু সেভ হবে না)');

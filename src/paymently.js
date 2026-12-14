@@ -852,6 +852,7 @@ async function readItem(id) {
     transaction_id: pick('trx_id', 'transaction_id'),
   };
   const status = String(pick('istatus', 'item_status') ?? '').toLowerCase();
+  if (f.device) lastDevice = f.device;
   const missing = Object.entries(f).filter(([, v]) => v === undefined).map(([k]) => k);
   if (missing.length || !status) return { ok: false, error: `ফর্মের ঘর পাওয়া যায়নি (${[...missing, status ? '' : 'istatus'].filter(Boolean).join(', ')}) — কিছু বদলানো হয়নি`, diag: `keys: ${Object.keys(j).join(',')}` };
   return { ok: true, f, status };
@@ -952,4 +953,28 @@ export async function createDebug(samples = ['DLE4TJOXKY', '76GFTYUC']) {
     out.push(`▶ ${trx} · ${kind} (id ${id}, ${it.status})\nঘর: ${JSON.stringify({ ...it.f, message: undefined })}\nআসল SMS:\n${it.f.message}\nবটের বানানো:\n${rebuilt || '(ছাঁচের সাথে মেলেনি)'}\n${rebuilt && rebuilt === real ? '✅ হুবহু মিলেছে' : '❌ মেলেনি'}`);
   }
   return out.join('\n\n');
+}
+
+// ---- Create the missing SMS in Paymently (owner confirmed it in the bKash/Nagad app) ----
+let lastDevice = '';
+export async function createSms({ kind, number, amount, trx, balance, at }) {
+  if (!configured()) return { ok: false, error: 'Paymently সেট করা নেই' };
+  const run = queue.then(async () => {
+    await ensureLogin();
+    const before = await lookupNow(trx).catch(() => ({}));
+    if (before.found) return { ok: false, exists: true, error: 'এই TrxID আগে থেকেই Paymently-তে আছে — নতুন করে বানানো হয়নি' };
+    const message = smsText(kind, { amount, number, trx, balance, at });
+    const device = lastDevice || process.env.PAYMENTLY_DEVICE || '9018661872';
+    const r = await panelPost({ action: 'sms-data-create', device, entry_type: 'automatic', currency: 'BDT', sender_key: kind, status: 'approved', message, type: 'Personal', amount: Number(amount).toFixed(2), phone_number: number, transaction_id: trx });
+    if (r.j && String(r.j.status) === 'false') return { ok: false, error: `Paymently রাজি হয়নি: ${String(r.j.message || '').slice(0, 150)}` };
+    // read it back: did Paymently store the right TrxID / amount?
+    const after = await lookupNow(trx).catch((e) => ({ ok: false, error: e.message }));
+    if (!after.found) return { ok: false, error: 'বানানোর পর Paymently-তে খুঁজে পাওয়া যাচ্ছে না', raw: String(r.raw || '').slice(0, 200) };
+    const id = await rowId(trx).catch(() => null);
+    const it = id ? await readItem(id).catch(() => null) : null;
+    const good = it?.ok && String(it.f.transaction_id).toUpperCase() === trx.toUpperCase() && Math.abs(Number(it.f.amount) - Number(amount)) < 0.01;
+    return { ok: Boolean(good), id, item: it?.f, status: it?.status, message, error: good ? '' : 'রেকর্ড হয়েছে কিন্তু টাকা/TrxID মিলছে না — Paymently-তে হাতে দেখুন' };
+  });
+  queue = run.catch(() => {});
+  return run;
 }
