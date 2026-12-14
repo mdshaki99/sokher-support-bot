@@ -1251,6 +1251,11 @@ async function epsAnswer(answer) {
     await say('✅ EPS-এ লগইন হয়েছে');
     const ref = epsAfterLoginRef; epsAfterLoginRef = null;
     const rt = ref && store.getTicket(ref);
+    const waitingEps = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.ref !== ref && x.trx_id && Date.now() - x.createdAt < 2 * 864e5 && /EPS চেক বাকি|EPS চেক হয়নি|লগইন নেই/.test(`${x.pm || ''}`));
+    if (waitingEps.length) {
+      await tg.sendMessage(`🔄 EPS চেক বাকি ছিল এমন ${waitingEps.length}টা রিপোর্ট এখন আবার চেক করছি…`).catch(() => {});
+      (async () => { for (const x of waitingEps.slice(0, 15)) await autoPaymentlyCheck({ ...x, _extra: false }).catch(() => {}); })();
+    }
     if (rt?.trx_id) { epsAfterLogin = null; await autoPaymentlyCheck({ ...rt, payment_channel: 'eps_merchant' }); }
     else if (epsAfterLogin) { const t = epsAfterLogin; epsAfterLogin = null; await epsCheck(t, config.tg.chatId); }
     else await tg.sendMessage('এখন 🏦 EPS চেক চেপে বিকাশ/নগদের TrxID দিন।');
