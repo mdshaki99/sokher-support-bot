@@ -595,13 +595,13 @@ async function handleParts(waId, parts) {
     store.save();
     const m = await tg.sendMessage(
       `💬 <b>${tg.esc(convo.name || 'কাস্টমার')}</b> · ${waLink(waId)}\n${tg.esc(texts.join('\n') || '(ছবি)')}`,
-      { buttons: liveButtons(waId) }
+      { buttons: liveButtons(waId), chatId: inboxChat() || undefined }
     );
     store.mapTg(m.message_id, waId);
     for (const id of imageIds) {
       try {
         const img = await getImage(id);
-        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${tg.esc(convo.name || '')} (+${waId})`, m.message_id);
+        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${tg.esc(convo.name || '')} (+${waId})`, m.message_id, inboxChat() || undefined);
         store.mapTg(p.message_id, waId);
       } catch (e) {
         console.error('[live photo]', e.message);
@@ -1758,6 +1758,28 @@ ${fmt.LINE}
   const msg = u.message || u.channel_post;
   if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
+  const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
+  // 📥 set up / remove the separate inbox group: send /inboxhere inside the new group
+  if (/^\/inboxhere\b/.test(msg.text || '') && (!msg.from || isAdmin(msg.from))) {
+    const meta = store.meta();
+    if (/\boff\b/.test(msg.text)) { meta.inboxChat = null; store.save(); return tg.sendMessage('📥 ইনবক্স আবার মূল চ্যাটে ফিরেছে।', { chatId: msg.chat.id }); }
+    if (String(msg.chat.id) === String(config.tg.chatId)) return tg.sendMessage('এটা মূল চ্যাট। নতুন একটা গ্রুপ বানিয়ে বটকে যোগ করুন, তারপর <b>সেই গ্রুপে</b> /inboxhere লিখুন।');
+    meta.inboxChat = msg.chat.id; meta.inbox = 'on'; store.save();
+    await tg.sendMessage('✅ <b>এই গ্রুপটা এখন ইনবক্স</b>\n\n📥 কাস্টমারের সব WhatsApp মেসেজ এখানে আসবে, বটের উত্তরসহ।\n↩️ যেকোনো মেসেজে Reply দিলে কাস্টমার পাবে।\n\nমূল চ্যাটে শুধু রিপোর্ট, সাজেশন আর জরুরি জিনিস থাকবে।\nবন্ধ করতে: <code>/inboxhere off</code>', { chatId: msg.chat.id });
+    return tg.sendMessage(`📥 ইনবক্স এখন আলাদা গ্রুপে: <b>${tg.esc(msg.chat.title || '')}</b>`);
+  }
+  // in the inbox group: only replies to customers (and button presses) are handled
+  if (inInbox && !(msg.from && !isAdmin(msg.from))) {
+    const rt = msg.reply_to_message?.message_id;
+    if (!rt || !msg.text || msg.text.startsWith('/')) return;
+    const waId = store.waForTg(rt);
+    if (!waId) return;
+    let ok = false;
+    try { ok = await sendToCustomer(waId, msg.text.trim()); } catch (e) { console.error('[inbox reply]', e.message); }
+    if (ok) setLive(store.getConvo(waId), true);
+    if (!ok) return tg.sendMessage('⚠️ পাঠানো যায়নি: কাস্টমারের শেষ মেসেজের পর ২৪ ঘণ্টা পার হয়েছে (হোয়াটসঅ্যাপের নিয়ম)।', { chatId: msg.chat.id, replyTo: msg.message_id });
+    return tg.call('setMessageReaction', { chat_id: msg.chat.id, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {});
+  }
 
   // 🎬 how-to video: send a video with caption "/video নাম"
   const vCap = (msg.caption || '').match(/^\/video\s+(.+)/s);
@@ -2257,6 +2279,7 @@ ${o.reason ? `<div class="bad">❗ ${e(o.reason)}</div>` : ''}
 // ---------- 📥 Inbox feed: every WhatsApp chat in Telegram (phone notification for each customer message) ----------
 // One Telegram message per burst: the customer's message notifies; the bot's/your replies are added to it silently.
 const feedBusy = new Map();
+const inboxChat = () => store.meta().inboxChat || null; // separate Telegram group just for customer chats
 store.onLog((wa, from, text, imageId) => {
   if (process.env.NODE_ENV === 'test') return;
   // 📲 phone notification (dashboard Web Push) for every customer message
@@ -2269,27 +2292,37 @@ store.onLog((wa, from, text, imageId) => {
   const prev = feedBusy.get(wa) || Promise.resolve();
   feedBusy.set(wa, prev.then(() => inboxFeed(wa, from, text, imageId)).catch((e) => console.error('[inbox]', e.message)));
 });
+async function sendFeedPhoto(wa, imageId, replyTo, chat) {
+  try {
+    const img = await getImage(imageId);
+    const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 +${wa}`, replyTo, chat);
+    if (p?.message_id) store.mapTg(p.message_id, wa);
+  } catch (e) { console.error('[inbox photo]', e.message); }
+}
 async function inboxFeed(wa, from, text, imageId) {
   const c = store.getConvo(wa);
-  if (isLive(c)) return; // live chat already forwards everything
+  if (isLive(c) && from === 'customer') return; // live chat already forwards the customer's messages
+  const chat = inboxChat() || undefined;
   const who = { customer: '👤', bot: '🤖', admin: '👨‍💼' }[from] || '•';
   const body = `${who} ${tg.esc(String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : '')).slice(0, 600))}`;
   const f = c._feed;
   const head = `📥 <b>${tg.esc(c.name || 'কাস্টমার')}</b> · ${waLink(wa)}`;
   const buttons = [[{ text: '💬 লাইভ চ্যাট', callback_data: `h:${wa}:live` }, { text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }]];
-  const fresh = !f || Date.now() - f.at > 10 * MIN || f.lines.length >= 14 || (from === 'customer' && Date.now() - f.lastCustomer > 45e3);
+  const fresh = !f || f.chat !== chat || Date.now() - f.at > 10 * MIN || f.lines.length >= 14 || (from === 'customer' && Date.now() - f.lastCustomer > 45e3);
   if (from !== 'customer' && !f) return; // nothing to attach a reply to
   if (fresh && from === 'customer') {
     const lines = [body];
-    const m = await tg.sendMessage(`${head}\n${fmt.LINE}\n${lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, { buttons });
-    if (m?.message_id) { store.mapTg(m.message_id, wa); c._feed = { id: m.message_id, at: Date.now(), lastCustomer: Date.now(), lines }; }
+    const m = await tg.sendMessage(`${head}\n${fmt.LINE}\n${lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, { buttons, chatId: chat });
+    if (m?.message_id) { store.mapTg(m.message_id, wa); c._feed = { id: m.message_id, chat, at: Date.now(), lastCustomer: Date.now(), lines }; }
+    if (imageId && chat) sendFeedPhoto(wa, imageId, m?.message_id, chat);
     return;
   }
-  if (!f) return;
+  if (!f || f.chat !== chat) return;
+  if (imageId && chat && from === 'customer') sendFeedPhoto(wa, imageId, f.id, chat);
   f.lines.push(body);
   f.at = Date.now();
   if (from === 'customer') f.lastCustomer = Date.now();
-  await tg.editMessage(f.id, `${head}\n${fmt.LINE}\n${f.lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, buttons).catch(() => {});
+  await tg.editMessage(f.id, `${head}\n${fmt.LINE}\n${f.lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, buttons, f.chat).catch(() => {});
 }
 
 // ---------- backup ----------

@@ -29,18 +29,18 @@ export const sendMessage = (text, { replyTo, buttons, chatId, keyboard } = {}) =
     ...(keyboard ? { reply_markup: keyboard } : {}),
   });
 
-export function sendPhoto(buffer, mime, caption, replyTo) {
+export function sendPhoto(buffer, mime, caption, replyTo, chatId) {
   const fd = new FormData();
-  fd.append('chat_id', config.tg.chatId);
+  fd.append('chat_id', chatId || config.tg.chatId);
   fd.append('photo', new Blob([buffer], { type: mime }), 'screenshot.jpg');
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
   if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
   return call('sendPhoto', fd);
 }
 
-export const editMessage = (messageId, text, buttons) =>
+export const editMessage = (messageId, text, buttons, chatId) =>
   call('editMessageText', {
-    chat_id: config.tg.chatId,
+    chat_id: chatId || config.tg.chatId,
     message_id: messageId,
     text,
     parse_mode: 'HTML',
