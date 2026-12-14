@@ -969,7 +969,26 @@ async function balanceApply(p, who) {
       if (m.ok) { meta0.pmLocks[K] = { at: Date.now(), userId: p.userId, credited: false }; store.save(); }
       pmNote = m.notFound ? `ℹ️ Paymently-তে <code>${tg.esc(lockTrx)}</code> নেই (EPS পেমেন্ট হলে ঠিক আছে)` : `🔒 Paymently-তে <code>${tg.esc(lockTrx)}</code> <b>Used</b> করা হয়েছে — ওয়েবসাইটে আর কাজ করবে না`;
     }
-    const r = await site.setBalance(p.userId, p.next, p.old);
+    // ➕ adding → use the panel's own "Add Balance" button, so a Deposit line shows in the user's Details (like doing it by hand)
+    let r = null;
+    let depNote = '';
+    if (adding) {
+      const tk0 = p.ticketRef && store.getTicket(p.ticketRef);
+      const trxN = lockTrx || p.trx || '';
+      try {
+        const a = await site.addBalanceAction(p.userId, Math.round((p.next - p.old) * 100) / 100, {
+          search: p.pin || p.email || '', method: p.method || tk0?.payment_method || (p.alsoUsed?.length ? 'EPS' : ''),
+          note: `${trxN ? `TrxID ${trxN} · ` : ''}Sokher bot${tk0 ? ` · ${tk0.ref}` : ''}`, expectOld: p.old,
+        });
+        if (a.changed) { r = a; depNote = a.ok ? '🧾 ওয়েবসাইটের <b>Deposits</b> হিস্ট্রিতে উঠেছে' : ''; }
+        else depNote = `⚠️ "Add Balance" বাটনে হয়নি${Object.keys(a.errors || {}).length ? ` (${tg.esc(JSON.stringify(a.errors).slice(0, 150))})` : ''} — সরাসরি ব্যালেন্সে যোগ করেছি, তাই Deposits হিস্ট্রিতে ওঠেনি`;
+      } catch (e) {
+        if (e.changed) throw e;
+        console.error('[add balance btn]', e.message);
+        depNote = `⚠️ "Add Balance" বাটনে হয়নি (${tg.esc(e.message.slice(0, 120))}) — সরাসরি ব্যালেন্সে যোগ করেছি, তাই Deposits হিস্ট্রিতে ওঠেনি`;
+      }
+    }
+    if (!r) r = await site.setBalance(p.userId, p.next, p.old);
     if (lockTrx && store.meta().pmLocks?.[String(lockTrx).toUpperCase()]) { store.meta().pmLocks[String(lockTrx).toUpperCase()].credited = r.ok; store.save(); }
     const log = { at: Date.now(), by: who, ref: p.ticketRef || null, trx: p.trx || (p.ticketRef && store.getTicket(p.ticketRef)?.trx_id) || null, userId: p.userId, email: p.email, pin: p.pin, before: r.before, after: r.after, requested: p.next, ok: r.ok };
     const meta = store.meta(); meta.balanceLog = [...(meta.balanceLog || []), log].slice(-1000); store.save();
@@ -1000,7 +1019,7 @@ async function balanceApply(p, who) {
     const text = fmt.card(r.ok ? '✅ <b>ব্যালেন্স আপডেট হয়েছে</b>' : '⚠️ <b>সেভ হয়েছে কিন্তু মিলছে না!</b>',
       ['👤 ইউজার', fmt.fields([['User', p.name], ['Email', p.email], ['Support pin', p.pin]])],
       ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `🏦 আগে: ${tk(r.before)}\n🏦 এখন: <b>${tk(r.after)}</b>${r.ok ? '' : `\n❗ চাওয়া হয়েছিল ${tk(p.next)} — প্যানেলে নিজে দেখে নিন`}`],
-      pmNote, `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`);
+      [pmNote, depNote].filter(Boolean).join('\n'), `🕒 ${fmtTime(Date.now())} · ${tg.esc(who)}`);
     return { ok: r.ok, text, url: r.user.url };
   } catch (e) {
     return { ok: false, text: `❌ ব্যালেন্স সেভ হয়নি: ${tg.esc(e.message)}\n<i>ব্যালেন্স বদলায়নি ধরে নিন, তবু প্যানেলে একবার দেখে নিন। TrxID Paymently-তে Used হয়ে থাকলে আবার চেষ্টা করলে বট চিনবে।</i>` };
@@ -1984,6 +2003,15 @@ ${fmt.LINE}
     return tg.sendMessage(fmt.card('📱 <b>অ্যাপের অবস্থা</b>',
       ago === null ? '🔴 অ্যাপ এখনো সার্ভারের সাথে একবারও যোগাযোগ করেনি' : ago < 90 ? `🟢 অ্যাপ যুক্ত আছে (শেষ যোগাযোগ ${ago} সেকেন্ড আগে)` : `🟠 অ্যাপের শেষ যোগাযোগ ${Math.round(ago / 60)} মিনিট আগে — ফোন অ্যাপটা থামিয়ে দিয়েছে`,
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
+  }
+  // 🔍 read-only: what does the panel's "Add Balance" popup ask for?  /adddebug <support pin or email>
+  const adM = text.match(/^\/adddebug(?:@\w+)?\s+(\S+)/);
+  if (adM) {
+    try {
+      const u = (await site.findUsers(adM[1]))[0];
+      if (!u) return tg.sendMessage('ইউজার পাওয়া যায়নি');
+      return tg.sendMessage(`<b>Add Balance ফর্ম (কিছু সেভ হয়নি)</b>\n<pre>${tg.esc((await site.addBalanceDebug(u.id, adM[1])).slice(0, 3500))}</pre>`);
+    } catch (e) { return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }
   }
   // ✨ Premium emoji: /emoji then send premium emoji, or /emoji pack <link/name>
   const emM = text.match(/^\/emoji(?:@\w+)?\s*([\s\S]*)$/);

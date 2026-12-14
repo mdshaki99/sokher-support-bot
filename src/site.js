@@ -474,6 +474,79 @@ export async function setBalance(id, value, expectOld) {
   return { before, after: after.balance, ok: Math.abs(after.balance - v) < 0.01, user: after };
 }
 
+// ---------------- "Add Balance" button (same as doing it by hand → a Deposit line shows in the user's Details) ----------------
+// Livewire keeps arrays as [value, {s:'arr'}] pairs — unwrap to plain JSON
+const unwrap = (x) => (Array.isArray(x) ? (x.length === 2 && x[1] && typeof x[1] === 'object' && 's' in x[1] ? unwrap(x[0]) : x.map(unwrap))
+  : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, unwrap(v)])) : x);
+const ent = (h) => String(h || '').replace(/&#039;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
+async function mountAddBalance(id, search) {
+  const page = await get(`${PANEL}/users`);
+  const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+  if (!comp) throw new Error('ইউজার তালিকা পাওয়া যায়নি');
+  const { json } = await livewireCall(page.html, comp, { tableSearch: String(search || '') }, []);
+  const listHtml = ent(json?.components?.[0]?.effects?.html || page.html);
+  const acts = [...new Set([...listHtml.matchAll(/mountTableAction\(\s*'([\w-]+)'/g)].map((m) => m[1]))];
+  const action = acts.find((a) => /balance|deposit|fund|wallet|credit|topup|top-up/i.test(a) && !/edit|delete|view|detail/i.test(a));
+  if (!action) throw Object.assign(new Error(`"Add Balance" বাটন পাওয়া যায়নি (বাটন: ${acts.join(', ') || '-'})`), { acts });
+  const snap = json?.components?.[0]?.snapshot || comp.snapshot;
+  const r = await livewireCall(page.html, { ...comp, snapshot: snap }, {}, [{ path: '', method: 'mountTableAction', params: [action, String(id)] }]);
+  const snap2 = r.json?.components?.[0]?.snapshot;
+  if (!snap2) throw new Error(`বাটন খোলা যায়নি (HTTP ${r.res.status})`);
+  const data = unwrap(JSON.parse(snap2).data || {});
+  const form = (data.mountedTableActionsData || [])[0] || {};
+  const html = ent(r.json?.components?.[0]?.effects?.html || '');
+  // select options inside the popup: field → [{value,label}]
+  const options = {};
+  for (const m of html.matchAll(/<select[^>]*?(?:wire:model[\w.]*|id)="[^"]*?mountedTableActionsData\.0\.([\w.]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+    options[m[1]] = [...m[2].matchAll(/<option[^>]*value="([^"]*)"[^>]*>([^<]*)</g)].map((o) => ({ value: o[1], label: o[2].trim() })).filter((o) => o.value !== '');
+  }
+  const labels = [...new Set([...strip(html).matchAll(/([A-Z][\w /()]{2,30})\*?/g)].map((m) => m[1].trim()))].slice(0, 25);
+  return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, labels };
+}
+
+// read-only look at the popup (nothing is saved)
+export async function addBalanceDebug(id, search) {
+  const m = await mountAddBalance(id, search);
+  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 900)}\nলেখা: ${m.labels.join(' | ')}`;
+}
+
+// Fill the popup like a person would and press Submit. Then read the balance back.
+export async function addBalanceAction(id, amount, { search = '', method = '', note = '', expectOld } = {}) {
+  const amt = Math.round(Number(amount) * 100) / 100;
+  if (!(amt > 0)) throw new Error('টাকার পরিমাণ ঠিক না');
+  const before = (await userInfo(id)).balance;
+  if (expectOld !== undefined && Math.abs(before - expectOld) >= 0.01) {
+    throw Object.assign(new Error(`এর মধ্যে ব্যালেন্স বদলে গেছে (এখন ${before.toFixed(2)})। আবার চেষ্টা করুন।`), { changed: true });
+  }
+  const m = await mountAddBalance(id, search);
+  const updates = {};
+  const keys = Object.keys(m.form);
+  const amountKey = keys.find((k) => /amount|balance|value|money/i.test(k));
+  if (!amountKey) throw new Error(`ফর্মে টাকার ঘর নেই (${keys.join(', ')})`);
+  updates[`mountedTableActionsData.0.${amountKey}`] = amt;
+  for (const k of keys) {
+    if (k === amountKey) continue;
+    const opts = m.options[k];
+    if (opts?.length) {
+      // payment method / type select: pick the one matching the payment, else the first sensible one
+      const want = String(method || '').toLowerCase();
+      const pick = (want && opts.find((o) => (o.label + ' ' + o.value).toLowerCase().includes(want.split(/\s+/)[0]))) ||
+        opts.find((o) => /add|credit|deposit|manual|admin/i.test(o.label + o.value)) || opts[0];
+      if (m.form[k] === null || m.form[k] === '' || m.form[k] === undefined) updates[`mountedTableActionsData.0.${k}`] = pick.value;
+    } else if (/note|remark|reason|desc|comment|trx|transaction|reference/i.test(k) && note) {
+      updates[`mountedTableActionsData.0.${k}`] = note;
+    }
+  }
+  const { json, res } = await livewireCall(m.page.html, m.comp, updates, [{ path: '', method: 'callMountedTableAction', params: [] }]);
+  if (res.status >= 400) throw new Error(`সেভ হয়নি (HTTP ${res.status})`);
+  let errors = {};
+  try { errors = JSON.parse(json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
+  const after = await userInfo(id);
+  const ok = Math.abs(after.balance - (before + amt)) < 0.01;
+  return { before, after: after.balance, ok, changed: Math.abs(after.balance - before) >= 0.01, errors, user: after, action: m.action, sent: updates };
+}
+
 // ---------------- Order status (owner confirms with a code) ----------------
 export const ORDER_STATUSES = ['completed', 'processing', 'hold', 'pending', 'looking', 'critical', 'cancelled'];
 
