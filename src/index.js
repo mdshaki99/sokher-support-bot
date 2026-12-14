@@ -279,7 +279,8 @@ function actionRows(wa, { kinds = ['done', 'info', 'reject'], orderIds = [], pin
   const rows = [];
   for (const id of orderIds.slice(0, 3)) {
     rows.push([{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:w${wa}:${id}`, style: 'success' }, { text: `📦 #${id} দেখুন`, callback_data: `o:${id}` }]);
-    rows.push([{ text: `💸 #${id} বাতিল + টাকা ফেরত`, callback_data: `cx:w${wa}:${id}`, style: 'danger' }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }]);
+    rows.push([{ text: `💸 #${id} বাতিল + টাকা ফেরত`, callback_data: `cx:w${wa}:${id}`, style: 'danger' }, { text: `❌ শুধু বাতিল`, callback_data: `cn:w${wa}:${id}` }]);
+    rows.push([{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]);
   }
   const q = kinds.map((k) => ({ text: QUICK_LABEL[k], callback_data: `w:${wa}:${k}`, ...(k === 'reject' ? { style: 'danger' } : k === 'info' ? { style: 'primary' } : { style: 'success' }) }));
   for (let i = 0; i < q.length; i += 2) rows.push(q.slice(i, i + 2));
@@ -1522,6 +1523,10 @@ async function orderText(id) {
 }
 
 // "📦 অর্ডার ভিউ": TrxID → website deposit + that user's orders (or an order number → that order)
+const orderActButtons = (id, ref = '-') => [
+  [{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:${ref}:${id}`, style: 'success' }, { text: '💸 বাতিল + টাকা ফেরত', callback_data: `cx:${ref}:${id}`, style: 'danger' }],
+  [{ text: '❌ শুধু বাতিল', callback_data: `cn:${ref}:${id}` }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }],
+];
 async function orderView(raw) {
   const v = String(raw || '').trim().replace(/^#/, '');
   if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।', { keyboard: menuKeyboard });
@@ -1535,7 +1540,8 @@ async function orderView(raw) {
     ]);
   } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
   text += `\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
-  return tg.editMessage(wait.message_id, text).catch(() => tg.sendMessage(text));
+  const btns = /^\d{3,8}$/.test(v) && !text.startsWith('⚠️') ? orderActButtons(v) : undefined;
+  return tg.editMessage(wait.message_id, text, btns).catch(() => tg.sendMessage(text, { buttons: btns }));
 }
 
 async function trxCard(trx) {
@@ -1694,6 +1700,30 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '🔄 আবার চেক করছি…');
       return autoPaymentlyCheck({ ...t, ...(t.suggest?.kind === 'eps' && eps.isLoggedIn() ? { payment_channel: 'eps_merchant' } : {}) });
     }
+    if (kind === 'cn' || kind === 'cz') {
+      // ❌ cancel only (no money back) — owner confirms; the customer is NOT messaged automatically
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const id = String(action || '').replace(/\D/g, '');
+      if (!id) return tg.answerCallback(q.id, 'অর্ডার নম্বর নেই');
+      if (kind === 'cn') {
+        await tg.answerCallback(q.id, '📦 অর্ডার দেখছি…');
+        const cur = await orderText(id).catch((e) => `⚠️ ${tg.esc(e.message)}`);
+        return tg.sendMessage(`${cur}\n${fmt.LINE}\n❓ <b>অর্ডার #${id} শুধু বাতিল করবেন?</b>\n<i>⚠️ টাকা ফেরত যাবে না। টাকা ফেরত দিতে চাইলে "💸 বাতিল + টাকা ফেরত" দিন।</i>`,
+          { buttons: [[{ text: `❌ হ্যাঁ, #${id} শুধু বাতিল`, callback_data: `cz:${ref}:${id}`, style: 'danger' }], [{ text: `💸 বরং বাতিল + টাকা ফেরত`, callback_data: `cx:${ref}:${id}` }]] });
+      }
+      if (orderBusy.has(id)) return tg.answerCallback(q.id, 'কাজ চলছে…');
+      orderBusy.add(id);
+      await tg.answerCallback(q.id, '❌ বাতিল করছি…');
+      await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ #${id} বাতিল হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
+      try {
+        const r = await site.cancelOrder(id, { refund: false });
+        return tg.sendMessage(fmt.card(r.cancelled ? `✅ <b>অর্ডার #${id} বাতিল হয়েছে (টাকা ফেরত ছাড়া)</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
+          ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>`],
+          '👉 কাস্টমারকে কিছু জানানো হয়নি — দরকার হলে Reply দিয়ে জানান।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`), { replyTo: q.message.message_id });
+      } catch (e) {
+        return tg.sendMessage(`❌ <b>#${id}</b>: ${tg.esc(e.message)}`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
+      } finally { orderBusy.delete(id); }
+    }
     if (kind === 'cx' || kind === 'cy') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const id = String(action || '').replace(/\D/g, '');
@@ -1805,7 +1835,7 @@ ${fmt.LINE}
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       await tg.answerCallback(q.id, '📦 দেখছি…');
       try {
-        return tg.sendMessage(await orderText(ref), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${ref}/edit`) }]] });
+        return tg.sendMessage(await orderText(ref), { buttons: orderActButtons(ref) });
       } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(ref)} দেখা যায়নি: ${tg.esc(e.message)}`); }
     }
     if (kind === 'p') {
@@ -2594,8 +2624,9 @@ async function alertStuckOrders() {
   list.sort((a, b) => a.since - b.since);
   const text = stuckOrdersText(list);
   const buttons = list.slice(0, 10).map((o) => [
-    { text: `✅ #${o.id} কমপ্লিট`, callback_data: `oc:-:${o.id}`, style: 'success' },
-    { text: `🌐 #${o.id} প্যানেলে`, url: site.panelUrl(`/orders/${o.id}/edit`) },
+    { text: `✅ #${o.id}`, callback_data: `oc:-:${o.id}`, style: 'success' },
+    { text: '💸 ফেরত+বাতিল', callback_data: `cx:-:${o.id}`, style: 'danger' },
+    { text: '❌ বাতিল', callback_data: `cn:-:${o.id}` },
   ]);
   if (list.length > 10) buttons.push([{ text: `📄 সবগুলো ফাইলে দেখুন (${list.length})`, callback_data: 'sf' }]);
   const m = await tg.sendMessage(text, { buttons }).catch(() => null);
