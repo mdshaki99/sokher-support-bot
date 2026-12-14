@@ -66,12 +66,20 @@ function premiumButtons(rows) {
   }));
 }
 
+function fancyMarkup(rm) {
+  if (rm?.inline_keyboard) return { ...rm, inline_keyboard: premiumButtons(rm.inline_keyboard) };
+  if (rm?.keyboard) return { ...rm, keyboard: premiumButtons(rm.keyboard) };
+  return rm;
+}
+// which emoji of these texts have no premium twin yet
+export const missingPremium = (texts) => texts.map((t) => String(t).match(/^(\S+?)\s+/u)?.[1]).filter((e) => e && !(emojiMap[strip(e)] || emojiMap[e]));
+
 // 🧹 one bad premium emoji must not switch ALL premium emoji off: find it, drop it, send again
 const goodIds = new Set();
 let onBadEmoji = () => {};
 export const whenEmojiBad = (fn) => { onBadEmoji = fn; };
 const idsIn = (b) => [...String(b.text || '').matchAll(/emoji-id="(\d+)"/g)].map((m) => m[1])
-  .concat((b.reply_markup?.inline_keyboard || []).flat().map((x) => x?.icon_custom_emoji_id).filter(Boolean));
+  .concat((b.reply_markup?.inline_keyboard || b.reply_markup?.keyboard || []).flat().map((x) => x?.icon_custom_emoji_id).filter(Boolean));
 function dropIds(ids) {
   const bad = new Set(ids);
   for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
@@ -88,7 +96,7 @@ export async function call(method, body) {
   const plain = marked ? { ...body, text: body.text.replace(/\u2066/g, '') } : body;
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
     const fancy = { ...body, text: premium(body.text) };
-    if (body.reply_markup?.inline_keyboard) fancy.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
+    fancy.reply_markup = fancyMarkup(body.reply_markup);
     try { const r = await rawCall(method, fancy); for (const id of idsIn(fancy)) goodIds.add(id); return r; } catch (e) {
       if (!emojiErr(e)) throw e;
       console.error('[premium emoji]', e.message);
@@ -100,7 +108,7 @@ export async function call(method, body) {
         for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
         emojiRe = null; decorPool = decorPool.filter((x) => !bad.has(x));
         const again = { ...body, text: premium(body.text) };
-        if (body.reply_markup?.inline_keyboard) again.reply_markup = { ...body.reply_markup, inline_keyboard: premiumButtons(body.reply_markup.inline_keyboard) };
+        again.reply_markup = fancyMarkup(body.reply_markup);
         try {
           const r = await rawCall(method, again);
           for (const id of idsIn(again)) goodIds.add(id);

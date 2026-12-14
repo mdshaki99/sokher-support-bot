@@ -1856,6 +1856,7 @@ const MENU = {
   order: '📦 অর্ডার ভিউ',
   help: '❓ সাহায্য',
   post: '📢 টেলিগ্রাম পোস্ট',
+  sms: '📩 SMS বানান',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
@@ -1866,7 +1867,8 @@ const menuKeyboard = {
     [{ text: MENU.stats, style: 'primary' }, { text: MENU.msg, style: 'success' }],
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
     [{ text: MENU.post, style: 'primary' }, { text: MENU.learnFile, style: 'success' }],
-    [{ text: MENU.live, style: 'primary' }, { text: MENU.help, style: 'danger' }],
+    [{ text: MENU.sms, style: 'success' }, { text: MENU.live, style: 'primary' }],
+    [{ text: MENU.help, style: 'danger' }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -2130,6 +2132,13 @@ async function onTelegramUpdate(u) {
         return tg.sendMessage(`✅ <b>${tg.esc(ch.title || 'চ্যানেলে')}</b> পোস্ট হয়েছে।`, link ? { buttons: [[{ text: '👀 পোস্টটা দেখুন', url: link }]] } : {});
       } catch (e) { return tg.sendMessage(`⚠️ পোস্ট হয়নি: ${tg.esc(e.message)}\nবট কি চ্যানেলের Admin, আর "Post Messages" অনুমতি আছে?`); }
     }
+    if (kind === 'sm') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const nagad = ref === 'nagad';
+      adminState.set(q.message.chat.id, { step: 'sms', kind: nagad ? 'nagad' : 'bkash', at: Date.now() });
+      await tg.answerCallback(q.id, nagad ? 'নগদ' : 'বিকাশ');
+      return tg.sendMessage(`${nagad ? '🧡 <b>নগদ</b>' : '🩷 <b>বিকাশ</b>'} — এক লাইনে লিখে পাঠান:\n<b>নম্বর  টাকা  TrxID</b>\n\nযেমন:\n<code>${nagad ? '01732565037 78 76HGEZ9U' : '01300613873 500 DL94LDZB7W'}</code>\n\nচাইলে শেষে: <code>bal 2337.38</code> (অ্যাপের ব্যালেন্স) · <code>at 15/12/2026 01:59</code> (সময়)`, { keyboard: cancelKeyboard });
+    }
     if (kind === 'sc' || kind === 'sx') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const d = smsDrafts.get(ref);
@@ -2304,11 +2313,14 @@ ${fmt.LINE}
   if (!msg.text && /^emoji/.test(learnStep || '') && msg.caption_entities) msg = { ...msg, text: msg.caption, entities: msg.caption_entities };
   if (!msg.text) return;
   let text = msg.text.trim();
+  // a premium-icon menu button arrives without its emoji → map it back to the full menu text
+  { const bare = (v) => v.replace(/^\S+\s+/u, ''); const hit = Object.values(MENU).find((v) => bare(v) === text); if (hit) text = hit; }
 
   // /id works anywhere – helps during setup to find the chat ID
   if (/^\/(start|menu)\b/.test(text) && inOurChat && (!msg.from || isAdmin(msg.from))) {
     adminState.delete(msg.chat.id);
-    return tg.sendMessage('👋 <b>Sokhertopup সাপোর্ট বট</b>\nনিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard });
+    const miss = [...new Set(tg.missingPremium(Object.values(MENU)))];
+    return tg.sendMessage(`👋 <b>Sokhertopup সাপোর্ট বট</b>\nনিচের মেনু থেকে যা দরকার বেছে নিন।${miss.length ? `\n\n🎨 মেনুর এই ইমোজিগুলোর প্রিমিয়াম এখনো নেই: ${miss.join(' ')}\n<code>/emoji</code> দিয়ে এগুলোর প্রিমিয়াম পাঠালে বাটনেও বসে যাবে।` : ''}`, { keyboard: menuKeyboard });
   }
   if (/^\/(id|start)\b/.test(text)) {
     return tg.sendMessage(`এই চ্যাটের ID: <code>${msg.chat.id}</code>${msg.from ? `\nআপনার ইউজার ID: <code>${msg.from.id}</code>` : ''}`, { chatId: msg.chat.id });
@@ -2389,7 +2401,11 @@ ${fmt.LINE}
       if (st.step === 'post_wish') { const d = postDrafts.get(st.id); if (!d) return tg.sendMessage('পুরনো খসড়া — আবার 📢 চাপুন।'); return makePost(msg.chat.id, d.text, text, st.id); }
       return makePost(msg.chat.id, text);
     }
-    if (st.step === 'pm_bal') {
+    if (st.step === 'sms') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      text = `/sms ${st.kind} ${text.replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))}`; // → handled by /sms below
+    } else if (st.step === 'pm_bal') {
       adminState.delete(msg.chat.id);
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
       return balanceStart(`${text.trim()} +${st.amount}`, msg.message_id, { trx: st.trx });
@@ -2431,6 +2447,11 @@ ${fmt.LINE}
       if (ok) return tg.sendMessage('পরের কাজ:', { buttons: liveButtons(st.wa) });
       return;
     }
+  }
+  if (text === MENU.sms) {
+    adminState.delete(msg.chat.id);
+    return tg.sendMessage('📩 <b>হারিয়ে যাওয়া SMS বানানো</b>\n\nআগে বিকাশ/নগদ অ্যাপে নিজে দেখে নিন টাকা এসেছে।\nকোন মেথডে টাকা এসেছে?',
+      { buttons: [[{ text: '🩷 বিকাশ', callback_data: 'sm:bkash', style: 'danger' }, { text: '🧡 নগদ', callback_data: 'sm:nagad', style: 'success' }]] });
   }
   if (text === MENU.order) {
     adminState.set(msg.chat.id, { step: 'order', at: Date.now() });
