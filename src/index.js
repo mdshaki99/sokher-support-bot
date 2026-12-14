@@ -2630,7 +2630,7 @@ function orderReason(r = '') {
   if (!x) return { key: 'none', icon: '❔', title: 'কারণ লেখা নেই', todo: 'প্যানেলে অর্ডার খুলে দেখুন', cust: GEN };
   if (/invalid player id|wrong (player|uid)|player id.*(invalid|not found)|\buid\b.*(invalid|wrong|not found)/i.test(x)) return { key: 'uid', icon: '🎮', title: 'কাস্টমারের UID ভুল', todo: 'কাস্টমারের কাছে সঠিক UID নিয়ে Retry দিন, নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার দেওয়া Player ID (UID) সঠিক নয়', ask: 'uid' };
   // "Your account does not have any Level Up package" → the customer's game ID doesn't have the Level Up pass
-  if (/does not have any .*level ?up|level ?up package/i.test(x)) return { key: 'nolevelup', icon: '🎮', title: 'কাস্টমারের আইডিতে Level Up প্যাকেজ কেনা নেই', todo: 'Retry দিন (কাস্টমার প্যাকেজ কিনে থাকলে), নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার ফ্রি ফায়ার আইডিতে Level Up প্যাকেজ কেনা নেই' };
+  if (/does not have any .*level ?up|level ?up package/i.test(x)) return { key: 'nolevelup', icon: '🎮', title: 'কাস্টমারের আইডিতে এই লেভেল আপ প্যাকেজটি অ্যাভেইলেবল নেই', todo: 'Retry দিন (কাস্টমার প্যাকেজ কিনে থাকলে), নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার ফ্রি ফায়ার আইডিতে এই লেভেল আপ প্যাকেজটি অ্যাভেইলেবল নেই' };
   if (/does not have any|not eligible|already (purchased|claimed|have)|limit reached/i.test(x)) return { key: 'noteligible', icon: '🎮', title: 'কাস্টমারের আইডিতে এই প্যাকেজ নেওয়া যাচ্ছে না', todo: 'Retry দিন, নয়তো বাতিল + টাকা ফেরত', cust: 'আপনার ফ্রি ফায়ার আইডিতে এই প্যাকেজটি নেওয়া যাচ্ছে না' };
   if (/insufficient balance/i.test(x)) {
     const svc = x.match(/^(\w+)\s*:/)?.[1];
