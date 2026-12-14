@@ -1765,25 +1765,38 @@ async function checkTrx(raw, { replyTo } = {}) {
 
 // ---------- 📢 Telegram channel post: owner writes → bot designs (emoji per line, design 24) → preview → post ----------
 const postDrafts = new Map(); // id → { text, wish, html, at }
-// the owner's text split into lines — words untouched (one long paragraph is split at । ! ?)
+// the owner's text split into lines — words untouched (one long paragraph is split at । ! ?; leading * - • removed)
 function postLines(text) {
-  let lines = String(text).split('\n').map((l) => l.trim()).filter(Boolean);
+  let lines = String(text).split('\n').map((l) => l.replace(/^\s*[*•●▪\-–]+\s*/, '').trim()).filter(Boolean);
   if (lines.length < 3) lines = lines.flatMap((l) => (l.length > 70 ? l.split(/(?<=[।!?])\s+/) : [l])).map((l) => l.trim()).filter(Boolean);
   return lines.slice(0, 30);
 }
-const FIRST_EMOJI = /^\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*\s*/u;
+const FIRST_EMOJI = /^(?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*|\p{Regional_Indicator}{2})\s*/u;
+const POST_WIDTH = 30; // ~ what fits on a phone after "💎 ┣━➤ "
+// long line → several short ones at spaces (no word is cut); the next parts hang under the bar
+function wrapWords(t, w = POST_WIDTH) {
+  const out = []; let cur = '';
+  for (const word of t.split(/\s+/)) {
+    if (cur && (cur + ' ' + word).length > w) { out.push(cur); cur = word; } else cur = cur ? `${cur} ${word}` : word;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 function postHtml(lines, e) {
   const esc = tg.esc;
-  const pick = (x, d) => (String(x || '').match(/\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*|\p{Regional_Indicator}{2}/u) || [d])[0];
+  const pick = (x, d) => (String(x || '').match(/\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/u) || [d])[0];
   const link = (t) => esc(t).replace(/((?:https?:\/\/|www\.)[^\s<]+)/g, (u) => `<a href="${u.startsWith('http') ? u : `https://${u}`}">${u}</a>`);
+  const byN = new Map((e?.items || []).map((x) => [Number(x.n), x]));
   const [title, ...rest] = lines;
-  const em = (e?.emojis || []);
+  const HANG = '⠀⠀ ┃⠀⠀⠀ '; // blank braille cells keep the columns under the emoji / bar / text
   const body = rest.map((l, i) => {
     const own = l.match(FIRST_EMOJI); // the owner already put an emoji first → keep it
-    const icon = own ? own[0].trim() : pick(em[i], '🔹');
-    return `${icon} ${i === rest.length - 1 ? '┗━➤' : '┣━➤'} ${link(own ? l.slice(own[0].length) : l)}`;
+    const icon = own ? own[0].trim() : pick(byN.get(i + 2)?.emoji, '🔹');
+    const last = i === rest.length - 1;
+    const parts = wrapWords(own ? l.slice(own[0].length) : l);
+    return parts.map((p, j) => (j === 0 ? `${icon} ${last ? '┗━➤' : '┣━➤'} ${link(p)}` : `${last ? HANG.replace('┃', ' ') : HANG}${link(p)}`)).join('\n');
   }).join('\n');
-  const te = pick(e?.title_emoji, '📢');
+  const te = pick(byN.get(1)?.emoji, '📢');
   // ⁦ = posts: premium only where it is the SAME emoji (meaning stays), never a random one
   return `⁦<blockquote>⁣${te} <b>${link(title)}</b> ${te}${body ? `\n\n${body}` : ''}⁤</blockquote>`;
 }
@@ -1792,14 +1805,18 @@ async function makePost(chatId, text, wish = '', id = null) {
   try {
     const lines = postLines(text);
     if (!lines.length) throw new Error('লেখা পাইনি');
-    const e = lines.length > 0 ? await designPost(lines, wish) : null;
+    const map = store.meta().emojiMap || {};
+    const available = Object.keys(map).filter((k) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(k)).slice(0, 300);
+    const e = await designPost(lines, wish, available);
     const html = postHtml(lines, e);
+    // which perfect emoji are missing from the premium collection?
+    const missing = [...new Set((e?.items || []).map((x) => String(x.ideal || '').trim()).filter((x) => x && !map[x.replace(/\uFE0F/g, '')] && !map[x]))].slice(0, 12);
     id = id || Date.now().toString(36);
     postDrafts.set(id, { text, wish, html, at: Date.now() });
     const ch = store.meta().postChannel;
     await tg.call('deleteMessage', { chat_id: chatId, message_id: wait.message_id }).catch(() => {});
     await tg.sendMessage(html, { chatId });
-    return tg.sendMessage(`👆 <b>প্রিভিউ</b> — এভাবেই চ্যানেলে যাবে।\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ এখনো চ্যানেল সেট করা নেই — চ্যানেলের যেকোনো পোস্ট বটে Forward করুন।'}`, { chatId,
+    return tg.sendMessage(`👆 <b>প্রিভিউ</b> — এভাবেই চ্যানেলে যাবে।${missing.length ? `\n\n✨ আরও মিল হতো এই প্রিমিয়াম ইমোজিগুলো থাকলে: ${missing.join(' ')}\n<i>/emoji লিখে এগুলোর প্রিমিয়াম পাঠিয়ে দিন, তারপর 🔄 চাপুন।</i>` : ''}\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ এখনো চ্যানেল সেট করা নেই — চ্যানেলের যেকোনো পোস্ট বটে Forward করুন।'}`, { chatId,
       buttons: [
         [{ text: '✅ চ্যানেলে পোস্ট করুন', callback_data: `pp:${id}`, style: 'success' }],
         [{ text: '🔄 অন্যভাবে সাজাও', callback_data: `pr:${id}`, style: 'primary' }, { text: '✏️ বদলাতে বলুন', callback_data: `pw:${id}` }],

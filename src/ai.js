@@ -368,27 +368,38 @@ export async function readPayment(images, text = '') {
   return res.content.find((b) => b.type === 'tool_use')?.input || { trx_ids: [], payment_channel: 'unknown' };
 }
 
-// 📢 Channel post: the owner's words stay EXACTLY as written — the AI only picks one matching emoji per line
-export async function designPost(lines, wish = '') {
+// 📢 Channel post: the owner's words stay EXACTLY as written — the AI only picks one matching emoji per line,
+// and ONLY from the owner's premium emoji (so every emoji becomes premium)
+export async function designPost(lines, wish = '', available = []) {
   const res = await client.messages.create({
     model: config.ai.model,
-    max_tokens: 600,
+    max_tokens: 900,
     tools: [{
       name: 'emojis',
-      description: 'One emoji per line, by meaning',
+      description: 'One emoji per numbered line, by meaning',
       input_schema: {
         type: 'object',
         properties: {
-          title_emoji: { type: 'string', description: 'ONE emoji for line 1 (the title)' },
-          emojis: { type: 'array', items: { type: 'string' }, description: `exactly ${lines.length - 1} emojis, one for each line after the title, in order` },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                n: { type: 'integer', description: 'line number as given' },
+                emoji: { type: 'string', description: available.length ? 'ONE emoji copied from the allowed list' : 'ONE emoji' },
+                ideal: { type: 'string', description: 'the perfect emoji for this line if it is NOT in the allowed list, else empty' },
+              },
+              required: ['n', 'emoji'],
+            },
+          },
         },
-        required: ['title_emoji', 'emojis'],
+        required: ['items'],
       },
     }],
     tool_choice: { type: 'tool', name: 'emojis' },
-    messages: [{ role: 'user', content: `টেলিগ্রাম পোস্টের প্রতিটা লাইনের জন্য একটা করে ইমোজি বাছো — লাইনে যে জিনিসের কথা আছে ঠিক সেটার ইমোজি:
-ডায়মন্ড/Diamond → 💎 · ডলার → 💵 · টাকা/দাম/কম দামে → 💰 · বাংলাদেশ → 🇧🇩 · অফার/Mystery Box/গিফট → 🎁 · প্রাইজ/জেতা → 🏆 · ভাগ্য → 🍀 · সময়/আজ/রাত → ⏰ · Weekly/Monthly/মেম্বারশিপ → 📅 · দ্রুত → ⚡ · নির্ভরযোগ্য/নিরাপদ → 🛡 · ওয়েবসাইট/লিংক → 🌐 · পেমেন্ট/বিকাশ/নগদ → 💳 · নোটিশ → 📢 · সতর্কতা → ⚠️ · গেম/Free Fire → 🎮 · দুঃখ/চিন্তা → 😟 · খুশি/আনন্দ → 🥳 · হট/স্পেশাল → 🔥
-লেখা বদলাবে না, শুধু ইমোজি।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}
+    messages: [{ role: 'user', content: `টেলিগ্রাম পোস্টের প্রতিটা নম্বরওয়ালা লাইনের জন্য একটা করে ইমোজি দাও (n = সেই লাইনের নম্বর, ১ নম্বর শিরোনাম)। লাইনে যে জিনিসের কথা আছে ঠিক সেটার ইমোজি — যেমন ডায়মন্ড→💎, ডলার→💵, টাকা/দাম→💰, বাংলাদেশ→🇧🇩, অফার/Mystery Box→🎁, প্রাইজ→🏆, ভাগ্য→🍀, Weekly/মেম্বারশিপ→📅, দ্রুত→⚡, নির্ভরযোগ্য→🛡, ওয়েবসাইট/ভিজিট→🌐, পেমেন্ট→💳, চিন্তা→😟, আনন্দ→🥳, গেম→🎮।
+${available.length ? `⚠️ শুধু এই তালিকা থেকেই ইমোজি বাছবে (এগুলো মালিকের প্রিমিয়াম ইমোজি): ${available.join(' ')}\nঠিকটা তালিকায় না থাকলে তালিকার সবচেয়ে কাছাকাছিটা দেবে, আর ideal-এ ঠিকটা লিখবে।` : ''}
+একই ইমোজি পরপর দুই লাইনে না দেওয়ার চেষ্টা করবে।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}
 
 ${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}` }],
   });
