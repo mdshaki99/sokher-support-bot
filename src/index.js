@@ -94,6 +94,10 @@ function markTrxUsed(trx, info) {
   if (!meta.usedTrx[k] || info.what !== 'resolved') meta.usedTrx[k] = { at: Date.now(), ...info };
   store.save();
 }
+const usedLines = (u) => [
+  u.what === 'balance' ? `💰 ${u.amount ? `${u.amount} টাকা ` : ''}ব্যালেন্সে যোগ করা হয়েছে` : u.what === 'order' ? `✅ অর্ডার #${u.orderId} কমপ্লিট করা হয়েছে` : '✅ সমাধান দেওয়া হয়েছে',
+  u.ref ? `🧾 রিপোর্ট: ${u.ref}` : '', `🕒 সময়: ${fmtTime(u.at)}`, u.by ? `👤 করেছেন: ${String(u.by).replace(/^\.\s*/, '')}` : '',
+].filter(Boolean).join('\n');
 const usedLine = (u) => `${u.what === 'balance' ? `💰 ${u.amount ? `${u.amount} টাকা ` : ''}ব্যালেন্সে যোগ করা হয়েছে` : u.what === 'order' ? `✅ অর্ডার #${u.orderId} কমপ্লিট করা হয়েছে` : '✅ সমাধান দেওয়া হয়েছে'} · ${u.ref || ''} · ${fmtTime(u.at)}${u.by ? ` · ${u.by}` : ''}`;
 
 // When a report is closed: take the buttons off every auto-check / suggestion message
@@ -1575,7 +1579,7 @@ async function completeOrderFor(ref, id, who) {
 
 function trxHistoryText(trx) {
   const u = usedTrx(trx);
-  return (u ? `<b>🔁 বট দিয়ে আগেই টাকা দেওয়া হয়েছে</b>\n${tg.esc(usedLine(u))}\n${fmt.LINE}\n` : '') + trxHistoryText0(trx);
+  return (u ? `<b>🔁 বট দিয়ে আগেই টাকা দেওয়া হয়েছে</b>\n${tg.esc(usedLines(u))}\n${fmt.LINE}\n` : '') + trxHistoryText0(trx);
 }
 function trxHistoryText0(trx) {
   const key = trx.toUpperCase();
@@ -1583,7 +1587,7 @@ function trxHistoryText0(trx) {
   if (!list.length) return '<b>📂 হোয়াটসঅ্যাপ রিপোর্ট</b>\nএই TrxID দিয়ে কেউ রিপোর্ট করেনি।';
   const lines = list.map((t) => {
     const c = store.getConvo(t.wa);
-    return [`🧾 <b>${t.ref}</b> · ${STATUS[t.status] || t.status}`, `🕒 ${fmtTime(t.createdAt)}`, `👤 ${tg.esc(c.name || '')} · ${waLink(t.wa)}`, `🔑 পিন <code>${tg.esc(t.support_pin || '-')}</code>${t.amount ? ` · 💰 ${tg.esc(String(t.amount))} টাকা` : ''}`].join('\n');
+    return [`🧾 রিপোর্ট: <b>${t.ref}</b>`, `📌 অবস্থা: ${String(STATUS[t.status] || t.status).replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, '')}`, `🕒 সময়: ${fmtTime(t.createdAt)}`, `👤 নাম: ${tg.esc(c.name || '-')}`, `📱 নম্বর: ${waLink(t.wa)}`, `🔑 পিন: <code>${tg.esc(t.support_pin || '-')}</code>`, t.amount ? `💰 টাকা: ${tg.esc(String(t.amount))}` : ''].filter(Boolean).join('\n');
   });
   return `<b>📂 হোয়াটসঅ্যাপ রিপোর্ট: ${list.length} বার</b>${list.length > 1 ? '\n⚠️ একই TrxID একাধিকবার!' : ''}\n${lines.join('\n\n')}`;
 }

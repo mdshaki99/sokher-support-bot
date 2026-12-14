@@ -83,9 +83,10 @@ export function logStyle(html) {
   let blocks = html.split(/\n*━{6,}\n*/).map((b) => b.trim()).filter(Boolean);
   // a one-line title sits on top of the first box
   if (blocks.length > 1 && !blocks[0].includes('\n')) blocks = [`${blocks[0]}\n\n${blocks[1]}`, ...blocks.slice(2)];
-  const out = blocks.map((b) => {
+  // emoji row on top of every box; the closing row only under the last box (no double rows between boxes)
+  const out = blocks.map((b, i) => {
     const pars = b.split(/\n\s*\n/).map(branch).join('\n\n');
-    return `<blockquote>\u2063${pars}\u2064</blockquote>`;
+    return `<blockquote>\u2063${pars}${i === blocks.length - 1 ? '\u2064' : ''}</blockquote>`;
   }).join('\n\n');
   return out.length > 4000 ? html : out;
 }
