@@ -116,7 +116,7 @@ export async function call(method, body) {
   return rawCall(method, body);
 }
 
-async function rawCall(method, body) {
+export async function rawCall(method, body) {
   const isForm = body instanceof FormData;
   const r = await fetch(url(method), {
     method: 'POST',

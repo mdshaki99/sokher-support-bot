@@ -167,6 +167,28 @@ function rememberBotMessage(convo, text) {
 }
 
 // ✅ / ❓ / ❌ on a report (Telegram button or dashboard) → { ok, msg }
+// 🎆 Celebration in Telegram after a job is done: one big animated premium emoji (from /emoji anim)
+// + Telegram's full-screen effect. Only the owner sees it; nothing goes to WhatsApp; no cost.
+const EFFECT = { balance: '5046509860389126442' /* 🎉 */, order: '5104841245755180586' /* 🔥 */, refund: '5107584321108051014' /* 👍 */, done: '5044134455711629726' /* ❤️ */, login: '5107584321108051014' /* 👍 */ };
+const EFFECT_EMOJI = { balance: '🎉', order: '🔥', refund: '👍', done: '❤️', login: '👍' };
+let lastCelebrate = 0;
+let animTurn = 0;
+async function celebrate(kind, chatId) {
+  const m = store.meta();
+  if (m.animOff || !EFFECT[kind] || Date.now() - lastCelebrate < 8000) return;
+  lastCelebrate = Date.now();
+  const list = m.emojiAnim || [];
+  const pick = list.length ? list[animTurn++ % list.length] : null;
+  const text = pick ? `<tg-emoji emoji-id="${pick.id}">${pick.alt || EFFECT_EMOJI[kind]}</tg-emoji>` : EFFECT_EMOJI[kind];
+  const body = { chat_id: chatId || config.tg.chatId, text, parse_mode: 'HTML', message_effect_id: EFFECT[kind] };
+  try { await tg.rawCall('sendMessage', body); }
+  catch {
+    // effects work only in the private chat with the bot; a refused emoji → plain one
+    try { await tg.rawCall('sendMessage', { ...body, message_effect_id: undefined }); }
+    catch { await tg.rawCall('sendMessage', { chat_id: body.chat_id, text: EFFECT_EMOJI[kind], message_effect_id: EFFECT[kind] }).catch(() => {}); }
+  }
+}
+
 async function ticketAction(ref, action, who) {
   const t = store.getTicket(ref);
   if (!t || !NEW_STATUS[action]) return { ok: false, msg: 'রিপোর্ট পাওয়া যায়নি' };
@@ -181,6 +203,7 @@ async function ticketAction(ref, action, who) {
   if (t.tgMainId) await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
   if (action !== 'info') await closeAutoMsgs(ref, `${STATUS[NEW_STATUS[action]]} · ${who}`);
   if (action === 'done') markTrxUsed(t.suggest?.trx || t.trx_id, { what: 'resolved', ref, by: who, wa: t.wa });
+  if (action === 'done') celebrate('done').catch(() => {});
   return { ok: true, sent, msg: sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি' };
 }
 
@@ -1084,6 +1107,7 @@ async function balanceApply(p, who) {
         await tg.sendMessage(sent ? `📲 কাস্টমারকে জানানো হয়েছে, রিপোর্ট ${t.ref} বন্ধ।` : `⚠️ ২৪ ঘণ্টা পার হয়েছে — কাস্টমারকে মেসেজ যায়নি, রিপোর্ট ${t.ref} বন্ধ করা হয়েছে।`, { replyTo: fresh.tgMainId }).catch(() => {});
       }
     }
+    if (r.ok && p.next > p.old) celebrate('balance').catch(() => {});
     const text = fmt.card(r.ok ? '✅ <b>ব্যালেন্স আপডেট হয়েছে</b>' : '⚠️ <b>সেভ হয়েছে কিন্তু মিলছে না!</b>',
       ['👤 ইউজার', fmt.fields([['User', p.name], ['Email', p.email], ['Support pin', p.pin]])],
       ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `🏦 আগে: ${tk(r.before)}\n🏦 এখন: <b>${tk(r.after)}</b>${r.ok ? '' : `\n❗ চাওয়া হয়েছিল ${tk(p.next)} — প্যানেলে নিজে দেখে নিন`}`],
@@ -1249,6 +1273,7 @@ async function epsAnswer(answer) {
   try {
     const r = await eps.finishLogin(answer);
     await say('✅ EPS-এ লগইন হয়েছে');
+    celebrate('login').catch(() => {});
     const ref = epsAfterLoginRef; epsAfterLoginRef = null;
     const rt = ref && store.getTicket(ref);
     const waitingEps = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.ref !== ref && x.trx_id && Date.now() - x.createdAt < 2 * 864e5 && /EPS চেক বাকি|EPS চেক হয়নি|লগইন নেই/.test(`${x.pm || ''}`));
@@ -1542,6 +1567,7 @@ async function completeOrderFor(ref, id, who) {
     const t = store.getTicket(ref);
     if (t && ['open', 'need_info'].includes(t.status)) note = (await ticketAction(ref, 'done', who)).msg;
   }
+  if (r.ok) celebrate('order').catch(() => {});
   const text = fmt.card(r.ok ? `✅ <b>অর্ডার #${tg.esc(id)} কমপ্লিট হয়েছে</b>` : `⚠️ <b>অর্ডার #${tg.esc(id)} সেভ হয়েছে কিন্তু মিলছে না</b>`,
     `আগে: ${tg.esc(r.before || '?')}\nএখন: ${fmt.status(r.after)}`, note ? `📲 ${ref ? `রিপোর্ট ${ref}: ` : ''}${tg.esc(note)}` : '', `👤 ${tg.esc(who)}`);
   return { ok: r.ok, text, url: site.panelUrl(`/orders/${id}/edit`) };
@@ -1890,6 +1916,7 @@ async function onTelegramUpdate(u) {
         let told = '';
         if (done && wa) told = await sendAs(wa, `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। ধন্যবাদ! 💜`, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
         const why = r.failure ? orderReason(r.failure) : null;
+        if (done) celebrate('order').catch(() => {});
         return tg.sendMessage(fmt.card(done ? `✅ <b>#${id} Retry করে কমপ্লিট হয়েছে</b>` : `🔄 <b>#${id} আবার বটে পাঠানো হয়েছে</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 আগে: ${tg.esc(r.before || '?')}\n📦 এখন: <b>${tg.esc(r.after || '?')}</b>${r.note ? `\n💬 ${tg.esc(r.note)}` : ''}${why && !done ? `\n${why.icon} ${tg.esc(why.title)}` : ''}`],
           done ? told : '👉 কয়েক মিনিট পর 📦 দিয়ে আবার দেখুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`),
@@ -1956,6 +1983,7 @@ async function onTelegramUpdate(u) {
           const fresh = store.getTicket(tk.ref);
           await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
         }
+        if (okAll) celebrate('refund').catch(() => {});
         return tg.sendMessage(fmt.card(okAll ? `✅ <b>অর্ডার #${id} বাতিল + টাকা ফেরত</b>` : r.cancelled ? `⚠️ <b>#${id} বাতিল হয়েছে, কিন্তু ফেরতের রেকর্ড পাইনি</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>\n💸 ফেরত: ${r.refunded ? `✅ ${tg.esc(Object.values(r.refund).filter(Boolean).join(' · ').slice(0, 120))}` : '❌ রেকর্ড নেই'}`],
           `📝 কারণ (প্যানেলে লেখা হয়েছে): ${tg.esc(reasonMsg)}`, okAll ? told : r.cancelled ? '👉 ব্যালেন্স দেখে দরকার হলে 💰 দিয়ে টাকা যোগ করুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।' : '👉 প্যানেলে হাতে দেখে নিন। কাস্টমারকে কিছু জানানো হয়নি।',
@@ -2180,6 +2208,21 @@ ${fmt.LINE}
       adminState.delete(msg.chat.id);
       return epsAnswer(text);
     }
+    if (st.step === 'emoji_anim') {
+      const body = msg.text ?? msg.caption ?? '';
+      const ents = (msg.entities || msg.caption_entities || []).filter((e) => e.type === 'custom_emoji' && e.custom_emoji_id);
+      if (!ents.length) return tg.sendMessage('এখানে প্রিমিয়াম ইমোজি পাইনি। প্রিমিয়াম ইমোজি পাঠান বা পোস্ট Forward করুন।');
+      adminState.delete(msg.chat.id);
+      const meta = store.meta();
+      const have = new Set((meta.emojiAnim || []).map((x) => x.id));
+      const add = [];
+      for (const e of ents) { if (have.has(e.custom_emoji_id)) continue; have.add(e.custom_emoji_id); add.push({ id: e.custom_emoji_id, alt: body.substr(e.offset, e.length) }); }
+      meta.emojiAnim = [...(meta.emojiAnim || []), ...add].slice(-100);
+      store.save();
+      await tg.sendMessage(`🎆 ${add.length}টা অ্যানিমেশন ইমোজি যোগ হয়েছে (মোট ${meta.emojiAnim.length})।\nএকটা দেখাচ্ছি 👇`, { keyboard: menuKeyboard });
+      lastCelebrate = 0;
+      return celebrate('balance', msg.chat.id);
+    }
     if (st.step === 'emoji' || st.step === 'emoji_decor') {
       const body = msg.text ?? msg.caption ?? '';
       const ents = (msg.entities || msg.caption_entities || []).filter((e) => e.type === 'custom_emoji' && e.custom_emoji_id);
@@ -2339,6 +2382,14 @@ ${fmt.LINE}
   if (emM) {
     const meta = store.meta();
     const arg = emM[1].trim();
+    if (/^anim\s+off$/i.test(arg)) { meta.animOff = true; store.save(); return tg.sendMessage('🔕 সফল কাজের পর অ্যানিমেশন বন্ধ। চালু করতে: <code>/emoji anim on</code>'); }
+    if (/^anim\s+on$/i.test(arg)) { meta.animOff = false; store.save(); return tg.sendMessage('🎆 অ্যানিমেশন চালু।'); }
+    if (/^anim\s+reset$/i.test(arg)) { meta.emojiAnim = []; store.save(); return tg.sendMessage('🗑 অ্যানিমেশন ইমোজি মুছে ফেলা হয়েছে।'); }
+    if (/^anim\s+test$/i.test(arg)) { lastCelebrate = 0; return celebrate(['balance', 'order', 'refund', 'done'][Math.floor(Math.random() * 4)], msg.chat.id); }
+    if (/^anim$/i.test(arg)) {
+      adminState.set(msg.chat.id, { step: 'emoji_anim', at: Date.now() });
+      return tg.sendMessage(`🎆 <b>অ্যানিমেশন ইমোজি</b> (এখন আছে ${(meta.emojiAnim || []).length}টা)\n\nএখন পছন্দের <b>অ্যানিমেটেড প্রিমিয়াম ইমোজি</b> পাঠান — যত খুশি, বা কোনো পোস্ট Forward করুন।\n\nএরপর টাকা যোগ, অর্ডার কমপ্লিট, বাতিল + টাকা ফেরত, রিপোর্ট সমাধান বা EPS লগইন হলে এগুলো থেকে একটা বড় হয়ে আসবে, সাথে টেলিগ্রামের ইফেক্ট (🎉🔥👍❤️)।\n\nদেখতে: <code>/emoji anim test</code> · বন্ধ: <code>/emoji anim off</code> · মুছতে: <code>/emoji anim reset</code>`);
+    }
     if (/^decor\s+reset$/i.test(arg)) { meta.emojiDecor = []; store.save(); tg.setDecor([]); return tg.sendMessage('🗑 সাজানোর ইমোজি মুছে ফেলা হয়েছে।'); }
     if (/^decor$/i.test(arg)) {
       adminState.set(msg.chat.id, { step: 'emoji_decor', at: Date.now() });
