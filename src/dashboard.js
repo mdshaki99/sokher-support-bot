@@ -39,7 +39,7 @@ const ago = (ms) => {
 // Telegram-style HTML (from the bot's cards) → web
 const tgHtml = (t) => String(t || '').replace(/━+/g, '<hr>').replace(/\n/g, '<br>');
 
-const NAV = [['chats', '💬 কথোপকথন', '/admin'], ['reports', '📋 রিপোর্ট', '/admin/reports'], ['tools', '🧰 টুলস', '/admin/tools'], ['stats', '📊 হিসাব', '/admin/stats']];
+const NAV = [['home', '🏠 হোম', '/admin/home'], ['chats', '💬 মেসেজ', '/admin'], ['reports', '🆘 সমস্যা', '/admin/reports'], ['tools', '🧰 টুলস', '/admin/tools']];
 const nav = (on, key) => `<nav class="tabs">${NAV.map(([id, label, href]) => `<a class="${id === on ? 'on' : ''}" href="${href}?key=${key}">${label}</a>`).join('')}</nav>`;
 
 const page = (title, body, refresh = 0) => `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8">
@@ -107,6 +107,11 @@ nav.tabs a.on{background:#fff;color:#0b6e4f;font-weight:600}
 .sg-a{display:flex;flex-direction:column;gap:6px;margin-top:10px}.sg-a form{margin:0}
 .sbtn{display:flex;align-items:center;justify-content:center;width:100%;height:46px;border-radius:12px;background:#0b6e4f;color:#fff;text-decoration:none;font-size:15px;font-weight:600;border:0;padding:0 10px;font-family:inherit}
 .sbtn.blue{background:#1d5fb8}.sbtn.light2{background:#fff;color:#0b6e4f;border:1.5px solid #0b6e4f}.sbtn.red{background:#c0392b}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.tile{background:#fff;border-radius:16px;padding:16px 12px;text-decoration:none;color:#111b21;display:flex;flex-direction:column;align-items:center;gap:6px;box-shadow:0 1px 3px rgba(0,0,0,.08);min-height:118px;justify-content:center;text-align:center}
+.tile .ti{font-size:34px}.tile b{font-size:15px}.tile .tn{font-size:22px;font-weight:800;color:#0b6e4f}.tile.hot{border:2px solid #d92d20}.tile.hot .tn{color:#d92d20}
+.find{display:flex;gap:6px}.find input{flex:1;padding:13px 14px;border:1px solid #d1d7db;border-radius:24px;font-size:15px;font-family:inherit}.find button{border-radius:24px;padding:0 18px}
+.fold h3{margin:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:16px;padding:4px 0}.fold h3:after{content:'›';font-size:24px;color:#8696a0;transition:transform .2s}
+.fold.open h3:after{transform:rotate(90deg)}.fold > :not(h3){display:none}.fold.open > :not(h3){display:block}.fold.open > .row,.fold.open form{display:block}.fold.open h3{margin-bottom:10px}
 .tbtn.tred{background:#fdeeee;color:#b42318}
 .search input{width:100%;padding:11px 14px;border:1px solid #d1d7db;border-radius:22px;font-size:15px;margin-bottom:8px;font-family:inherit}
 .fchips{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px}.fchip{white-space:nowrap;text-decoration:none;font-size:13.5px;padding:7px 12px;border-radius:16px;background:#fff;color:#3b4a54;border:1px solid #e3e7ea}
@@ -134,6 +139,7 @@ export function mountDashboard(app, d) {
 
   // ---- list of conversations ----
   app.get('/admin', guard, (req, res) => {
+    if (/SokherApp/.test(req.get('user-agent') || '') && !req.get('referer')) return res.redirect(`/admin/home?key=${encodeURIComponent(req.query.key)}`);
     const key = esc(req.query.key);
     const convos = store
       .allConvos()
@@ -265,6 +271,34 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
       version: Number(process.env.APP_VERSION || relCache.version || 1),
       url: process.env.APP_APK_URL || 'https://github.com/mdshaki99/sokher-support-bot/releases/latest/download/sokher-support.apk',
     });
+  });
+
+  // ---- 🏠 simple home: big tiles + one search box ----
+  app.get('/admin/home', guard, (req, res) => {
+    const key = K(req);
+    const unread = store.allConvos().reduce((n, c) => n + (c.unread || 0), 0);
+    const open = store.ticketsWhere((t) => ['open', 'need_info'].includes(t.status)).length;
+    const stuck = Object.keys(store.meta().stuckSeen || {}).length;
+    const today = store.ticketsWhere((t) => Date.now() - t.createdAt < 24 * 3600e3).length;
+    const tile = (href, icon, label, n, hot) => `<a class="tile${hot ? ' hot' : ''}" href="${href}${href.includes('?') ? '&' : '?'}key=${key}"><span class="ti">${icon}</span><b>${label}</b>${n !== undefined ? `<span class="tn">${n}</span>` : ''}</a>`;
+    res.send(page('Sokher সাপোর্ট', `<header><h1>🏠 Sokher সাপোর্ট</h1></header>${nav('home', key)}<div class="wrap">
+<form class="find" action="/admin/find">${hidden(key)}<input name="q" placeholder="🔎 TrxID, পিন বা অর্ডার নম্বর লিখুন" required><button>খুঁজুন</button></form>
+<div class="tiles">
+${tile('/admin', '💬', 'নতুন মেসেজ', unread, unread > 0)}
+${tile('/admin/reports', '🆘', 'খোলা সমস্যা', open, open > 0)}
+${tile('/admin/tools/queue', '📦', 'আটকে থাকা অর্ডার', stuck, stuck > 0)}
+${tile('/admin/tools', '💰', 'ব্যালেন্স যোগ', undefined, false).replace('/admin/tools?', '/admin/tools?open=balance&')}
+${tile('/admin/stats', '📊', 'আজকের হিসাব', today, false)}
+${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
+</div></div>`, 60));
+  });
+  app.get('/admin/find', guard, (req, res) => {
+    const key = K(req);
+    const q = String(req.query.q || '').trim().replace(/^#/, '');
+    if (/^\d{3,5}$/.test(q)) return res.redirect(`/admin/tools/order${qs(key, `&q=${q}`)}`);
+    if (/^\d{6}$/.test(q) || /@/.test(q)) return res.redirect(`/admin/tools/user${qs(key, `&term=${encodeURIComponent(q)}`)}`);
+    if (/^R\d+$/i.test(q) || /^01\d{9}$|^8801\d{9}$/.test(q)) return res.redirect(`/admin/reports${qs(key, `&q=${encodeURIComponent(q)}`)}`);
+    return res.redirect(`/admin/tools/trx${qs(key, `&trx=${encodeURIComponent(q)}`)}`);
   });
 
   app.get('/admin/api/unread', guard, (req, res) => {
@@ -519,6 +553,10 @@ ${list.map((t) => reportCard(t, key)).join('') || `<p class="note">${q ? 'কি
 <form method="post" action="/admin/tools/qr">${hidden(key)}<textarea name="add" rows="2" placeholder="নতুন রেডি উত্তর, যেমন: আপনার অর্ডার প্রসেস হচ্ছে, ৫ মিনিট অপেক্ষা করুন 🙏"></textarea><button>➕ যোগ করুন</button></form></div>
 <div class="box"><h3>🚫 নম্বর ব্লক</h3><form method="post" action="/admin/tools/block">${hidden(key)}<div class="row"><input name="wa" placeholder="01XXXXXXXXX" required><select name="do"><option value="block">🚫 ব্লক</option><option value="unblock">✅ আনব্লক</option></select></div><button>করুন</button></form>
 ${blockedList.map(([w, b]) => `<div style="font-size:14px">• +${esc(w)} · ${esc(b.reason || '')} · ${time(b.at)}</div>`).join('')}</div>
+<script>(function(){var open=(new URLSearchParams(location.search).get('open'))||location.hash.slice(1);
+document.querySelectorAll('.wrap > .box').forEach(function(b){var h=b.querySelector('h3');if(!h)return;b.classList.add('fold');
+if(open&&b.id===open||b.querySelector('input[value]:not([type=hidden]):not([value=""])'))b.classList.add('open');
+h.onclick=function(){var o=b.classList.contains('open');document.querySelectorAll('.fold.open').forEach(function(x){x.classList.remove('open')});if(!o){b.classList.add('open');b.scrollIntoView({behavior:'smooth',block:'start'})}}})})();</script>
 <div class="box"><h3>🎬 কাস্টমারকে পাঠানোর ভিডিও</h3><div style="font-size:14px">🔑 Support PIN কোথায় পাবেন${d.videos().map((v) => `<br>🎬 ${esc(v.title)}`).join('')}</div><p class="note">নতুন ভিডিও যোগ করতে টেলিগ্রামে ভিডিও পাঠান, ক্যাপশনে <b>/video নাম</b></p></div>`));
   });
 
