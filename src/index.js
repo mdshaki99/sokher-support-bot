@@ -1978,6 +1978,10 @@ ${fmt.LINE}
   const epsM = text.match(/^\/eps(?:@\w+)?\s*(\S*)/);
   if (epsM) {
     if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
+    if (epsM[1] === 'used') {
+      if (!eps.isLoggedIn()) return epsLogin(msg.chat.id);
+      return eps.usedExplore().then((t) => sendChunks('🏦 <b>EPS — Used করার উপায় খুঁজছি</b> (শুধু দেখছি)', t)).catch((e) => tg.sendMessage(`⚠️ ${tg.esc(e.message)}`));
+    }
     if (epsM[1] && epsM[1] !== 'login' && epsM[1] !== 'api') return epsCheck(epsM[1], msg.chat.id);
     if (epsM[1] === 'login' || !eps.isLoggedIn()) return epsLogin(msg.chat.id);
     try { return sendChunks('🏦 <b>EPS প্যানেল</b>', await eps.apiExplore().catch((e) => (e.needLogin ? eps.explore(epsM[1]) : Promise.reject(e)))); }

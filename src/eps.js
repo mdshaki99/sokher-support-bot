@@ -330,6 +330,17 @@ async function apiLogin(p, answer) {
   return { title: 'EPS API', url: api.base };
 }
 
+// Read-only: everything in the EPS app that could mark a transaction as used / update it
+export async function usedExplore() {
+  if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  await refreshAppJs().catch(() => {});
+  const js = api.js || '';
+  const paths = [...new Set([...js.matchAll(/["'`]([A-Z][\w]*\/[A-Za-z][\w/-]{2,90})(?:\?|["'`$])/g)].map((m) => m[1]))];
+  const hit = paths.filter((p) => /used|update|status|settle|hold|mark|refund|verify|confirm/i.test(p));
+  const ctx = [...js.matchAll(/isOrderIdUsed|orderIdUsed|IsUsed|isUsed/g)].slice(0, 5).map((m) => js.slice(m.index - 250, m.index + 250).replace(/\s+/g, ' '));
+  return softHide(`API: ${api.base}\nকাজের API (${hit.length}):\n${hit.join('\n') || '-'}\n\nসব API (${paths.length}):\n${paths.slice(0, 120).join(', ')}\n\nUSED ব্যবহার:\n${ctx.join('\n---\n') || '-'}`);
+}
+
 // After login: which API paths deal with transactions? (non-secret path names from the app code)
 export async function apiExplore() {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
@@ -361,7 +372,8 @@ function parseObject(js, start) {
 
 function searchRecipe(js) {
   const allPaths = [...new Set([...js.matchAll(/["'`]((?:TransectionHistory|TransactionHistory)\/[\w/-]+)/g)].map((m) => m[1]))];
-  const at = js.indexOf('TransectionHistory/SearchTransactionHistory');
+  let at = js.indexOf('TransectionHistory/SearchTransactionHistory');
+  if (at < 0) { const m = js.match(/Trans[ae]ction\w*\/Search\w*Trans[ae]ction\w*/); at = m ? m.index : -1; }
   if (at < 0) return { allPaths };
   // URL template (with ${...} parts) up to the closing quote/backtick
   const tpl = js.slice(at).match(/^[^`"']+/)[0];
@@ -408,8 +420,27 @@ function findRow(node, re) {
   return null;
 }
 
+// EPS updated its app (new code/paths) → our cached copy is stale. Load the app code again.
+async function refreshAppJs() {
+  if (!LOGIN_URL) return false;
+  const page = await http(LOGIN_URL).catch(() => null);
+  if (!page?.html) return false;
+  const js = await appJs({ html: page.html, url: page.url || LOGIN_URL }).catch(() => '');
+  if (js.length < 20000) return false;
+  api.js = js; api.searchHash = null;
+  jsCache = { js, base: api.base, at: Date.now() };
+  return true;
+}
+
 /** bKash/Nagad TrxID → { found, row, diag } */
-export async function partnerSearch(trx) {
+export async function partnerSearch(trx, _retried = false) {
+  const res = await partnerSearchOnce(trx);
+  if (!_retried && res?.notFoundPath) {
+    if (await refreshAppJs()) return partnerSearch(trx, true);
+  }
+  return res;
+}
+async function partnerSearchOnce(trx) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   const rec = searchRecipe(api.js || '');
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
@@ -456,6 +487,7 @@ export async function partnerSearch(trx) {
     api.jwt = null; loggedIn = false;
     throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
   }
+  if (r.status === 404) return { found: false, notFoundPath: true, diag: softHide(`API: POST ${path} → 404 (EPS-এর ঠিকানা বদলেছে?)\nসব TransectionHistory: ${rec.allPaths.join(', ') || '-'}\nউত্তর: ${String(r.text).slice(0, 200)}`) };
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
   const ghDef = (() => { const js = api.js || ''; const a = js.search(/generateHash\(\s*[\w$]+\s*=/); return a >= 0 ? js.slice(a, a + 900).replace(/\s+/g, ' ') : '-'; })();
