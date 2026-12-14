@@ -19,13 +19,14 @@ export const isLoggedIn = () => loggedIn || Boolean(api?.jwt);
 // 💾 keep the login across bot restarts (the token + cookies are saved on the bot's disk, never shown anywhere)
 export function getSession() {
   if (!api?.jwt) return null;
-  return { base: api.base, jwt: api.jwt, user: api.user, hash: api.hash, loginAt: api.loginAt, jar: [...jar.entries()] };
+  return { base: api.base, jwt: api.jwt, user: api.user, hash: api.hash, loginAt: api.loginAt, jar: [...jar.entries()], lastHit };
 }
 export function restoreSession(s) {
   if (!s?.jwt || !s.base) return false;
   // a JWT says when it expires — don't restore a dead one
   try { const exp = JSON.parse(Buffer.from(s.jwt.split('.')[1], 'base64url').toString()).exp; if (exp && exp * 1000 < Date.now() + 60e3) return false; } catch {}
   api = { base: s.base, jwt: s.jwt, user: s.user, hash: s.hash, loginAt: s.loginAt, js: null };
+  if (s.lastHit) lastHit = s.lastHit;
   jar = new Map(s.jar || []);
   loggedIn = true;
   return true;
@@ -467,8 +468,22 @@ export async function partnerSearch(trx, _retried = false) {
   if (!_retried && res?.notFoundPath) {
     if (await refreshAppJs()) return partnerSearch(trx, true);
   }
+  // EPS sometimes keeps answering "200, 0 records" after its own session quietly died.
+  // So an empty answer is double-checked with a TrxID that WAS found before: if that is gone too, the session is dead.
+  if (res?.found) { lastHit = String(trx); lastHitAt = Date.now(); }
+  else if (res && !res.authError && !res.notFoundPath && lastHit && lastHit.toUpperCase() !== String(trx).toUpperCase()) {
+    const probe = await partnerSearchOnce(lastHit).catch(() => null);
+    if (probe && !probe.found) {
+      if (api) api.jwt = null;
+      loggedIn = false;
+      try { onSessionLost(); } catch {}
+      throw Object.assign(new Error('EPS-এর সেশন চুপচাপ শেষ হয়ে গেছে (আগে পাওয়া TrxID-ও এখন খুঁজে পাচ্ছে না)'), { needLogin: true });
+    }
+  }
   return res;
 }
+let lastHit = null;
+let lastHitAt = 0;
 async function partnerSearchOnce(trx, { recentDays = 0 } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }

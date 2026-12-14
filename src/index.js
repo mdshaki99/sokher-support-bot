@@ -3110,6 +3110,7 @@ app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে 
 tg.setEmojiMap(store.meta().emojiMap || {});
 // EPS login survives restarts
 eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });
+setInterval(() => { const s = eps.getSession(); if (s && s.lastHit && store.meta().epsSession && store.meta().epsSession.lastHit !== s.lastHit) { store.meta().epsSession = s; store.save(); } }, 60e3).unref?.();
 eps.whenSessionLost(() => {
   store.meta().epsSession = null; store.save();
   tg.sendMessage('🔐 <b>EPS-এর লগইন শেষ হয়ে গেছে</b>\nEPS-এ পেমেন্ট চেক করতে আবার লগইন লাগবে — নিচের বাটন চাপুন।', { buttons: [[{ text: '🔐 EPS লগইন', callback_data: 'el:-', style: 'primary' }]] }).catch(() => {});
