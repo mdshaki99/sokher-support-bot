@@ -508,7 +508,7 @@ async function mountAddBalance(id, search) {
 // read-only look at the popup (nothing is saved)
 export async function addBalanceDebug(id, search) {
   const m = await mountAddBalance(id, search);
-  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 900)}\nলেখা: ${m.labels.join(' | ')}`;
+  return `বাটন: ${m.action}\nঅবস্থা: ${m.form.status || '?'}\nঅপশন: ${JSON.stringify(m.options).slice(0, 900)}\nলেখা: ${m.labels.join(' | ')}`;
 }
 
 // Fill the popup like a person would and press Submit. Then read the balance back.
@@ -580,12 +580,12 @@ async function mountOrderCancel(id) {
     const label = strip(b[2]).replace(/\s+/g, ' ').trim();
     if (label || click) buttons.push({ label: label.slice(0, 40), click });
   }
-  return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, modal, sid, buttons };
+  return { page, comp: { ...comp, snapshot: snap2 }, action, form, options, modal, sid, buttons, raw: html };
 }
 
 export async function cancelDebug(id) {
   const m = await mountOrderCancel(id);
-  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 600)}\nপপআপের বাটন: ${m.buttons.filter((b) => b.label).map((b) => `[${b.label}] → ${b.click || '-'}`).join(' | ').slice(0, 900)}\nলেখা: ${m.modal.slice(0, 400)}`;
+  return `বাটন: ${m.action}\nঘর: ${JSON.stringify(m.form)}\nঅপশন: ${JSON.stringify(m.options).slice(0, 600)}\nপপআপের বাটন: ${m.buttons.filter((b) => /cancel|refund|return|complete|retry|close/i.test(b.label)).map((b) => `[${b.label}] → ${b.click || '(কিছু না)'}`).join('\n') || '-'}\nঅন্য action: ${[...new Set([...m.raw.matchAll(/(?:mountTableAction|mountAction|callMountedTableAction|mountedTableActions)[^"<>]{0,80}(?:cancel|refund|return)[^"<>]{0,60}/gi)].map((x) => x[0]))].slice(0, 8).join('\n') || '-'}`;
 }
 
 // Press "Refund & Cancel" (refund=true) or plain "Cancel" inside the order's Details popup, then read it back.
