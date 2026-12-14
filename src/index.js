@@ -2489,10 +2489,12 @@ ${fmt.LINE}
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
   }
   // 🧪 READ-ONLY: missing-SMS test — real bKash/Nagad SMS vs the bot's copy (nothing is saved)
-  if (/^\/smstest(?:@\w+)?\s*$/i.test(text)) {
+  const stM = text.match(/^\/smstest(?:@\w+)?((?:\s+[A-Za-z0-9]{6,20})*)\s*$/i);
+  if (stM) {
     const w = await tg.sendMessage('🧪 Paymently থেকে আসল SMS পড়ছি… (কিছু সেভ হবে না)');
     try {
-      const r = await paymently.createDebug();
+      const own = stM[1].trim().split(/\s+/).filter(Boolean);
+      const r = await paymently.createDebug(own.length ? own : undefined);
       await tg.call('deleteMessage', { chat_id: msg.chat.id, message_id: w.message_id }).catch(() => {});
       for (let i = 0; i < r.length; i += 3500) await tg.sendMessage(`<pre>${tg.esc(r.slice(i, i + 3500))}</pre>`);
       return;

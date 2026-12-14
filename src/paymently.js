@@ -783,6 +783,21 @@ function findObj(x, test, depth = 0) {
   for (const v of Object.values(x)) { const f = findObj(v, test, depth + 1); if (f) return f; }
   return null;
 }
+async function rowId(trx) {
+  const T = String(trx).toUpperCase();
+  const body = Object.fromEntries(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? '' : v]));
+  delete body.csrf_token;
+  const list = await panelPost(body);
+  const rows = Array.isArray(list.j?.response) ? list.j.response : [];
+  const row = rows.find((o) => o && typeof o === 'object' && String(o.transaction_id || o.trx_id || o.transactionId || '').toUpperCase() === T);
+  let id = row?.id ?? row?.ID ?? row?.item_id;
+  if (id === undefined) {
+    const raw = (list.raw || '').replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const i = raw.toUpperCase().indexOf(T);
+    if (i >= 0) { const near = raw.slice(Math.max(0, i - 1500), i + 1500); id = near.match(/openEditModel\(\s*['"]?(\d+)/)?.[1] || near.match(/data-id=["'](\d+)/)?.[1]; }
+  }
+  return id === undefined || id === null || id === '' ? null : String(id);
+}
 async function markUsedNow(trx) {
   const T = trx.toUpperCase();
   // 1) find the row id
@@ -907,7 +922,7 @@ export function smsParse(kind, msg) {
 }
 
 // READ-ONLY test: newest real bKash/Nagad received SMS + what the "create" call looks like. Saves nothing.
-export async function createDebug() {
+export async function createDebug(samples = ['DLE4TJOXKY', '76GFTYUC']) {
   if (!configured()) return 'Paymently সেট করা নেই';
   await ensureLogin();
   const mask = (x) => String(x).replace(/[a-f0-9]{20,}/gi, '•••');
@@ -922,29 +937,19 @@ export async function createDebug() {
   out.push(i >= 0 ? `CREATE: ${mask(html.slice(Math.max(0, i - 700), i + 500)).replace(/\s+/g, ' ')}` : 'CREATE: কোডে পাওয়া যায়নি');
   const form = html.match(/<form[^>]*(?:create|add)[^>]*>[\s\S]{0,3000}?<\/form>/i)?.[0];
   if (form) out.push(`FORM ঘর: ${[...new Set([...form.matchAll(/name=["']([\w\[\]-]+)["']/g)].map((m) => m[1]))].join(', ')}`);
-  // 2) newest real received SMS for each method, rebuilt from our template and compared
-  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
-  if (recipe) {
-    const body = Object.fromEntries(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? '' : v === '{CSRF}' ? '' : v]));
-    delete body.csrf_token;
-    const list = await panelPost(body).catch(() => null);
-    const rows = Array.isArray(list?.j?.response) ? list.j.response : [];
-    for (const kind of ['bkash', 'nagad']) {
-      let shown = 0;
-      for (const row of rows) {
-        if (shown >= 2) break;
-        const id = row?.id ?? row?.ID ?? row?.item_id;
-        if (id === undefined) continue;
-        const it = await readItem(id).catch(() => null);
-        if (!it?.ok || String(it.f.sender_key).toLowerCase() !== kind || it.f.entry_type !== 'automatic') continue;
-        const p = smsParse(kind, it.f.message);
-        const rebuilt = p ? smsText(kind, p) : '';
-        const same = p && rebuilt === String(it.f.message).replace(/\r\n/g, '\n').trim();
-        out.push(`▶ ${kind.toUpperCase()} (id ${id}, ${it.status})\nঘর: ${JSON.stringify({ ...it.f, message: undefined })}\nআসল SMS:\n${it.f.message}\nবটের বানানো:\n${rebuilt || '(ছাঁচের সাথে মেলেনি)'}\n${same ? '✅ হুবহু মিলেছে' : '❌ মেলেনি'}`);
-        shown++;
-      }
-      if (!shown) out.push(`▶ ${kind.toUpperCase()}: সাম্প্রতিক তালিকায় পাওয়া যায়নি`);
-    }
-  } else out.push('তালিকা পড়ার পথ পাওয়া যায়নি');
+  // 2) real received SMS (found by TrxID), rebuilt from our template and compared
+  for (const trx of samples) {
+    const r = await lookupNow(trx).catch((e) => ({ ok: false, error: e.message }));
+    if (!r?.found || !recipe) { out.push(`▶ ${trx}: Paymently-তে পাওয়া যায়নি${r?.error ? ` (${r.error})` : ''}`); continue; }
+    const id = await rowId(trx);
+    if (!id) { out.push(`▶ ${trx}: সারির ID পাওয়া যায়নি`); continue; }
+    const it = await readItem(id).catch(() => null);
+    if (!it?.ok) { out.push(`▶ ${trx}: আইটেম পড়া যায়নি`); continue; }
+    const kind = String(it.f.sender_key).toLowerCase();
+    const p = ['bkash', 'nagad'].includes(kind) ? smsParse(kind, it.f.message) : null;
+    const rebuilt = p ? smsText(kind, p) : '';
+    const real = String(it.f.message).replace(/\r\n/g, '\n').trim();
+    out.push(`▶ ${trx} · ${kind} (id ${id}, ${it.status})\nঘর: ${JSON.stringify({ ...it.f, message: undefined })}\nআসল SMS:\n${it.f.message}\nবটের বানানো:\n${rebuilt || '(ছাঁচের সাথে মেলেনি)'}\n${rebuilt && rebuilt === real ? '✅ হুবহু মিলেছে' : '❌ মেলেনি'}`);
+  }
   return out.join('\n\n');
 }
