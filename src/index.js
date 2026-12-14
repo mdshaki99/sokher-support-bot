@@ -1527,6 +1527,13 @@ async function orderText(id) {
 }
 
 // "📦 অর্ডার ভিউ": TrxID → website deposit + that user's orders (or an order number → that order)
+// why the order is being cancelled, in plain Bangla (goes into the panel's Delivery Message and to the customer)
+async function cancelReasonBn(id, refund) {
+  const o = await site.order(id).catch(() => ({}));
+  const why = o.failureReason || o.note ? orderReason(o.failureReason || o.note) : null;
+  const reason = why && why.key !== 'none' && !/^[A-Za-z]/.test(why.title) ? why.title : 'অর্ডারটি এই মুহূর্তে সম্পন্ন করা সম্ভব হয়নি';
+  return `আপনার অর্ডার #${id} বাতিল করা হয়েছে। কারণ: ${reason}।${refund ? ' টাকা আপনার ওয়ালেটে ফেরত দেওয়া হয়েছে।' : ''}`;
+}
 const orderActButtons = (id, ref = '-') => [
   [{ text: `✅ #${id} কমপ্লিট`, callback_data: `oc:${ref}:${id}`, style: 'success' }, { text: '💸 বাতিল + টাকা ফেরত', callback_data: `cx:${ref}:${id}`, style: 'danger' }],
   [{ text: '❌ শুধু বাতিল', callback_data: `cn:${ref}:${id}` }, { text: '🌐 প্যানেলে', url: site.panelUrl(`/orders/${id}/edit`) }],
@@ -1720,7 +1727,8 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '❌ বাতিল করছি…');
       await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ #${id} বাতিল হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
       try {
-        const r = await site.cancelOrder(id, { refund: false });
+        const reasonMsg = await cancelReasonBn(id, false);
+        const r = await site.cancelOrder(id, { refund: false, message: reasonMsg });
         return tg.sendMessage(fmt.card(r.cancelled ? `✅ <b>অর্ডার #${id} বাতিল হয়েছে (টাকা ফেরত ছাড়া)</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>`],
           '👉 কাস্টমারকে কিছু জানানো হয়নি — দরকার হলে Reply দিয়ে জানান।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`), { replyTo: q.message.message_id });
@@ -1745,12 +1753,13 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '💸 বাতিল করছি…');
       await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ #${id} বাতিল হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
       try {
-        const r = await site.cancelAndRefund(id);
+        const reasonMsg = await cancelReasonBn(id, true);
+        const r = await site.cancelOrder(id, { refund: true, message: reasonMsg });
         const okAll = r.cancelled && r.refunded;
         let told = '';
         if (okAll && wa) {
           const pin = store.getConvo(wa).lastPin;
-          const msg = `✅ আপনার অর্ডার #${id} বাতিল করে টাকা ওয়ালেটে ফেরত দেওয়া হয়েছে। ওয়েবসাইটে ব্যালেন্স দেখে নিন 🙏`;
+          const msg = `✅ ${reasonMsg} ওয়েবসাইটে ব্যালেন্স দেখে নিন 🙏`;
           told = await sendAs(wa, msg, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
           void pin;
         }
@@ -1762,7 +1771,7 @@ async function onTelegramUpdate(u) {
         }
         return tg.sendMessage(fmt.card(okAll ? `✅ <b>অর্ডার #${id} বাতিল + টাকা ফেরত</b>` : r.cancelled ? `⚠️ <b>#${id} বাতিল হয়েছে, কিন্তু ফেরতের রেকর্ড পাইনি</b>` : `❌ <b>#${id} বাতিল হয়নি</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 স্ট্যাটাস: <b>${tg.esc(r.status || '?')}</b>\n💸 ফেরত: ${r.refunded ? `✅ ${tg.esc(Object.values(r.refund).filter(Boolean).join(' · ').slice(0, 120))}` : '❌ রেকর্ড নেই'}`],
-          okAll ? told : r.cancelled ? '👉 ব্যালেন্স দেখে দরকার হলে 💰 দিয়ে টাকা যোগ করুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।' : '👉 প্যানেলে হাতে দেখে নিন। কাস্টমারকে কিছু জানানো হয়নি।',
+          `📝 কারণ (প্যানেলে লেখা হয়েছে): ${tg.esc(reasonMsg)}`, okAll ? told : r.cancelled ? '👉 ব্যালেন্স দেখে দরকার হলে 💰 দিয়ে টাকা যোগ করুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।' : '👉 প্যানেলে হাতে দেখে নিন। কাস্টমারকে কিছু জানানো হয়নি।',
           `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`), { replyTo: q.message.message_id });
       } catch (e) {
         return tg.sendMessage(`❌ <b>#${id}</b>: ${tg.esc(e.message)}\n<i>কাস্টমারকে কিছু জানানো হয়নি।</i>`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
@@ -2583,7 +2592,7 @@ function orderReason(r = '') {
   if (/payment status unknown|manual chec/i.test(x)) return { key: 'unknown', icon: '⚠️', title: 'প্রোভাইডারে পেমেন্ট হয়েছে কিনা অজানা', todo: 'প্রোভাইডারে হাতে চেক করুন — হয়ে থাকলে Complete, না হলে Retry' };
   if (/ambiguous|missing_report|missing its/i.test(x)) return { key: 'ambig', icon: '❓', title: 'বট নিশ্চিত না ডেলিভারি হয়েছে কিনা', todo: 'গেমে/প্রোভাইডারে হাতে চেক করে Complete বা Retry দিন' };
   if (/timeout|time out|5\d\d|server|unavailable|connection/i.test(x)) return { key: 'server', icon: '🌐', title: 'প্রোভাইডার সার্ভারে সমস্যা', todo: 'একটু পর Retry দিন' };
-  if (/stock|voucher/i.test(x)) return { key: 'stock', icon: '📦', title: 'ভাউচার/স্টক নেই', todo: 'স্টক ভরে Retry দিন' };
+  if (/stock|voucher|does not have any|package/i.test(x)) return { key: 'stock', icon: '📦', title: 'এই প্যাকেজটি এখন স্টকে নেই', todo: 'স্টক ভরে Retry দিন, নয়তো বাতিল + টাকা ফেরত' };
   return { key: x.slice(0, 40), icon: '❗', title: x.slice(0, 70), todo: 'প্যানেলে অর্ডার খুলে দেখুন' };
 }
 const ago = (ms) => {

@@ -619,7 +619,10 @@ async function openPopup(pg, comp, click) {
 export async function cancelDebug(id) {
   const e = await editPageCancel(id).catch((er) => ({ err: er.message, buttons: [] }));
   const lines = [`▶ অর্ডারের পেজ: ${e.err || e.buttons.map((b) => `[${b.label}] → ${b.click}`).join('\n') || 'Cancel বাটন নেই'}`];
-  // (only listed — pressing could cancel right away)
+  try {
+    const c = await openCancelPopup(id);
+    lines.push(`  ↳ Cancel Order পপআপ (শুধু খোলা হয়েছে): ঘর ${Object.keys(c.form).join(', ')}\n  ↳ অপশন: ${c.radios.map((r) => `${r.label} (${r.field}=${r.value})`).join(' | ') || '-'}\n  ↳ মেসেজের ঘর: ${c.msgKey || '-'}`);
+  } catch (er) { lines.push(`  ↳ পপআপ: ${er.message}`); }
   const m = await mountOrderCancel(id);
   return lines.join('\n') + '\n▶ ' + (await cancelDebugView(m));
 }
@@ -630,47 +633,52 @@ async function cancelDebugView(m) {
 // Press "Refund & Cancel" (refund=true) or plain "Cancel" inside the order's Details popup, then read it back.
 const isRefundBtn = (l) => /refund|return/i.test(l) && /cancel/i.test(l);
 const isCancelBtn = (l) => /cancel/i.test(l) && !/refund|return/i.test(l);
-export async function cancelOrder(id, { refund = false } = {}) {
-  // 1) the order's own page: a "Refund & Cancel" / "Cancel" button
-  const e = await editPageCancel(id).catch(() => null);
-  const pick = (list) => list.find((b) => b.click && (refund ? /refund|return/i.test(b.label) : isCancelBtn(b.label)) && !/close/i.test(b.click));
-  const eb = e && pick(e.buttons);
-  if (eb) {
-    // press it; if it asks "are you sure?" → confirm (that's the same choice, nothing else)
-    const p = await openPopup(e.page, e.comp, eb.click);
-    if (!p?.snap) throw new Error(`"${eb.label}" চাপা যায়নি`);
-    if ((p.data.mountedActions || []).length) {
-      const { res } = await livewireCall(e.page.html, { ...e.comp, snapshot: p.snap }, {}, [{ path: '', method: 'callMountedAction', params: [] }]);
-      if (res.status >= 400) throw new Error(`নিশ্চিত করা যায়নি (HTTP ${res.status})`);
-    }
-    return verifyCancel(id, `পেজ → ${eb.label}`);
+// Edit Order → "Cancel Order" popup: Delivery Message + ( ⦿ Refund & Cancel / ○ Don't Refund ) → Confirm Cancellation
+async function openCancelPopup(id) {
+  const e = await editPageCancel(id);
+  const btn = e.buttons.find((b) => /mountAction\(\s*'[\w-]*cancel[\w-]*'/i.test(b.click)) || e.buttons.find((b) => /cancel order/i.test(b.label) && b.click);
+  if (!btn) throw new Error(`অর্ডারের পেজে "Cancel Order" বাটন নেই — হয়তো আগেই বাতিল/কমপ্লিট (বাটন: ${e.buttons.map((b) => b.label).join(', ') || '-'})`);
+  const p = await openPopup(e.page, e.comp, btn.click); // has a popup (Are you sure?) → only opens it
+  if (!p?.snap) throw new Error('Cancel Order পপআপ খোলা যায়নি');
+  const d = unwrap(JSON.parse(p.snap).data || {});
+  if (!(d.mountedActions || []).length) throw new Error('Cancel Order পপআপ খোলেনি — কিছু করা হয়নি');
+  const form = (d.mountedActionsData || [])[0] || {};
+  // the popup's HTML: radio choices and the message box
+  const { json } = await livewireCall(e.page.html, { ...e.comp, snapshot: p.snap }, {}, []);
+  const html = ent(json?.components?.[0]?.effects?.html || '');
+  const radios = [];
+  for (const m of html.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)) {
+    const tag = m[0];
+    const field = tag.match(/mountedActionsData\.0\.([\w.]+)/)?.[1];
+    const value = tag.match(/value="([^"]*)"/)?.[1];
+    if (!field || value === undefined) continue;
+    const after = strip(html.slice(m.index + tag.length, m.index + tag.length + 400)).trim().split(/\s{2,}|\n/)[0].slice(0, 40);
+    radios.push({ field, value, label: after || value });
   }
-  // 2) the Details popup on the orders list
-  const m = await mountOrderCancel(id);
-  const btn = m.buttons.find((b) => b.click && (refund ? isRefundBtn(b.label) : isCancelBtn(b.label)) && !/close|closeTableActionModal|\$dispatch\('close/i.test(b.click));
-  if (!btn) {
-    throw new Error(`Details-এ "${refund ? 'Refund & Cancel' : 'Cancel'}" বাটন পাওয়া যায়নি — কিছু করা হয়নি। (বাটন: ${m.buttons.filter((b) => b.label).map((b) => b.label).join(', ') || '-'}) হয়তো অর্ডার আগেই বাতিল/কমপ্লিট।`);
+  const msgKey = Object.keys(form).find((k) => /message|note|reason|remark/i.test(k));
+  return { e, snap: p.snap, form, radios, msgKey, action: btn.label };
+}
+
+export async function cancelOrder(id, { refund = false, message = '' } = {}) {
+  const c = await openCancelPopup(id);
+  const updates = {};
+  // the refund choice: a radio (Refund & Cancel / Don't Refund) or a yes/no field
+  const yes = c.radios.find((r) => /refund/i.test(r.label + r.value) && !/don|not|no[_ -]?refund/i.test(r.label + r.value));
+  const no = c.radios.find((r) => /don|not|no[_ -]?refund/i.test(r.label + r.value));
+  const choice = refund ? yes : no;
+  if (choice) updates[`mountedActionsData.0.${choice.field}`] = /^(true|false)$/.test(choice.value) ? choice.value === 'true' : choice.value;
+  else {
+    const k = Object.keys(c.form).find((x) => /refund/i.test(x));
+    if (!k) throw new Error(`পপআপে "${refund ? 'Refund & Cancel' : "Don't Refund"}" অপশন চিনতে পারিনি — কিছু করা হয়নি। (ঘর: ${Object.keys(c.form).join(', ')})`);
+    updates[`mountedActionsData.0.${k}`] = typeof c.form[k] === 'boolean' || c.form[k] === null ? refund : (refund ? 'refund' : 'no_refund');
   }
-  const mm = btn.click.match(/^\s*([\w$.]+)\(([\s\S]*)\)\s*$/);
-  let params = [];
-  try { params = mm && mm[2].trim() ? JSON.parse(`[${mm[2].replace(/'/g, '"')}]`) : []; } catch { throw new Error(`"${btn.label}" বাটন বোঝা যায়নি: ${btn.click}`); }
-  if (!mm) throw new Error(`"${btn.label}" বাটন বোঝা যায়নি: ${btn.click}`);
-  const before = unwrap(JSON.parse(m.comp.snapshot).data || {}).mountedTableActions?.length || 0;
-  let { json, res } = await livewireCall(m.page.html, m.comp, {}, [{ path: '', method: mm[1].replace(/^\$wire\./, ''), params }]);
+  if (message && c.msgKey) updates[`mountedActionsData.0.${c.msgKey}`] = message.slice(0, 500);
+  const { json, res } = await livewireCall(c.e.page.html, { ...c.e.comp, snapshot: c.snap }, updates, [{ path: '', method: 'callMountedAction', params: [] }]);
   if (res.status >= 400) throw new Error(`সেভ হয়নি (HTTP ${res.status})`);
-  // it opened a "are you sure?" step → confirm it
-  const snapN = json?.components?.[0]?.snapshot;
-  try {
-    const d = unwrap(JSON.parse(snapN || '{}').data || {});
-    if ((d.mountedTableActions || []).length > before) {
-      ({ json, res } = await livewireCall(m.page.html, { ...m.comp, snapshot: snapN }, {}, [{ path: '', method: 'callMountedTableAction', params: [] }]));
-      if (res.status >= 400) throw new Error(`নিশ্চিত করা যায়নি (HTTP ${res.status})`);
-    }
-  } catch (e) { if (/HTTP/.test(e.message)) throw e; }
   let errors = {};
   try { errors = JSON.parse(json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
   if (Object.keys(errors).length) throw new Error('ওয়েবসাইট নেয়নি: ' + JSON.stringify(errors).slice(0, 200));
-  return verifyCancel(id, `${m.action} → ${btn.label}`);
+  return verifyCancel(id, `${c.action} → ${choice?.label || (refund ? 'Refund & Cancel' : "Don't Refund")} → Confirm`);
 }
 export const cancelAndRefund = (id) => cancelOrder(id, { refund: true });
 
