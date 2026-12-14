@@ -1827,9 +1827,9 @@ async function makePost(chatId, text, wish = '', id = null) {
     const ch = store.meta().postChannel;
     await tg.call('deleteMessage', { chat_id: chatId, message_id: wait.message_id }).catch(() => {});
     await tg.sendMessage(html, { chatId });
-    return tg.sendMessage(`👆 <b>প্রিভিউ</b> — এভাবেই চ্যানেলে যাবে।${missing.length ? `\n\n✨ আরও মিল হতো এই প্রিমিয়াম ইমোজিগুলো থাকলে: ${missing.join(' ')}\n<i>/emoji লিখে এগুলোর প্রিমিয়াম পাঠিয়ে দিন, তারপর 🔄 চাপুন।</i>` : ''}\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ এখনো চ্যানেল সেট করা নেই — চ্যানেলের যেকোনো পোস্ট বটে Forward করুন।'}`, { chatId,
+    return tg.sendMessage(`👆 <b>প্রিভিউ</b>\n\n💎 <b>প্রিমিয়াম ইমোজিসহ পোস্ট করতে:</b> উপরের পোস্টটা চেপে ধরে <b>Forward</b> → আপনার চ্যানেল → <b>Hide sender's name</b> চালু করে পাঠান।\n<i>(বট নিজে চ্যানেলে পাঠালে টেলিগ্রাম প্রিমিয়াম ইমোজি সাধারণ করে দেয় — এটা টেলিগ্রামের নিয়ম)</i>${missing.length ? `\n\n✨ আরও মিল হতো এই প্রিমিয়াম ইমোজিগুলো থাকলে: ${missing.join(' ')}\n<i>/emoji লিখে এগুলোর প্রিমিয়াম পাঠিয়ে দিন, তারপর 🔄 চাপুন।</i>` : ''}\n${ch ? `📢 চ্যানেল: <b>${tg.esc(ch.title || ch.id)}</b>` : '⚠️ এখনো চ্যানেল সেট করা নেই — চ্যানেলের যেকোনো পোস্ট বটে Forward করুন।'}`, { chatId,
       buttons: [
-        [{ text: '✅ চ্যানেলে পোস্ট করুন', callback_data: `pp:${id}`, style: 'success' }],
+        [{ text: '📢 বট দিয়ে পোস্ট (সাধারণ ইমোজি)', callback_data: `pp:${id}` }],
         [{ text: '🔄 অন্যভাবে সাজাও', callback_data: `pr:${id}`, style: 'primary' }, { text: '✏️ বদলাতে বলুন', callback_data: `pw:${id}` }],
         [{ text: '❌ বাতিল', callback_data: `px:${id}`, style: 'danger' }],
       ] });
