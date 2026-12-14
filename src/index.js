@@ -1768,7 +1768,8 @@ const postDrafts = new Map(); // id → { text, wish, html, at }
 // the owner's text split into lines — words untouched (one long paragraph is split at । ! ?; leading * - • removed)
 function postLines(text) {
   let lines = String(text).split('\n').map((l) => l.replace(/^\s*[*•●▪\-–]+\s*/, '').trim()).filter(Boolean);
-  if (lines.length < 3) lines = lines.flatMap((l) => (l.length > 70 ? l.split(/(?<=[।!?])\s+/) : [l])).map((l) => l.trim()).filter(Boolean);
+  // only if everything was written as ONE line: split it at sentence ends (words untouched)
+  if (lines.length === 1) lines = lines[0].split(/(?<=[।!?])\s+/).map((l) => l.trim()).filter(Boolean);
   return lines.slice(0, 30);
 }
 const FIRST_EMOJI = /^(?:\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*|\p{Regional_Indicator}{2})\s*/u;
@@ -1788,7 +1789,7 @@ function postRows(lines) {
   const items = rest.map((l) => {
     const own = l.match(FIRST_EMOJI);
     const text = own ? l.slice(own[0].length) : l;
-    return { text, own: own ? own[0].trim() : '', parts: wrapWords(text) };
+    return { text, own: own ? own[0].trim() : '', parts: [text] }; // the owner's line stays whole
   });
   return { title, items };
 }
