@@ -1649,6 +1649,7 @@ async function onTelegramUpdate(u) {
       await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `🔒 ${QUICK_LABEL[action].replace(/ — জানান/, '')} · ${adminName(q.from)}`, callback_data: 'noop' }], [{ text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }]] } }).catch(() => {});
       return;
     }
+    if (kind === 'sf') { await tg.answerCallback(q.id, '📄 ফাইল বানাচ্ছি…'); return sendProblemFile('').catch(() => {}); }
     if (kind === 'noop') return tg.answerCallback(q.id, 'এটা আগেই করা হয়েছে');
     if (kind === 'ov') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -2232,7 +2233,65 @@ async function stuckOrders() {
     }
   }
   store.save();
-  return all.map((o) => ({ ...o, id: String(o._id || o.ID), since: seen[String(o._id || o.ID)].first, reason: seen[String(o._id || o.ID)].reason || '' }));
+  const when = (o) => { const d = Date.parse(String(o['Order Date'] || o.Created || o.Date || '').replace(/\s*\(.*\)$/, '')); return Number.isFinite(d) && d < now + HOUR ? d : null; };
+  return all.map((o) => {
+    const id = String(o._id || o.ID);
+    return { ...o, id, since: when(o) || seen[id].first, reason: seen[id].reason || o['Bot Result'] || '' };
+  });
+}
+
+// Plain-Bangla reason + what to do, from the panel's English "Bot Processing Results"
+function orderReason(r = '') {
+  const x = String(r);
+  if (!x) return { key: 'none', icon: '❔', title: 'কারণ লেখা নেই', todo: 'প্যানেলে অর্ডার খুলে দেখুন' };
+  if (/invalid player id|\buid\b/i.test(x)) return { key: 'uid', icon: '🎮', title: 'কাস্টমারের UID ভুল', todo: 'কাস্টমারের কাছে সঠিক UID নিয়ে Retry দিন, নয়তো Cancel & Refund' };
+  if (/insufficient balance/i.test(x)) {
+    const svc = x.match(/^(\w+)\s*:/)?.[1];
+    return { key: `bal-${svc || ''}`, icon: '💸', title: `${svc ? `${svc} ` : ''}প্রোভাইডারে ব্যালেন্স নেই`, todo: 'প্রোভাইডারে টাকা ভরে Retry দিন' };
+  }
+  if (/payment status unknown|manual chec/i.test(x)) return { key: 'unknown', icon: '⚠️', title: 'প্রোভাইডারে পেমেন্ট হয়েছে কিনা অজানা', todo: 'প্রোভাইডারে হাতে চেক করুন — হয়ে থাকলে Complete, না হলে Retry' };
+  if (/ambiguous|missing_report|missing its/i.test(x)) return { key: 'ambig', icon: '❓', title: 'বট নিশ্চিত না ডেলিভারি হয়েছে কিনা', todo: 'গেমে/প্রোভাইডারে হাতে চেক করে Complete বা Retry দিন' };
+  if (/timeout|time out|5\d\d|server|unavailable|connection/i.test(x)) return { key: 'server', icon: '🌐', title: 'প্রোভাইডার সার্ভারে সমস্যা', todo: 'একটু পর Retry দিন' };
+  if (/stock|voucher/i.test(x)) return { key: 'stock', icon: '📦', title: 'ভাউচার/স্টক নেই', todo: 'স্টক ভরে Retry দিন' };
+  return { key: x.slice(0, 40), icon: '❗', title: x.slice(0, 70), todo: 'প্যানেলে অর্ডার খুলে দেখুন' };
+}
+const ago = (ms) => {
+  const m = Math.max(1, Math.round((Date.now() - ms) / MIN));
+  if (m < 60) return `${m} মিনিট`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} ঘণ্টা` : `${Math.round(h / 24)} দিন`;
+};
+function stuckOrdersText(list) {
+  const groups = new Map();
+  for (const o of list) {
+    const r = orderReason(o.reason);
+    if (!groups.has(r.key)) groups.set(r.key, { r, orders: [] });
+    groups.get(r.key).orders.push(o);
+  }
+  const parts = [`📦 <b>আটকে থাকা অর্ডার — ${list.length}টি</b>\n🕒 ${fmtTime(Date.now())} · প্রতি ১৫ মিনিটে আপডেট`];
+  for (const { r, orders } of [...groups.values()].sort((a, b) => b.orders.length - a.orders.length)) {
+    // same customer + same product → one line
+    const byCust = new Map();
+    for (const o of orders) {
+      const k = `${o.User}|${o.Variation || o.Product}|${o.Amount}`;
+      if (!byCust.has(k)) byCust.set(k, []);
+      byCust.get(k).push(o);
+    }
+    const lines = [...byCust.values()].slice(0, 6).map((os) => {
+      const o = os[0];
+      const ids = os.map((x) => Number(x.id)).sort((a, b) => a - b);
+      const idTxt = os.length === 1 ? `#${ids[0]}` : ids.every((v, i) => !i || v === ids[i - 1] + 1) ? `#${ids[0]} – #${ids.at(-1)}` : ids.map((v) => `#${v}`).join(', ');
+      const product = String(o.Variation || o.Product || '').replace(/\s+/g, ' ').slice(0, 30);
+      const amount = numOf(o.Amount);
+      return [`👤 <b>${tg.esc(String(o.User || '').slice(0, 24))}</b>${os.length > 1 ? ` — ${os.length}টি অর্ডার` : ''}`,
+        `      🧾 ${idTxt}`,
+        `      📦 ${tg.esc(product)}${amount ? ` · ${amount % 1 ? amount.toFixed(2) : amount}৳${os.length > 1 ? ' করে' : ''}` : ''}`,
+        `      ⏱ ${ago(Math.min(...os.map((x) => x.since)))} ধরে · ${fmt.statusIcon(o.Status)} ${tg.esc(String(o.Status || '').toUpperCase())}`].join('\n');
+    });
+    const more = byCust.size > 6 ? `\n<i>…আরও ${byCust.size - 6} জন</i>` : '';
+    parts.push(`${r.icon} <b>${tg.esc(r.title)} — ${orders.length}টি</b>\n👉 <i>${tg.esc(r.todo)}</i>\n\n${lines.join('\n\n')}${more}`);
+  }
+  return parts.join(`\n\n${fmt.LINE}\n\n`).slice(0, 4000);
 }
 
 async function alertStuckOrders() {
@@ -2243,25 +2302,12 @@ async function alertStuckOrders() {
   if (meta.stuckMsgId) { await tg.call('deleteMessage', { chat_id: config.tg.chatId, message_id: meta.stuckMsgId }).catch(() => {}); meta.stuckMsgId = null; store.save(); }
   if (!list.length) return;
   list.sort((a, b) => a.since - b.since);
-  const mins = (ms) => Math.max(1, Math.round((Date.now() - ms) / MIN));
-  const short = (r) => {
-    if (!r) return 'কারণ লেখা নেই';
-    if (/invalid player id|uid/i.test(r)) return '🎮 Player ID (UID) ভুল';
-    if (/stock|voucher/i.test(r) && !/invalid/i.test(r)) return '📦 ভাউচার/স্টক সমস্যা';
-    if (/timeout|time out|server/i.test(r)) return '🌐 সার্ভার/টাইমআউট';
-    return r.slice(0, 90);
-  };
-  const byReason = {};
-  for (const o of list) byReason[short(o.reason)] = (byReason[short(o.reason)] || 0) + 1;
-  const rows = list.slice(0, 12).map((o, i) => `${i === Math.min(list.length, 12) - 1 ? '└─' : '├─'} <b>#${tg.esc(o.id)}</b> · ${tg.esc(String(o.User || '').slice(0, 20))} · ${tg.esc(String(o.Variation || o.Product || '').slice(0, 24))} · ${tg.esc(o.Amount || '')}\n${i === Math.min(list.length, 12) - 1 ? '   ' : '│  '} ${fmt.statusIcon(o.Status)} ${tg.esc(o.Status || '')} · ⏱ ${mins(o.since)} মিনিট · ❗ ${tg.esc(short(o.reason))}`);
-  const text = fmt.card(`📦 <b>আটকে থাকা অর্ডার: ${list.length}টি</b>\n└─ 🕒 ${fmtTime(Date.now())} · প্রতি ১৫ মিনিটে আপডেট`,
-    fmt.tree('📊 <b>কারণ অনুযায়ী</b>', Object.entries(byReason).map(([r, n]) => `${tg.esc(r)} : <b>${n}</b>`)),
-    `🧾 <b>অর্ডার</b>\n${rows.join('\n')}${list.length > 12 ? `\n<i>…আরও ${list.length - 12}টি</i>` : ''}`);
-  const buttons = list.slice(0, 8).flatMap((o) => [[
+  const text = stuckOrdersText(list);
+  const buttons = list.slice(0, 10).map((o) => [
     { text: `✅ #${o.id} কমপ্লিট`, callback_data: `oc:-:${o.id}`, style: 'success' },
-    { text: `📦 #${o.id}`, callback_data: `o:${o.id}` },
-    { text: '🌐 প্যানেল', url: site.panelUrl(`/orders/${o.id}/edit`) },
-  ]]);
+    { text: `🌐 #${o.id} প্যানেলে`, url: site.panelUrl(`/orders/${o.id}/edit`) },
+  ]);
+  if (list.length > 10) buttons.push([{ text: `📄 সবগুলো ফাইলে দেখুন (${list.length})`, callback_data: 'sf' }]);
   const m = await tg.sendMessage(text, { buttons }).catch(() => null);
   if (m?.message_id) { meta.stuckMsgId = m.message_id; store.save(); }
 }
@@ -2489,4 +2535,4 @@ if (process.env.NODE_ENV !== 'test') {
   tg.sendMessage('🤖 সাপোর্ট বট চালু হয়েছে। নিচের মেনু থেকে যা দরকার বেছে নিন।', { keyboard: menuKeyboard }).catch((e) => console.error('[telegram]', e.message));
 }
 
-export { onTelegramUpdate, handleParts, onWhatsAppMessage, suggestFor, suggestButtons };
+export { onTelegramUpdate, handleParts, onWhatsAppMessage, suggestFor, suggestButtons, stuckOrdersText };
