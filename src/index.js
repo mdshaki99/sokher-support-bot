@@ -1216,7 +1216,8 @@ async function epsShort(trx, facts) {
     const web = await websiteForEps(r.fields, trx, facts);
     return `<b>🏦 EPS</b>\n✅ পাওয়া গেছে · ${tg.esc(get(/^financialEntity$/i) || '')}\n🧾 EPS TrxID: <code>${tg.esc(get(/^transactionCode$/i) || '-')}</code>${web ? `\n${fmt.LINE}\n${web}` : ''}`;
   } catch (e) {
-    return notChecked(e.needLogin ? '🔐 EPS-এর লগইন শেষ হয়ে গেছে — চেক হয়নি' : `⚠️ EPS চেক করা যায়নি (${tg.esc(String(e.message).slice(0, 80))})`);
+    if (facts && !e.needLogin) facts.epsRetry = true; // slow/temporary → the auto re-check tries again later
+    return notChecked(e.needLogin ? '🔐 EPS-এর লগইন শেষ হয়ে গেছে — চেক হয়নি' : e.slow ? '🐢 EPS সার্ভার এখন খুব ধীর — উত্তর দেয়নি (একটু পর নিজে আবার দেখবে)' : `⚠️ EPS চেক করা যায়নি (${tg.esc(String(e.message).slice(0, 80))})`);
   }
 }
 
@@ -1237,7 +1238,8 @@ async function epsCheck(trx, chatId) {
     if (diag && /পাওয়া যায়নি|অনুমতি/.test(text)) await sendChunks('<b>বিস্তারিত (না পেলে কপি করে আমাকে দিন):</b>', diag);
   } catch (e) {
     if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
-    await say(`⚠️ EPS চেক করা যায়নি: ${tg.esc(e.message)}`);
+    const msgT = `⚠️ EPS চেক করা যায়নি: ${tg.esc(e.message)}${e.slow ? '\n<i>EPS-এর নিজের সার্ভার ধীর। একটু পর 🔄 চাপুন।</i>' : ''}`;
+    await tg.editMessage(wait.message_id, msgT, [[{ text: '🔄 আবার চেষ্টা', callback_data: `el:${String(trx).slice(0, 40)}`, style: 'primary' }]]).catch(() => say(msgT));
   }
 }
 
@@ -1312,7 +1314,7 @@ async function autoPaymentlyCheck(t) {
     parts.push(siteShort(sr));
   }
   facts.money = money;
-  const foundAny = Boolean(money || facts.used || facts.pmFound || facts.epsFound || (facts.site && facts.site.how !== 'none') || facts.epsPending);
+  const foundAny = Boolean(money || facts.used || facts.pmFound || facts.epsFound || (facts.site && facts.site.how !== 'none') || (facts.epsPending && !facts.epsRetry));
   if (t._quiet && !foundAny) return scheduleRecheck(t, (t._try || 0) + 1);
   if (!t._quiet && !foundAny) scheduleRecheck(t, 0);
   if (t._quiet && foundAny) {

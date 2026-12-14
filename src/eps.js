@@ -226,10 +226,12 @@ async function appJs(page) {
 }
 
 async function jsonReq(url, opts = {}) {
+  const { timeoutMs = 20000, ...rest } = opts;
+  opts = rest;
   const r = await fetch(url, {
     ...opts,
     headers: { 'User-Agent': UA, Accept: 'application/json, text/plain, */*', Origin: origin(), Referer: origin() + '/', ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(api?.jwt ? { Authorization: `Bearer ${api.jwt}` } : {}), ...(opts.headers || {}) },
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await r.text();
   let json = null;
@@ -452,19 +454,31 @@ async function refreshAppJs() {
 }
 
 /** bKash/Nagad TrxID → { found, row, diag } */
+const isTimeout = (e) => /abort|timeout|timed out/i.test(String(e?.name || '') + ' ' + String(e?.message || ''));
 export async function partnerSearch(trx, _retried = false) {
-  const res = await partnerSearchOnce(trx);
+  let res;
+  try { res = await partnerSearchOnce(trx); }
+  catch (e) {
+    if (!isTimeout(e)) throw e;
+    // EPS was slow — once more, only the last 60 days
+    try { res = await partnerSearchOnce(trx, { recentDays: 60 }); }
+    catch (e2) { if (isTimeout(e2)) throw Object.assign(new Error('EPS সার্ভার এখন খুব ধীর — উত্তর দেয়নি'), { slow: true }); throw e2; }
+  }
   if (!_retried && res?.notFoundPath) {
     if (await refreshAppJs()) return partnerSearch(trx, true);
   }
   return res;
 }
-async function partnerSearchOnce(trx) {
+async function partnerSearchOnce(trx, { recentDays = 0 } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
   const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
+  if (recentDays) for (const k of Object.keys(body)) {
+    if (/fromDate/i.test(k)) body[k] = new Date(Date.now() - recentDays * 864e5).toISOString().slice(0, 19);
+    if (/toDate/i.test(k)) body[k] = new Date(Date.now() + 864e5).toISOString().slice(0, 19);
+  }
   const u = api.user || {};
   const PAGE = 1, SIZE = 50;
   const tplVal = (expr) => (/page(Index|Number|No)?\b/i.test(expr) && !/size/i.test(expr) ? PAGE : /size|rows|limit|take/i.test(expr) ? SIZE : /userId/i.test(expr) ? u.userId : /merchantId/i.test(expr) ? u.merchantId : '');
@@ -480,7 +494,7 @@ async function partnerSearchOnce(trx) {
   const hashNow = () => api.searchHash || hc.list[hi]?.value || api.hash || '';
   // Read-only search: fix field types / try the next x-hash candidate on EPS errors
   for (let i = 0; i < 14; i++) {
-    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() } });
+    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() }, timeoutMs: 40000 });
     if (r.status === 401 && /invalid hash/i.test(r.text) && !api.searchHash && hi < hc.list.length - 1) { hi++; continue; }
     if (r.status < 400 && !api.searchHash && hc.list[hi]) api.searchHash = /body|partner/.test(hc.list[hi].label) ? null : hc.list[hi].value;
     if (r.status !== 400 || !r.json?.errors) break;
