@@ -884,3 +884,67 @@ export function infoDebug(trxRaw) {
   queue = run.catch(() => {});
   return run;
 }
+
+// ---- Missing SMS: exact copies of real bKash / Nagad "received" SMS (the owner gave real samples) ----
+const money = (n, comma) => { const v = Number(n).toFixed(2); return comma ? v.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : v; };
+const dmy = (d) => { const p = (x) => String(x).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+export function smsText(kind, { amount, number, trx, balance, at }) {
+  const when = typeof at === 'string' ? at : dmy(at || new Date());
+  if (kind === 'bkash') return `You have received Tk ${money(amount, true)} from ${number}. Fee Tk 0.00. Balance Tk ${money(balance, true)}. TrxID ${trx} at ${when}`;
+  if (kind === 'nagad') return `Money Received.\nAmount: Tk ${money(amount, false)}\nSender: ${number}\nRef: N/A\nTxnID: ${trx}\nBalance: Tk ${money(balance, false)}\n${when}`;
+  throw new Error('শুধু bkash / nagad');
+}
+// read the values back out of a real SMS (to rebuild it and compare)
+export function smsParse(kind, msg) {
+  const m = String(msg || '');
+  const num = (x) => Number(String(x || '').replace(/,/g, ''));
+  if (kind === 'bkash') {
+    const r = m.match(/received Tk ([\d,.]+) from (\d+)\. Fee Tk [\d,.]+\. Balance Tk ([\d,.]+)\. TrxID (\w+) at (\d\d\/\d\d\/\d{4} \d\d:\d\d)/);
+    return r && { amount: num(r[1]), number: r[2], balance: num(r[3]), trx: r[4], at: r[5] };
+  }
+  const r = m.match(/Amount: Tk ([\d,.]+)\s+Sender: (\d+)\s+Ref: [^\n]*\s+TxnID: (\w+)\s+Balance: Tk ([\d,.]+)\s+(\d\d\/\d\d\/\d{4} \d\d:\d\d)/);
+  return r && { amount: num(r[1]), number: r[2], trx: r[3], balance: num(r[4]), at: r[5] };
+}
+
+// READ-ONLY test: newest real bKash/Nagad received SMS + what the "create" call looks like. Saves nothing.
+export async function createDebug() {
+  if (!configured()) return 'Paymently সেট করা নেই';
+  await ensureLogin();
+  const mask = (x) => String(x).replace(/[a-f0-9]{20,}/gi, '•••');
+  const out = [];
+  // 1) how the panel's own "create" sends a new SMS item
+  const page = await loadRoot(rootName || 'sms-data', {}).catch(() => ({ html: '' }));
+  let html = page.html || '';
+  const srcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => new URL(m[1], BASE + '/').href).filter((u) => u.startsWith(BASE)).slice(0, 8);
+  for (const u of srcs) { const r = await http(u).catch(() => null); if (r?.html) html += '\n' + r.html; }
+  html += '\n' + lastJs;
+  const i = html.search(/sms-data-(?:create|add|new)/);
+  out.push(i >= 0 ? `CREATE: ${mask(html.slice(Math.max(0, i - 700), i + 500)).replace(/\s+/g, ' ')}` : 'CREATE: কোডে পাওয়া যায়নি');
+  const form = html.match(/<form[^>]*(?:create|add)[^>]*>[\s\S]{0,3000}?<\/form>/i)?.[0];
+  if (form) out.push(`FORM ঘর: ${[...new Set([...form.matchAll(/name=["']([\w\[\]-]+)["']/g)].map((m) => m[1]))].join(', ')}`);
+  // 2) newest real received SMS for each method, rebuilt from our template and compared
+  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
+  if (recipe) {
+    const body = Object.fromEntries(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? '' : v === '{CSRF}' ? '' : v]));
+    delete body.csrf_token;
+    const list = await panelPost(body).catch(() => null);
+    const rows = Array.isArray(list?.j?.response) ? list.j.response : [];
+    for (const kind of ['bkash', 'nagad']) {
+      let shown = 0;
+      for (const row of rows) {
+        if (shown >= 2) break;
+        const id = row?.id ?? row?.ID ?? row?.item_id;
+        if (id === undefined) continue;
+        const it = await readItem(id).catch(() => null);
+        if (!it?.ok || String(it.f.sender_key).toLowerCase() !== kind || it.f.entry_type !== 'automatic') continue;
+        const p = smsParse(kind, it.f.message);
+        const rebuilt = p ? smsText(kind, p) : '';
+        const same = p && rebuilt === String(it.f.message).replace(/\r\n/g, '\n').trim();
+        out.push(`▶ ${kind.toUpperCase()} (id ${id}, ${it.status})\nঘর: ${JSON.stringify({ ...it.f, message: undefined })}\nআসল SMS:\n${it.f.message}\nবটের বানানো:\n${rebuilt || '(ছাঁচের সাথে মেলেনি)'}\n${same ? '✅ হুবহু মিলেছে' : '❌ মেলেনি'}`);
+        shown++;
+      }
+      if (!shown) out.push(`▶ ${kind.toUpperCase()}: সাম্প্রতিক তালিকায় পাওয়া যায়নি`);
+    }
+  } else out.push('তালিকা পড়ার পথ পাওয়া যায়নি');
+  return out.join('\n\n');
+}

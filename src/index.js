@@ -2488,6 +2488,16 @@ ${fmt.LINE}
       ago === null ? '🔴 অ্যাপ এখনো সার্ভারের সাথে একবারও যোগাযোগ করেনি' : ago < 90 ? `🟢 অ্যাপ যুক্ত আছে (শেষ যোগাযোগ ${ago} সেকেন্ড আগে)` : `🟠 অ্যাপের শেষ যোগাযোগ ${Math.round(ago / 60)} মিনিট আগে — ফোন অ্যাপটা থামিয়ে দিয়েছে`,
       `এখন অপেক্ষায় আছে: ${i.waiting || 0}টি সংযোগ`, /apptest/.test(text) ? '🔔 টেস্ট নোটিফিকেশন পাঠানো হয়েছে — ফোনে আসলো কিনা দেখুন' : '<i>টেস্ট করতে: /apptest</i>'));
   }
+  // 🧪 READ-ONLY: missing-SMS test — real bKash/Nagad SMS vs the bot's copy (nothing is saved)
+  if (/^\/smstest(?:@\w+)?\s*$/i.test(text)) {
+    const w = await tg.sendMessage('🧪 Paymently থেকে আসল SMS পড়ছি… (কিছু সেভ হবে না)');
+    try {
+      const r = await paymently.createDebug();
+      await tg.call('deleteMessage', { chat_id: msg.chat.id, message_id: w.message_id }).catch(() => {});
+      for (let i = 0; i < r.length; i += 3500) await tg.sendMessage(`<pre>${tg.esc(r.slice(i, i + 3500))}</pre>`);
+      return;
+    } catch (e) { return tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); }
+  }
   const edM = text.match(/^\/eps(?:@\w+)?\s+diag\s+(on|off)\s*$/i);
   if (edM) { store.meta().epsDiag = edM[1].toLowerCase() === 'on'; store.save(); return tg.sendMessage(store.meta().epsDiag ? '🔧 EPS-এর টেকনিক্যাল তথ্য দেখানো চালু।' : '✅ EPS-এর টেকনিক্যাল তথ্য আর দেখাবে না।'); }
   // 🔍 read-only: what does the order "Cancel" popup ask for?  /canceldebug <order id>
