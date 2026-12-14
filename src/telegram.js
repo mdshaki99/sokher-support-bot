@@ -12,9 +12,15 @@ export const setEmojiMap = (m) => { emojiMap = m || {}; emojiRe = null; };
 let decorPool = [];
 export const setDecor = (list) => { decorPool = Array.isArray(list) ? list.filter(Boolean) : []; };
 const on = () => Date.now() >= emojiOffUntil && (re() || decorPool.length);
-function decorRow(n = 3) {
-  const pick = [...decorPool].sort(() => Math.random() - 0.5).slice(0, n);
-  return pick.map((id) => `<tg-emoji emoji-id="${id}">✨</tg-emoji>`).join('  ');
+const hash = (x) => { let h = 7; for (const ch of String(x)) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h; };
+// stable per message (same title → same decoration), so edits don't shuffle it
+function decorRow(seed, n = 3) {
+  const out = []; const used = new Set(); let h = hash(seed);
+  for (let i = 0; i < Math.min(n, decorPool.length); i++) {
+    let k = h % decorPool.length; while (used.has(k)) k = (k + 1) % decorPool.length;
+    used.add(k); out.push(`<tg-emoji emoji-id="${decorPool[k]}">✨</tg-emoji>`); h = hash(h + ':' + i);
+  }
+  return out.join('  ');
 }
 let emojiRe = null;
 const strip = (e) => e.replace(/\uFE0F/g, '');
@@ -25,6 +31,8 @@ function re() {
   emojiRe = new RegExp(keys.map((k) => [...k].map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\uFE0F?').join('')).join('|'), 'gu');
   return emojiRe;
 }
+// emoji at the start of a line that has no saved match → a premium one from the pool (same emoji → same pick)
+const LINE_EMOJI = /(^|\n)((?:<(?:blockquote|b|i)>|\u2063|[├└│─ \t])*)(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
 export function premium(html) {
   const r = re();
   if (!on() || typeof html !== 'string') return html;
@@ -39,7 +47,11 @@ export function premium(html) {
     return part.replace(r, (m) => { const id = emojiMap[strip(m)] || emojiMap[m]; return id ? `<tg-emoji emoji-id="${id}">${m}</tg-emoji>` : m; });
   }).join('');
   if (!decorPool.length) return out;
-  return out.replace(/^\u2063/, () => `${decorRow()}\n`).replace(/\u2063$/, () => `\n${decorRow()}`);
+  const seed = out.slice(0, 80);
+  let k = 0;
+  return out
+    .replace(LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
+    .replace(/\u2063/g, () => (k++ === 0 ? `${decorRow(seed)}\n` : `\n${decorRow(seed + 'z')}`));
 }
 function premiumButtons(rows) {
   if (!Array.isArray(rows) || Date.now() < emojiOffUntil || !re()) return rows;
@@ -101,6 +113,18 @@ export function sendPhoto(buffer, mime, caption, replyTo, chatId) {
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
   if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
   return call('sendPhoto', fd);
+}
+
+// screenshot as a file: shows as a small document card, tap to open — keeps the log tidy
+export function sendImageFile(buffer, mime, caption, replyTo, chatId, name = 'screenshot') {
+  const ext = /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : 'jpg';
+  const fd = new FormData();
+  fd.append('chat_id', chatId || config.tg.chatId);
+  fd.append('document', new Blob([buffer], { type: mime || 'image/jpeg' }), `${String(name).replace(/[^\w.-]+/g, '_')}.${ext}`);
+  fd.append('disable_content_type_detection', 'true');
+  if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
+  if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+  return call('sendDocument', fd);
 }
 
 export const editMessage = (messageId, text, buttons, chatId) =>

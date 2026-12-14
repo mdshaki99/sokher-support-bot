@@ -242,11 +242,6 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     if (events.length > 300) events.splice(0, events.length - 300);
     for (const w of waiters) w();
   };
-  store.onLog((wa, from, text, imageId) => {
-    if (from !== 'customer') return;
-    const c = store.getConvo(wa);
-    pushEvent({ type: 'msg', wa, name: c.name || '+' + wa, text: String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : 'নতুন মেসেজ')).slice(0, 200), unread: c.unread || 1, path: `/admin/c/${wa}` });
-  });
   d.onAppEvent?.(pushEvent);
   app.get('/admin/api/events', guard, (req, res) => {
     appPolls.last = { at: Date.now(), ua: String(req.get('user-agent') || '').slice(-40) };

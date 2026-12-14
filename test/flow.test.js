@@ -116,7 +116,7 @@ const sent = calls.tg.slice(tgBefore);
 assert.equal(sent[0].method, 'sendMessage');
 assert.match(sent[0].body.text, /সাপোর্ট পিন : <code>4821<\/code>/); assert.match(sent[0].body.text, /PROBLEM NO #\d+/);
 assert.match(sent[0].body.text, /DLC4PTNYEO/);
-assert.equal(sent[1].method, 'sendPhoto');
+assert.equal(sent[1].method, 'sendDocument');
 console.log('✔ report + screenshot sent to Telegram');
 console.log('\n--- Telegram message preview ---\n' + sent[0].body.text.replace(/<[^>]+>/g, '') + '\n---');
 

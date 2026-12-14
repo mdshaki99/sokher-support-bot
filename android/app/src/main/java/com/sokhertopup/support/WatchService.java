@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.net.wifi.WifiManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,6 +36,8 @@ public class WatchService extends Service {
 
     private volatile boolean running = false;
     private Thread worker;
+    private PowerManager.WakeLock wake;
+    private WifiManager.WifiLock wifi;
 
     static void start(Context c) {
         if (!Prefs.ready(c)) return;
@@ -76,12 +80,27 @@ public class WatchService extends Service {
                 .setContentIntent(open(this, "/admin", 0))
                 .build();
         try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(ONGOING_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            // remoteMessaging (Android 14+) has no daily time limit, unlike dataSync
+            if (Build.VERSION.SDK_INT >= 34) startForeground(ONGOING_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
+            else if (Build.VERSION.SDK_INT >= 29) startForeground(ONGOING_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             else startForeground(ONGOING_ID, ongoing);
         } catch (Exception e) {
             stopSelf();
             return START_NOT_STICKY;
         }
+        // keep the CPU and Wi-Fi awake so a message is shown the second it arrives (no sleep delay)
+        try {
+            if (wake == null) {
+                wake = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sokher:watch");
+                wake.setReferenceCounted(false);
+                wake.acquire();
+            }
+            if (wifi == null) {
+                wifi = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "sokher:wifi");
+                wifi.setReferenceCounted(false);
+                wifi.acquire();
+            }
+        } catch (Exception ignored) { }
         if (!running) {
             running = true;
             worker = new Thread(this::loop, "sokher-watch");
@@ -94,6 +113,8 @@ public class WatchService extends Service {
     public void onDestroy() {
         running = false;
         if (worker != null) worker.interrupt();
+        try { if (wake != null && wake.isHeld()) wake.release(); } catch (Exception ignored) { }
+        try { if (wifi != null && wifi.isHeld()) wifi.release(); } catch (Exception ignored) { }
         super.onDestroy();
     }
 
@@ -102,7 +123,7 @@ public class WatchService extends Service {
 
     private void loop() {
         long since = Prefs.since(this);
-        if (since <= 0 || System.currentTimeMillis() - since > 6 * 3600_000L) since = System.currentTimeMillis();
+        if (since <= 0 || Math.abs(System.currentTimeMillis() - since) > 6 * 3600_000L) since = 0;
         int fails = 0;
         while (running) {
             if (!Prefs.ready(this)) { sleep(10_000); continue; }
@@ -113,6 +134,7 @@ public class WatchService extends Service {
                 con.setConnectTimeout(15_000);
                 con.setReadTimeout(40_000);
                 con.setRequestProperty("User-Agent", "SokherApp/" + BuildConfig.VERSION_CODE);
+                con.setUseCaches(false);
                 int code = con.getResponseCode();
                 if (code != 200) throw new Exception("HTTP " + code);
                 StringBuilder sb = new StringBuilder();
@@ -129,7 +151,7 @@ public class WatchService extends Service {
             } catch (Exception e) {
                 fails++;
                 // server waking up / no internet → wait a little, longer after many failures
-                sleep(Math.min(60_000, 5_000L * fails));
+                sleep(fails <= 2 ? 1_000 : Math.min(30_000, 3_000L * fails));
             } finally {
                 if (con != null) con.disconnect();
             }

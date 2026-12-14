@@ -335,7 +335,7 @@ function toolHandlers(convo) {
       for (const id of convo.images) {
         try {
           const img = await getImage(id);
-          const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${t.ref} এর স্ক্রিনশট`, msg.message_id);
+          const p = await tg.sendImageFile(img.buffer, img.mime, `🖼 ${t.ref} এর স্ক্রিনশট`, msg.message_id, undefined, `screenshot-${t.ref}`);
           t.tgMessageIds.push(p.message_id);
           store.mapTg(p.message_id, convo.wa);
         } catch (e) {
@@ -517,6 +517,7 @@ function onWhatsAppMessage(m, profileName) {
     part = { text: m.interactive?.button_reply?.title || m.button?.text || '' };
   else part = { unsupported: m.type };
 
+  instantAlert(m.from, part);
   // Customers often send several messages quickly – wait 8s and answer them all with ONE message.
   const b = buffers.get(m.from) || { parts: [] };
   b.parts.push(part);
@@ -601,7 +602,7 @@ async function handleParts(waId, parts) {
     for (const id of imageIds) {
       try {
         const img = await getImage(id);
-        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${tg.esc(convo.name || '')} (+${waId})`, m.message_id, inboxChat() || undefined);
+        const p = await tg.sendImageFile(img.buffer, img.mime, `🖼 ${tg.esc(convo.name || '')} (+${waId})`, m.message_id, inboxChat() || undefined, `screenshot-${waId}`);
         store.mapTg(p.message_id, waId);
       } catch (e) {
         console.error('[live photo]', e.message);
@@ -623,7 +624,7 @@ async function handleParts(waId, parts) {
     for (const id of imageIds) {
       try {
         const img = await getImage(id);
-        const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId);
+        const p = await tg.sendImageFile(img.buffer, img.mime, `🖼 ${waiting.ref}`, waiting.tgMainId, undefined, `screenshot-${waiting.ref}`);
         waiting.tgMessageIds.push(p.message_id);
       } catch (e) { console.error('[info photo]', e.message); }
     }
@@ -1857,6 +1858,8 @@ ${fmt.LINE}
       meta.emojiDecor ||= [];
       if (st.step === 'emoji_decor') {
         const ids = [...new Set(ents.map((e) => e.custom_emoji_id))];
+        for (const e of ents) { const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, ''); if (ch && !meta.emojiMap[ch]) meta.emojiMap[ch] = e.custom_emoji_id; }
+        tg.setEmojiMap(meta.emojiMap);
         meta.emojiDecor = [...new Set([...meta.emojiDecor, ...ids])].slice(-300);
         store.save(); tg.setDecor(meta.emojiDecor);
         return tg.sendMessage(`🎀 ${ids.length}টা সাজানোর ইমোজি যোগ হয়েছে (মোট ${meta.emojiDecor.length})।\nএখন প্রতিটা কার্ডের উপরে ও নিচে এগুলো থেকে ৩টা করে বসবে। আরও দিতে আবার <code>/emoji decor</code>`, { keyboard: menuKeyboard });
@@ -2337,16 +2340,22 @@ ${o.reason ? `<div class="bad">❗ ${e(o.reason)}</div>` : ''}
 }
 
 // ---------- 📥 Inbox feed: every WhatsApp chat in Telegram (phone notification for each customer message) ----------
+// 📲 the moment a customer writes: app + Web Push notification (doesn't wait for the AI)
+function instantAlert(wa, part) {
+  if (process.env.NODE_ENV === 'test') return;
+  const c = store.getConvo(wa);
+  const unread = (c.unread || 0) + 1 + (buffers.get(wa)?.parts.length || 0);
+  const text = String(part.text || (part.imageId ? '🖼 ছবি পাঠিয়েছে' : part.audioId ? '🎤 ভয়েস মেসেজ' : 'নতুন মেসেজ')).slice(0, 200);
+  const name = c.name || '+' + wa;
+  appEvent({ type: 'msg', wa, name, text, unread, path: `/admin/c/${wa}` });
+  if (push.subs().length) push.notify({ title: `💬 ${name}${unread > 1 ? ` (${unread}টি নতুন)` : ''}`, body: text, url: chatUrl(wa), tag: `wa-${wa}` }).catch(() => {});
+}
+
 // One Telegram message per burst: the customer's message notifies; the bot's/your replies are added to it silently.
 const feedBusy = new Map();
 const inboxChat = () => store.meta().inboxChat || null; // separate Telegram group just for customer chats
 store.onLog((wa, from, text, imageId) => {
   if (process.env.NODE_ENV === 'test') return;
-  // 📲 phone notification (dashboard Web Push) for every customer message
-  if (from === 'customer' && push.subs().length) {
-    const c = store.getConvo(wa);
-    push.notify({ title: `💬 ${c.name || '+' + wa}${c.unread > 1 ? ` (${c.unread}টি নতুন)` : ''}`, body: String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : 'নতুন মেসেজ')).slice(0, 180), url: chatUrl(wa), tag: `wa-${wa}` }).catch(() => {});
-  }
   const meta = store.meta();
   if (meta.inbox === 'off') return;
   const prev = feedBusy.get(wa) || Promise.resolve();
@@ -2355,7 +2364,7 @@ store.onLog((wa, from, text, imageId) => {
 async function sendFeedPhoto(wa, imageId, replyTo, chat) {
   try {
     const img = await getImage(imageId);
-    const p = await tg.sendPhoto(img.buffer, img.mime, `🖼 +${wa}`, replyTo, chat);
+    const p = await tg.sendImageFile(img.buffer, img.mime, `🖼 +${wa}`, replyTo, chat, `screenshot-${wa}`);
     if (p?.message_id) store.mapTg(p.message_id, wa);
   } catch (e) { console.error('[inbox photo]', e.message); }
 }
@@ -2372,7 +2381,7 @@ async function inboxFeed(wa, from, text, imageId) {
   if (from !== 'customer' && !f) return; // nothing to attach a reply to
   if (fresh && from === 'customer') {
     const lines = [body];
-    const m = await tg.sendMessage(`${head}\n${fmt.LINE}\n${lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, { buttons, chatId: chat });
+    const m = await tg.sendMessage(`${head}\n<blockquote>${lines.join('\n\n')}</blockquote>\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, { buttons, chatId: chat });
     if (m?.message_id) { store.mapTg(m.message_id, wa); c._feed = { id: m.message_id, chat, at: Date.now(), lastCustomer: Date.now(), lines }; }
     if (imageId && chat) sendFeedPhoto(wa, imageId, m?.message_id, chat);
     return;
@@ -2382,7 +2391,7 @@ async function inboxFeed(wa, from, text, imageId) {
   f.lines.push(body);
   f.at = Date.now();
   if (from === 'customer') f.lastCustomer = Date.now();
-  await tg.editMessage(f.id, `${head}\n${fmt.LINE}\n${f.lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, buttons, f.chat).catch(() => {});
+  await tg.editMessage(f.id, `${head}\n<blockquote>${f.lines.join('\n\n')}</blockquote>\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, buttons, f.chat).catch(() => {});
 }
 
 // ---------- backup ----------
