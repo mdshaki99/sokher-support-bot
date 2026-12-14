@@ -2737,6 +2737,17 @@ async function ensureWebhookSubscriptions() {
   }
 }
 
+// a wrong/empty dashboard address (e.g. "/admin/c/" from the back gesture) → never a blank "Cannot GET" page:
+// going back → skip it; otherwise → open the messages list
+app.use('/admin', (req, res, next) => {
+  if (req.method !== 'GET') return next();
+  const key = encodeURIComponent(String(req.query.key || ''));
+  res.status(200).type('html').send(`<!doctype html><meta name="viewport" content="width=device-width"><script>
+var nav=(performance.getEntriesByType&&performance.getEntriesByType('navigation')[0]||{}).type;
+if(nav==='back_forward'&&history.length>1)history.back();else location.replace('/admin?key=${key}');
+</script>`);
+});
+
 if (process.env.NODE_ENV !== 'test') {
   app.listen(config.port, () => {
     console.log(`✅ বট চালু: পোর্ট ${config.port}`);
