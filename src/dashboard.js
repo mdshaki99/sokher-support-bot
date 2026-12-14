@@ -58,6 +58,7 @@ input[type=search]{width:100%;padding:11px 12px;border:1px solid #d1d7db;border-
 .card .top{display:flex;justify-content:space-between;gap:8px}.card .name{font-weight:600}.card .when{font-size:12px;color:#667781;white-space:nowrap}
 .card .prev{font-size:14px;color:#54656f;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:9px;margin:4px 4px 0 0;background:#e7f3ef;color:#0b6e4f}
+.tag.unread{background:#fde8e8;color:#b42318;font-weight:700}.card.new{border-left:4px solid #d92d20}
 .tag.live{background:#fff1d6;color:#9a5b00}.tag.open{background:#fde8e8;color:#b42318}
 .chat{display:flex;flex-direction:column;gap:6px;padding-bottom:190px}
 .msg{max-width:82%;padding:7px 10px 5px;border-radius:9px;font-size:15px;line-height:1.4;white-space:pre-wrap;word-wrap:break-word;box-shadow:0 1px .5px rgba(0,0,0,.13)}
@@ -142,10 +143,10 @@ export function mountDashboard(app, d) {
         const last = c.log[c.log.length - 1];
         const prefix = last.from === 'customer' ? '' : last.from === 'bot' ? '🤖 ' : '👤 আপনি: ';
         const prev = last.text || (last.img ? '📷 ছবি' : '');
-        return `<a class="card" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}">
+        return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}">
 <div class="top"><span class="name">${esc(c.name || 'নাম নেই')}</span><span class="when">${ago(c.lastActivity)}</span></div>
 <div class="prev">${esc(prefix + prev)}</div>
-<span class="tag">+${esc(c.wa)}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
+${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন</span>` : ''}<span class="tag">+${esc(c.wa)}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
 </a>`;
       })
       .join('');
@@ -157,7 +158,22 @@ export function mountDashboard(app, d) {
 <div class="stats"><div class="stat"><b>${convos.length}</b><span>মোট কাস্টমার</span></div>
 <div class="stat"><b>${today}</b><span>গত ২৪ ঘণ্টা</span></div><div class="stat"><b>${open.length}</b><span>খোলা রিপোর্ট</span></div></div>
 <input type="search" placeholder="🔍 নাম বা নম্বর দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
+<div id="notif" class="box" style="display:none;padding:10px"><button onclick="Notification.requestPermission().then(function(){document.getElementById('notif').style.display='none'})">🔔 নতুন মেসেজে নোটিফিকেশন চালু করুন</button></div>
 ${cards || '<p class="note">এখনো কোনো কথোপকথন নেই।</p>'}
+<script>
+(function(){
+  var K=${JSON.stringify(String(req.query.key || ''))}, lastAt=0, first=true;
+  if(window.Notification && Notification.permission==='default') document.getElementById('notif').style.display='';
+  function beep(){try{var a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();setTimeout(function(){o.stop();a.close()},250)}catch(e){}}
+  function poll(){fetch('/admin/api/unread?key='+encodeURIComponent(K)).then(function(r){return r.json()}).then(function(j){
+    document.title=(j.total?'('+j.total+') ':'')+'Sokhertopup সাপোর্ট';
+    if(!first && j.at>lastAt && j.last){beep();
+      if(window.Notification&&Notification.permission==='granted'){var n=new Notification('💬 '+j.last.name,{body:j.last.text||'নতুন মেসেজ',tag:'wa-'+j.last.wa});n.onclick=function(){location.href='/admin/c/'+j.last.wa+'?key='+encodeURIComponent(K)}}
+      setTimeout(function(){location.reload()},1500)}
+    lastAt=j.at; first=false;}).catch(function(){})}
+  poll(); setInterval(poll,15000);
+})();
+</script>
 <p class="note">প্রতি ৩০ সেকেন্ডে নিজে থেকে রিফ্রেশ হয়।</p></div>`,
         30
       )
@@ -165,9 +181,18 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   });
 
   // ---- one conversation ----
+  app.get('/admin/api/unread', guard, (req, res) => {
+    const list = store.allConvos().filter((c) => c.unread);
+    const last = list.sort((a, b) => (b.lastCustomerAt || 0) - (a.lastCustomerAt || 0))[0];
+    const lastMsg = last?.log?.filter((x) => x.from === 'customer').at(-1);
+    res.json({ total: list.reduce((n, c) => n + c.unread, 0), chats: list.length, at: last?.lastCustomerAt || 0,
+      last: last ? { name: last.name || '+' + last.wa, wa: last.wa, text: lastMsg?.text || (lastMsg?.img ? '🖼 ছবি' : '') } : null });
+  });
+
   app.get('/admin/c/:wa', guard, (req, res) => {
     const key = esc(req.query.key);
     const c = store.getConvo(req.params.wa);
+    if (c.unread) { c.unread = 0; store.save(); }
     const tickets = store.ticketsWhere((t) => t.wa === c.wa).sort((a, b) => b.createdAt - a.createdAt);
     const reports = tickets.slice(0, 5).map((t) => reportCard(t, key, false, `/admin/c/${c.wa}`)).join('');
     const isBlocked = Boolean(d.blocked()[c.wa]);

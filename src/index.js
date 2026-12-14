@@ -1544,6 +1544,7 @@ const BOT_COMMANDS = [
   { command: 'check', description: 'TrxID চেক: /check TrxID' },
   { command: 'order', description: 'অর্ডার দেখুন: /order আইডি' },
   { command: 'balance', description: 'ব্যালেন্স: /balance পিন টাকা' },
+  { command: 'inbox', description: 'সব কাস্টমার মেসেজ টেলিগ্রামে: /inbox on বা off' },
   { command: 'file', description: 'সব সমস্যার সুন্দর ফাইল (/file পিন/TrxID/খোলা দিয়ে খোঁজা)' },
   { command: 'eps', description: 'EPS চেক: /eps বিকাশTrxID' },
   { command: 'videos', description: 'কাস্টমারকে পাঠানোর ভিডিও' },
@@ -1872,6 +1873,14 @@ ${fmt.LINE}
     const list = Object.entries(blocked());
     return tg.sendMessage(list.length ? fmt.card('🚫 <b>ব্লক করা নম্বর</b>', list.map(([w, b]) => `• +${w} · ${tg.esc(b.reason || '')} · ${fmtTime(b.at)}`).join('\n') + '\n\nখুলতে: <code>/unblock নম্বর</code>') : 'কোনো নম্বর ব্লক করা নেই।');
   }
+  const inboxM = text.match(/^\/inbox(?:@\w+)?\s*(on|off)?/i);
+  if (inboxM) {
+    const meta = store.meta();
+    if (inboxM[1]) { meta.inbox = inboxM[1].toLowerCase(); store.save(); }
+    return tg.sendMessage(meta.inbox === 'off'
+      ? '🔕 <b>ইনবক্স বন্ধ</b> — শুধু রিপোর্ট আর জরুরি জিনিস আসবে। চালু করতে: <code>/inbox on</code>'
+      : '🔔 <b>ইনবক্স চালু</b> — কাস্টমারের প্রতিটা মেসেজ এখানে আসবে (নোটিফিকেশনসহ), বটের উত্তর তার নিচে যোগ হবে। বন্ধ করতে: <code>/inbox off</code>');
+  }
   if (/^\/wastatus\b/.test(text)) {
     try {
       const st = await wa.phoneStatus();
@@ -2182,6 +2191,38 @@ ${o.reason ? `<div class="bad">❗ ${e(o.reason)}</div>` : ''}
   fd.append('parse_mode', 'HTML');
   fd.append('document', new Blob([html], { type: 'text/html' }), `sokher-problems-${new Date().toISOString().slice(0, 10)}${query ? '-' + query.replace(/[^\w-]/g, '').slice(0, 20) : ''}.html`);
   return tg.call('sendDocument', fd);
+}
+
+// ---------- 📥 Inbox feed: every WhatsApp chat in Telegram (phone notification for each customer message) ----------
+// One Telegram message per burst: the customer's message notifies; the bot's/your replies are added to it silently.
+const feedBusy = new Map();
+store.onLog((wa, from, text, imageId) => {
+  const meta = store.meta();
+  if (meta.inbox === 'off' || process.env.NODE_ENV === 'test') return;
+  const prev = feedBusy.get(wa) || Promise.resolve();
+  feedBusy.set(wa, prev.then(() => inboxFeed(wa, from, text, imageId)).catch((e) => console.error('[inbox]', e.message)));
+});
+async function inboxFeed(wa, from, text, imageId) {
+  const c = store.getConvo(wa);
+  if (isLive(c)) return; // live chat already forwards everything
+  const who = { customer: '👤', bot: '🤖', admin: '👨‍💼' }[from] || '•';
+  const body = `${who} ${tg.esc(String(text || (imageId ? '🖼 ছবি পাঠিয়েছে' : '')).slice(0, 600))}`;
+  const f = c._feed;
+  const head = `📥 <b>${tg.esc(c.name || 'কাস্টমার')}</b> · ${waLink(wa)}`;
+  const buttons = [[{ text: '💬 লাইভ চ্যাট', callback_data: `h:${wa}:live` }, { text: '📊 পুরো কথোপকথন', url: chatUrl(wa) }]];
+  const fresh = !f || Date.now() - f.at > 10 * MIN || f.lines.length >= 14 || (from === 'customer' && Date.now() - f.lastCustomer > 45e3);
+  if (from !== 'customer' && !f) return; // nothing to attach a reply to
+  if (fresh && from === 'customer') {
+    const lines = [body];
+    const m = await tg.sendMessage(`${head}\n${fmt.LINE}\n${lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, { buttons });
+    if (m?.message_id) { store.mapTg(m.message_id, wa); c._feed = { id: m.message_id, at: Date.now(), lastCustomer: Date.now(), lines }; }
+    return;
+  }
+  if (!f) return;
+  f.lines.push(body);
+  f.at = Date.now();
+  if (from === 'customer') f.lastCustomer = Date.now();
+  await tg.editMessage(f.id, `${head}\n${fmt.LINE}\n${f.lines.join('\n\n')}\n\n<i>↩️ Reply দিলে কাস্টমার পাবে</i>`, buttons).catch(() => {});
 }
 
 // ---------- backup ----------

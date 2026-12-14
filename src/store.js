@@ -86,12 +86,16 @@ export function mapTg(messageId, wa) {
 export const waForTg = (messageId) => (db.tgMap || {})[messageId];
 
 /** Full chat log for the dashboard: from = customer | bot | admin */
+const logListeners = [];
+export const onLog = (fn) => logListeners.push(fn);
 export function logMsg(wa, from, text, imageId) {
   const c = getConvo(wa);
   c.log = c.log || [];
   c.log.push({ t: Date.now(), from, text: text ? String(text).slice(0, 4000) : '', img: imageId || undefined });
   if (c.log.length > 300) c.log.splice(0, c.log.length - 300);
   c.lastActivity = Date.now();
+  if (from === 'customer') { c.unread = (c.unread || 0) + 1; c.lastCustomerAt = Date.now(); }
   save();
+  for (const fn of logListeners) { try { fn(wa, from, text, imageId); } catch {} }
 }
 export const allConvos = () => Object.values(db.convos);
