@@ -753,7 +753,13 @@ async function handleParts(waId, parts) {
     tg.sendMessage(`⚠️ বটের AI সমস্যা: <code>${tg.esc(e.message.slice(0, 300))}</code>`).catch(() => {});
   }
   store.save();
+  // 🤲 a greeting with salam is always answered (not answering is rude) — in the same single message
+  const SALAM = /(assal[a]*m|asalam|aslam|as+alamu|salam|slm|সালাম|আস(?:্)?সালাম|আসসালাম|السلام)/i;
+  const gaveSalam = texts.some((x) => SALAM.test(x));
+  const SALAM_REPLY = /walaikum|walaikum|wa ?alaikum|ওয়া(?:আ)?লাইকুম|ওয়ালাইকুম|ওয়ালাইকুমুস|وعليكم/i;
+  if (gaveSalam && /^\s*NO_REPLY\s*$/i.test(reply || '')) reply = 'ওয়ালাইকুম আসসালাম 🙏 বলুন, আপনার কী সমস্যা? সাপোর্ট পিন আর সমস্যাটা লিখে পাঠান, আমরা সমাধান করে দিচ্ছি।';
   if (/^\s*NO_REPLY\s*$/i.test(reply || '')) return; // the AI decided nothing needs to be said
+  if (gaveSalam && reply && !SALAM_REPLY.test(reply)) reply = `ওয়ালাইকুম আসসালাম 🙏\n${reply}`;
   const cleaned = cleanReply(reply);
   if (cleaned !== reply) console.log('[reply cleaned]', JSON.stringify(reply).slice(0, 300));
   reply = cleaned || (/[a-z]/i.test(texts.join(' ')) && !/[\u0980-\u09FF]/.test(texts.join(' ')) ? 'Amra jachai kore dekhchi. Ektu somoy din, dhoirjo dhore opekkha korun, kichukkhoner moddhei somadhan paben.' : CUSTOMER_WAIT);
@@ -1262,13 +1268,14 @@ async function autoPaymentlyCheck(t) {
   // the website is checked with the customer's TrxID at the same time (Send Money deposits keep it)
   const siteP = site.configured() ? site.orderByTrx(t.trx_id).catch(() => null) : Promise.resolve(null);
   let pmDone = false;
-  if (ch !== 'eps_merchant' && paymently.configured()) {
+  if (paymently.configured()) { // always — the channel guessed from a screenshot can be wrong
     const r = await paymently.lookup(t.trx_id);
     const sm = paymently.summary(r, t);
     line = sm.line; warn = sm.warn;
     if (sm.approved) money = { amount: sm.amount, via: 'Paymently' };
     if (r.ok && r.found && r.mark === '🔁') facts.used = true;
     if (r.ok && !r.found) facts.notFound = true;
+    if (r.ok && r.found) facts.pmFound = true;
     parts.push(paymently.formatResult(t.trx_id, r, tg.esc, true) + (sm.warn ? `\n<b>${tg.esc(sm.warn)}</b>` : ''));
     pmDone = ch === 'send_money' || (r.ok && r.found);
   }
@@ -1282,6 +1289,7 @@ async function autoPaymentlyCheck(t) {
       const ep = await epsShort(t.trx_id, facts);
       if (ep) parts.push(ep);
       const found = /✅/.test(ep);
+      if (found) facts.epsFound = true;
       if (found) {
         money = { amount: facts.epsAmount || Number(String(t.amount || '').replace(/[^\d.]/g, '')) || null, via: 'EPS' };
         facts.notFound = false;
@@ -1297,7 +1305,30 @@ async function autoPaymentlyCheck(t) {
     parts.push(siteShort(sr));
   }
   facts.money = money;
+  const foundAny = Boolean(money || facts.used || facts.pmFound || facts.epsFound || (facts.site && facts.site.how !== 'none') || facts.epsPending);
+  if (t._quiet && !foundAny) return scheduleRecheck(t, (t._try || 0) + 1);
+  if (!t._quiet && !foundAny) scheduleRecheck(t, 0);
+  if (t._quiet && foundAny) {
+    parts.unshift(`🔄 <b>${[2, 5, 10, 20][t._try] || ''} মিনিট পর আবার খুঁজে পাওয়া গেছে</b> (প্রথমবার পেমেন্ট প্যানেলে আসেনি)`);
+  }
   return finishAuto(t, line, warn, parts, ch, money, facts);
+}
+
+// The payment SMS often reaches the payment panel a few minutes AFTER the customer writes.
+// So a TrxID that isn't found anywhere is looked up again by itself — silently, until it shows up.
+const RECHECK_MIN = [2, 5, 10, 20];
+const rechecks = new Map();
+function scheduleRecheck(t, n) {
+  if (n >= RECHECK_MIN.length || !t.ref || !t.trx_id) return;
+  const key = `${t.ref}:${t.trx_id}`;
+  clearTimeout(rechecks.get(key));
+  rechecks.set(key, setTimeout(async () => {
+    rechecks.delete(key);
+    const cur = store.getTicket(t.ref);
+    if (!cur || !['open', 'need_info'].includes(cur.status) || usedTrx(t.trx_id)) return;
+    try { await autoPaymentlyCheck({ ...cur, trx_id: t.trx_id, payment_channel: t.payment_channel, _quiet: true, _try: n, _extra: t._extra }); }
+    catch (e) { console.error('[recheck]', e.message); }
+  }, (RECHECK_MIN[n] - (n ? RECHECK_MIN[n - 1] : 0)) * MIN));
 }
 
 // Short website section from site.orderByTrx()
