@@ -2392,6 +2392,22 @@ ${fmt.LINE}
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
     return saveVideo(msg, vCap[1].trim()).catch((e) => tg.sendMessage(`⚠️ ভিডিও রাখা যায়নি: ${tg.esc(e.message)}`));
   }
+  // ♻️ get lost premium emoji back from a daily backup file (caption: /emojirestore)
+  if (/^\/emojirestore\b/.test(msg.caption || '') && msg.document) {
+    if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
+    try {
+      const old = JSON.parse((await kb.downloadTelegramFile(msg.document.file_id)).toString('utf8'));
+      const om = old.meta || old.db?.meta || {};
+      const meta = store.meta(); meta.emojiMap ||= {}; meta.emojiDecor ||= [];
+      let a = 0; let b = 0;
+      for (const [k, v] of Object.entries(om.emojiMap || {})) if (!meta.emojiMap[k]) { meta.emojiMap[k] = v; a++; }
+      for (const id of om.emojiDecor || []) if (!meta.emojiDecor.includes(id)) { meta.emojiDecor.push(id); b++; }
+      for (const [k, v] of Object.entries(om.buttonIcons || {})) { meta.buttonIcons ||= {}; if (!meta.buttonIcons[k]) meta.buttonIcons[k] = v; }
+      store.save(); tg.setEmojiMap(meta.emojiMap); tg.setDecor(meta.emojiDecor); tg.setButtonIcons(meta.buttonIcons || {});
+      setTimeout(() => ensureEmojiLabels().catch(() => {}), 2000);
+      return tg.sendMessage(`♻️ ফেরত এসেছে: ${a}টা প্রিমিয়াম ইমোজি, ${b}টা সাজানোর ইমোজি।\nএখন মোট: ${Object.keys(meta.emojiMap).length}টা · সাজানোর ${meta.emojiDecor.length}টা`, { replyTo: msg.message_id });
+    } catch (e) { return tg.sendMessage(`⚠️ ব্যাকআপ পড়া যায়নি: ${tg.esc(e.message)}`, { replyTo: msg.message_id }); }
+  }
   // 🖼 WhatsApp profile photo: just "/logo" → the saved Sokher Help Center logo
   if (/^\/logo(?:@\w+)?\s*$/.test(msg.text || '')) {
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
@@ -3376,12 +3392,8 @@ if (eps.configured() && store.meta().epsSession) {
 tg.setDecor(store.meta().emojiDecor || []);
 // premium emoji that Telegram refused → removed from the saved lists (the rest keep working)
 tg.whenEmojiBad((ids) => {
-  const m = store.meta(); const bad = new Set(ids);
-  for (const k of Object.keys(m.emojiMap || {})) if (bad.has(m.emojiMap[k])) delete m.emojiMap[k];
-  m.emojiDecor = (m.emojiDecor || []).filter((x) => !bad.has(x));
-  m.emojiBadCount = (m.emojiBadCount || 0) + ids.length;
-  store.save();
-  console.error('[premium emoji] বাদ দেওয়া হলো', ids.join(','));
+  // never delete the owner's emoji — just note it
+  console.error('[premium emoji] কিছুক্ষণের জন্য বাদ', ids.join(','));
 });
 let appEvent = () => {};
 let appInfo = () => null;

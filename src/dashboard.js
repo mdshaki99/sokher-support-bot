@@ -149,6 +149,15 @@ export function mountDashboard(app, d) {
   app.get('/admin', guard, (req, res) => {
     if (/SokherApp/.test(req.get('user-agent') || '') && !req.get('referer')) return res.redirect(`/admin/home?key=${encodeURIComponent(req.query.key)}`);
     const key = esc(req.query.key);
+    // 🔎 every TrxID / support PIN a customer gave → searchable in the chat list
+    const ids = new Map();
+    const addId = (wa, x) => { if (!wa || !x) return; const k = String(wa); if (!ids.has(k)) ids.set(k, new Set()); ids.get(k).add(String(x)); };
+    for (const t of store.ticketsWhere(() => true)) { addId(t.wa, t.trx_id); addId(t.wa, t.support_pin); addId(t.wa, t.ref); addId(t.wa, t.order_id); }
+    const TRX = /\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8,12}\b/gi;
+    const searchText = (c) => {
+      for (const m of (c.log || []).slice(-300)) if (m.from === 'customer') for (const x of String(m.text || '').match(TRX) || []) addId(c.wa, x);
+      return [...(ids.get(String(c.wa)) || [])].join(' ');
+    };
     const convos = store
       .allConvos()
       .filter((c) => c.log?.length)
@@ -170,7 +179,7 @@ export function mountDashboard(app, d) {
           : st === 'read' ? '<span class="tag seen">✓✓ কাস্টমার দেখেছে</span>'
             : st === 'delivered' ? '<span class="tag sent">✓✓ পৌঁছেছে, দেখেনি</span>'
               : st === 'sent' ? '<span class="tag sent">✓ গেছে</span>' : st === 'failed' ? '<span class="tag unread">⚠️ যায়নি</span>' : '';
-        return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa)}" data-f="${c.unread ? 'unread ' : ''}${state}">
+        return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa + ' ' + searchText(c))}" data-f="${c.unread ? 'unread ' : ''}${state}">
 <div class="top"><span class="name">${esc(c.name || 'নাম নেই')}</span><span class="when">${ago(c.lastActivity)}</span></div>
 <div class="prev">${esc(prefix + prev)}</div>
 ${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন · আপনি দেখেননি</span>` : ''}${stateTag}<span class="tag">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : 'ইউজারনেম আইডি')}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
@@ -184,7 +193,7 @@ ${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন · �
         `<header><h1>📊 Sokhertopup সাপোর্ট ড্যাশবোর্ড</h1></header>${nav('chats', key)}<div class="wrap">
 <div class="stats"><div class="stat"><b>${convos.length}</b><span>মোট কাস্টমার</span></div>
 <div class="stat"><b>${today}</b><span>গত ২৪ ঘণ্টা</span></div><div class="stat"><b>${open.length}</b><span>খোলা রিপোর্ট</span></div></div>
-<input type="search" placeholder="🔍 নাম বা নম্বর দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
+<input type="search" placeholder="🔍 নাম, নম্বর বা TrxID দিয়ে খুঁজুন" oninput="var q=this.value.toLowerCase();document.querySelectorAll('.card').forEach(function(c){c.style.display=c.dataset.s.toLowerCase().indexOf(q)>-1?'':'none'})">
 <link rel="manifest" href="/admin/manifest.webmanifest?key=${key}"><meta name="theme-color" content="#0b6e4f">
 <div id="notif" class="box" style="display:none;padding:12px"><b>📲 ফোনে নোটিফিকেশন</b><p style="font-size:13.5px;margin:6px 0 10px;color:#54656f">চালু করলে ড্যাশবোর্ড বন্ধ থাকলেও কাস্টমারের মেসেজ আসলে ফোনে নোটিফিকেশন আসবে।</p><button id="pushOn">🔔 নোটিফিকেশন চালু করুন</button> <span id="pushMsg" style="font-size:13px"></span></div>
 <div class="filt" id="filt"><button class="on" data-f="">সব</button><button data-f="unread">🔴 দেখিনি (${convos.filter((c) => c.unread).length})</button><button data-f="wait">⏳ উত্তর বাকি (${convos.filter((c) => c.log.at(-1).from === 'customer').length})</button><button data-f="seen">✓✓ দেখেছে</button></div>

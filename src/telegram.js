@@ -90,7 +90,18 @@ function dropIds(ids) {
   decorPool = decorPool.filter((x) => !bad.has(x));
   try { onBadEmoji([...bad]); } catch {}
 }
-const emojiErr = (e) => /emoji|entit|parse|icon|premium|document|sticker|Bad Request/i.test(e.message) && !/not modified|not found|chat not found|blocked|too long|message to edit/i.test(e.message);
+const emojiErr = (e) => /emoji|ENTITY|entit|icon|premium|DOCUMENT_INVALID|sticker/i.test(e.message) && !/not modified|not found|chat not found|blocked|too long|message to edit|can't parse entities/i.test(e.message);
+// a refused premium emoji is only skipped for a while — NEVER deleted from the owner's collection
+const paused = new Map(); // id → until
+const isPaused = (id) => (paused.get(id) || 0) > Date.now();
+function stripPaused(b) {
+  const out = { ...b };
+  if (typeof out.text === 'string') out.text = out.text.replace(/<tg-emoji emoji-id="(\d+)">([\s\S]*?)<\/tg-emoji>/g, (all, id, ch) => (isPaused(id) ? ch : all));
+  const fix = (rows) => rows.map((r) => r.map((x) => (x?.icon_custom_emoji_id && isPaused(x.icon_custom_emoji_id) ? (({ icon_custom_emoji_id, ...rest }) => rest)(x) : x)));
+  if (out.reply_markup?.inline_keyboard) out.reply_markup = { ...out.reply_markup, inline_keyboard: fix(out.reply_markup.inline_keyboard) };
+  if (out.reply_markup?.keyboard) out.reply_markup = { ...out.reply_markup, keyboard: fix(out.reply_markup.keyboard) };
+  return out;
+}
 
 export async function call(method, body) {
   // every report/log looks like the log channels: quote boxes, branches, spacing
@@ -98,27 +109,24 @@ export async function call(method, body) {
   const marked = typeof body?.text === 'string' && body.text.includes('\u2066');
   const plain = marked ? { ...body, text: body.text.replace(/\u2066/g, '') } : body;
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML' && on()) {
-    const fancy = { ...body, text: premium(body.text) };
+    let fancy = { ...body, text: premium(body.text) };
     fancy.reply_markup = fancyMarkup(body.reply_markup);
+    fancy = stripPaused(fancy);
     try { const r = await rawCall(method, fancy); for (const id of idsIn(fancy)) goodIds.add(id); return r; } catch (e) {
       if (!emojiErr(e)) throw e;
       console.error('[premium emoji]', e.message);
       // the new (never worked before) emoji in this message are the suspects → drop them and try again
       const suspects = [...new Set(idsIn(fancy))].filter((id) => !goodIds.has(id));
       if (suspects.length) {
-        const saveMap = { ...emojiMap }; const savePool = [...decorPool];
-        const bad = new Set(suspects);
-        for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
-        emojiRe = null; decorPool = decorPool.filter((x) => !bad.has(x));
-        const again = { ...body, text: premium(body.text) };
-        again.reply_markup = fancyMarkup(body.reply_markup);
+        for (const id of suspects) paused.set(id, Date.now() + 6 * 3600e3); // skip them for 6 hours, keep them saved
+        const again = stripPaused(fancy);
         try {
           const r = await rawCall(method, again);
           for (const id of idsIn(again)) goodIds.add(id);
-          dropIds(suspects); // it worked without them → they were the problem
+          try { onBadEmoji(suspects); } catch {}
           return r;
         } catch (e2) {
-          emojiMap = saveMap; decorPool = savePool; emojiRe = null; // not their fault → keep them
+          for (const id of suspects) paused.delete(id); // not their fault
           if (!emojiErr(e2)) throw e2;
         }
       }
