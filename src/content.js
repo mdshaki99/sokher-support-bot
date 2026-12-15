@@ -335,7 +335,18 @@ export async function deliver(b, chatId, nearMsgId, caption) {
   const { Api } = await import('telegram');
   // let the session learn this chat (private chats only — message ids need no peer there)
   if (!String(chatId).startsWith('-100') && nearMsgId) await c.invoke(new Api.messages.GetMessages({ id: [new Api.InputMessageID({ id: nearMsgId })] })).catch(() => {});
-  const peer = String(chatId).startsWith('-100') ? null : await c.getInputEntity(Number(chatId)).catch(() => null);
+  let peer = String(chatId).startsWith('-100')
+    ? new Api.InputPeerChannel({ channelId: (await import('big-integer')).default(String(chatId).slice(4)), accessHash: (await import('big-integer')).default(0) })
+    : await c.getInputEntity(Number(chatId)).catch(() => null);
+  if (peer && String(chatId).startsWith('-100')) {
+    // learn the group's real access hash through the bot's own message there (bots may ask with hash 0)
+    try {
+      const r = await c.invoke(new Api.channels.GetChannels({ id: [new Api.InputChannel({ channelId: peer.channelId, accessHash: peer.accessHash })] }));
+      const ch = r.chats?.[0]; if (ch?.accessHash) peer = new Api.InputPeerChannel({ channelId: ch.id, accessHash: ch.accessHash });
+    } catch (e) { console.error('[content] channel', e.message); }
+  } else if (!peer && String(chatId).startsWith('-')) {
+    peer = new Api.InputPeerChat({ chatId: (await import('big-integer')).default(String(chatId).slice(1)) });
+  }
   if (!peer) return false;
   await c.sendFile(peer, { file: b.file, forceDocument: true, caption, parseMode: 'html', workers: 4, progressCallback: () => touch() });
   return true;

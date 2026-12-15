@@ -2278,6 +2278,29 @@ ${fmt.LINE}
   if (!msg) return;
   const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
   const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
+  const contentChat = store.meta().contentChat;
+  const inContent = Boolean(contentChat) && String(msg.chat.id) === String(contentChat);
+  // 🎬 a separate group only for content: send /contenthere inside that group
+  if (/^\/contenthere\b/.test(msg.text || '') && msg.from && isAdmin(msg.from) && (config.tg.adminIds.length || String(msg.from.id) === String(config.tg.chatId))) {
+    const meta = store.meta();
+    if (/\boff\b/.test(msg.text)) { meta.contentChat = null; store.save(); return tg.sendMessage('🎬 কনটেন্ট আবার মূল চ্যাটে ফিরেছে।', { chatId: msg.chat.id }); }
+    if (String(msg.chat.id) === String(config.tg.chatId) || String(msg.chat.id) === String(inboxChat())) return tg.sendMessage('এটা মূল চ্যাট/ইনবক্স। কনটেন্টের জন্য নতুন একটা গ্রুপ বানিয়ে বটকে যোগ করুন, তারপর <b>সেই গ্রুপে</b> /contenthere লিখুন।', { chatId: msg.chat.id });
+    meta.contentChat = msg.chat.id; store.save();
+    return tg.sendMessage(`✅ <b>এই গ্রুপটা এখন কনটেন্টের জায়গা</b>\n\n🎬 এখানে ছবি, ব্যানার, ভিডিও পাঠান বা ফরওয়ার্ড করুন — সব জমা হবে। ক্যাপশনে যা লিখবেন সেটাই নাম।\n📦 শেষে নিচের বাটনে ফাইল বানান, ZIP এখানেই আসবে।\n\nমূল চ্যাটে শুধু রিপোর্ট থাকবে।\nবন্ধ করতে: <code>/contenthere off</code>`, { chatId: msg.chat.id, buttons: contentButtons() });
+  }
+  if (inContent) {
+    if (msg.from && !isAdmin(msg.from)) return;
+    if (/^\/(content|menu|start|list)\b/.test(msg.text || '')) return tg.sendMessage(content.listText(), { chatId: msg.chat.id, buttons: contentButtons() });
+    const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
+    if (media || (msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from))) {
+      return content.add(msg).catch((e) => tg.sendMessage(`⚠️ জমা হয়নি: ${tg.esc(e.message)}`, { chatId: msg.chat.id, replyTo: msg.message_id }));
+    }
+    if (msg.text && msg.reply_to_message && !msg.text.startsWith('/')) {
+      const it = content.renameByReply(msg.reply_to_message.message_id, msg.text);
+      if (it) return tg.call('setMessageReaction', { chat_id: msg.chat.id, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {});
+    }
+    return; // nothing else happens in the content group
+  }
   // 📥 set up / remove the separate inbox group: send /inboxhere inside the new group
   if (/^\/inboxhere\b/.test(msg.text || '') && (!msg.from || isAdmin(msg.from))) {
     const meta = store.meta();
@@ -2334,7 +2357,7 @@ ${fmt.LINE}
     return learnFromFile(msg);
   }
   // 🎬 collecting content: photos / videos / files (and forwarded texts) become numbered items
-  if (content.isOn() && inOurChat && (!msg.from || isAdmin(msg.from)) && !/^emoji/.test(learnStep || '')) {
+  if (!store.meta().contentChat && content.isOn() && inOurChat && (!msg.from || isAdmin(msg.from)) && !/^emoji/.test(learnStep || '')) {
     const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
     const fwdText = msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from);
     if (media || fwdText) return content.add(msg).catch((e) => tg.sendMessage(`⚠️ জমা হয়নি: ${tg.esc(e.message)}`, { replyTo: msg.message_id }));
@@ -2521,6 +2544,7 @@ ${fmt.LINE}
   }
   if (text === MENU.content) {
     adminState.delete(msg.chat.id);
+    if (store.meta().contentChat) return tg.sendMessage(`🎬 কনটেন্ট এখন আলাদা গ্রুপে জমা হয় — সেখানে পাঠান।\n\n${content.listText()}`, { buttons: contentButtons() });
     content.setOn(true);
     return tg.sendMessage(`🎬 <b>কনটেন্ট জমানো চালু</b>\n\nছবি, ব্যানার, ভিডিও, ফাইল পাঠান বা যেকোনো গ্রুপ থেকে ফরওয়ার্ড করুন। <b>ক্যাপশনে যা লিখবেন, সেটাই ফাইলের নাম</b>।\nপরে নাম বদলাতে বটের ✅ মেসেজে রিপ্লাই দিয়ে নতুন নাম লিখুন।\n\nএখন জমা আছে: <b>${content.count()}টা</b>${content.bigReady() ? '' : '\n\n⚠️ ২০MB-এর বড় ফাইল নিতে Render-এ TG_API_ID আর TG_API_HASH বসাতে হবে।'}`, { buttons: contentButtons() });
   }
