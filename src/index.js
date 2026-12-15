@@ -1872,7 +1872,10 @@ async function makePost(chatId, text, wish = '', id = null) {
     for (const [ch, id] of Object.entries(map)) if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(ch)) byId.set(id, ch);
     for (const id of [...(store.meta().emojiDecor || []), ...Object.keys(store.meta().emojiVault || {})]) if (!byId.has(id) && alt[id] && labels[id] && labels[id] !== '-') byId.set(id, alt[id]);
     const available = [...byId].slice(0, 500).map(([id, ch]) => ({ ch, id, label: labels[id] && labels[id] !== '-' ? labels[id] : '' }));
-    const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available);
+    const normals = store.meta().emojiNormal || [];
+    const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available, normals);
+    // a normal emoji must be one the owner saved
+    if (normals.length) for (const x of e?.items || []) if (!x.id && x.emoji && !normals.includes(String(x.emoji).replace(/\uFE0F/g, ''))) x.emoji = '';
     // a picked number → that exact premium emoji
     for (const x of e?.items || []) {
       const a = x.pick !== undefined && x.pick !== null && x.pick !== '' ? available[Number(x.pick)] : null; if (a) { x.emoji = a.ch; x.id = a.id; }
@@ -2483,6 +2486,32 @@ ${fmt.LINE}
   if (text === MENU.cancel) {
     adminState.delete(msg.chat.id);
     return tg.sendMessage('বাতিল করা হয়েছে।', { keyboard: menuKeyboard });
+  }
+  // ➕ a message of ONLY emoji (premium and/or normal), nothing in progress → save them all
+  {
+    const EMO = /\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*|[0-9#*]\uFE0F?\u20E3/gu;
+    const ents = (msg.entities || []).filter((e) => e.type === 'custom_emoji');
+    const t = msg.text || '';
+    const premiumAt = new Set(); for (const e of ents) for (let i = e.offset; i < e.offset + e.length; i++) premiumAt.add(i);
+    const rest = t.replace(EMO, '').replace(/[\s\uFE0F\u200D]/g, '');
+    if (t && !rest && !adminState.get(msg.chat.id) && !msg.forward_origin) {
+      const meta = store.meta(); meta.emojiMap ||= {}; meta.emojiNormal ||= [];
+      let np = 0; let nn = 0;
+      for (const e of ents) {
+        const ch = t.substr(e.offset, e.length).replace(/\uFE0F/g, '');
+        if (!(meta.emojiVault || {})[e.custom_emoji_id]) np++;
+        vaultAdd(e.custom_emoji_id, ch);
+        if (ch && !meta.emojiMap[ch]) meta.emojiMap[ch] = e.custom_emoji_id;
+      }
+      for (const m of t.matchAll(EMO)) {
+        if (premiumAt.has(m.index)) continue; // that one was premium
+        const ch = m[0].replace(/\uFE0F/g, '');
+        if (!meta.emojiNormal.includes(ch)) { meta.emojiNormal.push(ch); nn++; }
+      }
+      store.save(); tg.setEmojiMap(meta.emojiMap);
+      if (ents.length) setTimeout(() => ensureEmojiLabels().catch(() => {}), 2000);
+      return tg.sendMessage(`${np || nn ? `✅ নতুন যোগ হলো: ${np ? `${np}টা প্রিমিয়াম` : ''}${np && nn ? ' + ' : ''}${nn ? `${nn}টা সাধারণ` : ''}` : 'ℹ️ এগুলো আগেই সংগ্রহে আছে'}\n🔒 সংগ্রহ: প্রিমিয়াম <b>${Object.keys(meta.emojiVault || {}).length}টা</b> · সাধারণ <b>${meta.emojiNormal.length}টা</b> (কখনো মুছবে না)`, { replyTo: msg.message_id });
+    }
   }
   // 🎨 set a menu button's premium icon: "SMS বানান 🎁" (one button per line, a premium emoji on each line)
   {
