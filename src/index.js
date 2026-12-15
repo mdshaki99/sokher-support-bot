@@ -4,7 +4,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost } from './ai.js';
+import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as push from './push.js';
@@ -1806,17 +1806,50 @@ function postHtml(post, e) {
   const byN = new Map((e?.items || []).map((x) => [Number(x.n), x]));
   const out = [];
   const t1 = byN.get(1);
-  out.push(`${prem(post.items.length ? one(t1?.emoji) || '📢' : '📢', post.title)} <b>${link(post.title)}</b>`);
+  const exact = (x, em, key) => (x?.[key] ? `<tg-emoji emoji-id="${x[key]}">${em}</tg-emoji>` : null);
+  out.push(`${exact(t1, one(t1?.emoji) || '📢', 'id') || prem(post.items.length ? one(t1?.emoji) || '📢' : '📢', post.title)} <b>${link(post.title)}</b>`);
   post.items.forEach((it, i) => {
     const x = byN.get(i + 2) || {};
-    const icon = prem(it.own || one(x.emoji) || '🔹', it.text);
+    const icon = it.own ? prem(it.own, it.text) : exact(x, one(x.emoji) || '🔹', 'id') || prem(one(x.emoji) || '🔹', it.text);
     const end = one(x.end);
-    let line = `${icon} ${x.bold ? `<b>${link(it.text)}</b>` : link(it.text)}${end ? ` ${prem(end, it.text + 'e')}` : ''}`;
+    let line = `${icon} ${x.bold ? `<b>${link(it.text)}</b>` : link(it.text)}${end ? ` ${exact(x, end, 'endId') || prem(end, it.text + 'e')}` : ''}`;
     if (it.gap) out.push('');
     out.push(line);
   });
   // ⁦ = no further emoji swapping on this message (everything here is already premium)
   return `⁦${out.join('\n')}`;
+}
+
+// 👁 look at every premium emoji once and remember what its picture shows
+let labeling = null;
+async function ensureEmojiLabels() {
+  if (labeling) return labeling;
+  labeling = (async () => {
+    const meta = store.meta(); meta.emojiLabels ||= {}; meta.emojiAlt ||= {};
+    const ids = [...new Set([...Object.values(meta.emojiMap || {}), ...(meta.emojiDecor || [])])].filter((id) => !meta.emojiLabels[id]).slice(0, 400);
+    for (let i = 0; i < ids.length; i += 100) {
+      const st = await tg.call('getCustomEmojiStickers', { custom_emoji_ids: ids.slice(i, i + 100) }).catch(() => []);
+      const imgs = [];
+      for (const sk of st) {
+        if (sk.emoji) meta.emojiAlt[sk.custom_emoji_id] = sk.emoji;
+        const fid = sk.thumbnail?.file_id || (!sk.is_animated && !sk.is_video ? sk.file_id : null);
+        if (!fid) { meta.emojiLabels[sk.custom_emoji_id] = '-'; continue; }
+        try {
+          const buf = await kb.downloadTelegramFile(fid);
+          const mime = buf[0] === 0xff ? 'image/jpeg' : buf.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : buf[0] === 0x89 ? 'image/png' : null;
+          if (mime) imgs.push({ id: sk.custom_emoji_id, b64: buf.toString('base64'), mime });
+          else meta.emojiLabels[sk.custom_emoji_id] = '-';
+        } catch { /* try again next time */ }
+      }
+      for (let k = 0; k < imgs.length; k += 20) {
+        const part = imgs.slice(k, k + 20);
+        const got = await labelEmojis(part).catch((e) => { console.error('[emoji labels]', e.message); return []; });
+        for (const g of got) if (part[g.i] && g.label) meta.emojiLabels[part[g.i].id] = String(g.label).slice(0, 40);
+      }
+      store.save();
+    }
+  })().finally(() => { labeling = null; });
+  return labeling;
 }
 
 async function makePost(chatId, text, wish = '', id = null) {
@@ -1825,8 +1858,20 @@ async function makePost(chatId, text, wish = '', id = null) {
     const post = postRows(text);
     if (!post.title) throw new Error('লেখা পাইনি');
     const map = store.meta().emojiMap || {};
-    const available = Object.keys(map).filter((k) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(k)).slice(0, 300);
+    await ensureEmojiLabels().catch(() => {});
+    const labels = store.meta().emojiLabels || {};
+    // every premium emoji the owner gave (named ones + the decoration collection), each with what its picture shows
+    const alt = store.meta().emojiAlt || {};
+    const byId = new Map();
+    for (const [ch, id] of Object.entries(map)) if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(ch)) byId.set(id, ch);
+    for (const id of store.meta().emojiDecor || []) if (!byId.has(id) && alt[id] && labels[id] && labels[id] !== '-') byId.set(id, alt[id]);
+    const available = [...byId].slice(0, 400).map(([id, ch]) => ({ ch, id, label: labels[id] && labels[id] !== '-' ? labels[id] : '' }));
     const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available);
+    // a picked number → that exact premium emoji
+    for (const x of e?.items || []) {
+      const a = available[Number(x.pick)]; if (a) { x.emoji = a.ch; x.id = a.id; }
+      const b = available[Number(x.end_pick)]; if (b) { x.end = b.ch; x.endId = b.id; }
+    }
     const html = postHtml(post, e);
     // which perfect emoji are missing from the premium collection?
     const missing = [...new Set((e?.items || []).map((x) => String(x.ideal || '').trim()).filter((x) => x && !map[x.replace(/\uFE0F/g, '')] && !map[x]))].slice(0, 12);
@@ -2494,6 +2539,7 @@ ${fmt.LINE}
         const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, '');
         if (!ch) continue;
         meta.emojiMap[ch] = e.custom_emoji_id;
+        setTimeout(() => ensureEmojiLabels().catch(() => {}), 2000);
         learned.push(ch);
       }
       store.save(); tg.setEmojiMap(meta.emojiMap);
