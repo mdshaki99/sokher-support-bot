@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { logStyle } from './format.js';
 // Telegram Bot API helpers (uses long polling, so no extra webhook is needed).
 import { config } from './config.js';
@@ -141,12 +142,16 @@ export async function rawCall(method, body) {
   return j.result;
 }
 
+// 📥 a button/command used in the LOG group → its answers go back to that group (not the main chat)
+export const chatCtx = new AsyncLocalStorage();
+const here = () => chatCtx.getStore() || config.tg.chatId;
+
 export const esc = (s) =>
   String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export const sendMessage = (text, { replyTo, buttons, chatId, keyboard } = {}) =>
   call('sendMessage', {
-    chat_id: chatId || config.tg.chatId,
+    chat_id: chatId || here(),
     text,
     parse_mode: 'HTML',
     disable_web_page_preview: true,
@@ -157,7 +162,7 @@ export const sendMessage = (text, { replyTo, buttons, chatId, keyboard } = {}) =
 
 export function sendPhoto(buffer, mime, caption, replyTo, chatId) {
   const fd = new FormData();
-  fd.append('chat_id', chatId || config.tg.chatId);
+  fd.append('chat_id', chatId || here());
   fd.append('photo', new Blob([buffer], { type: mime }), 'screenshot.jpg');
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
   if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
@@ -168,7 +173,7 @@ export function sendPhoto(buffer, mime, caption, replyTo, chatId) {
 export function sendImageFile(buffer, mime, caption, replyTo, chatId, name = 'screenshot') {
   const ext = /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : 'jpg';
   const fd = new FormData();
-  fd.append('chat_id', chatId || config.tg.chatId);
+  fd.append('chat_id', chatId || here());
   fd.append('document', new Blob([buffer], { type: mime || 'image/jpeg' }), `${String(name).replace(/[^\w.-]+/g, '_')}.${ext}`);
   fd.append('disable_content_type_detection', 'true');
   if (caption) { fd.append('caption', caption); fd.append('parse_mode', 'HTML'); }
@@ -176,15 +181,12 @@ export function sendImageFile(buffer, mime, caption, replyTo, chatId, name = 'sc
   return call('sendDocument', fd);
 }
 
-export const editMessage = (messageId, text, buttons, chatId) =>
-  call('editMessageText', {
-    chat_id: chatId || config.tg.chatId,
-    message_id: messageId,
-    text,
-    parse_mode: 'HTML',
-    disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: buttons || [] },
-  });
+export const editMessage = (messageId, text, buttons, chatId) => {
+  const body = (chat) => ({ chat_id: chat, message_id: messageId, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: buttons || [] } });
+  if (chatId || !chatCtx.getStore()) return call('editMessageText', body(chatId || config.tg.chatId));
+  // in the LOG group: the message may be there (a button press) or in the main chat (a report card)
+  return call('editMessageText', body(chatCtx.getStore())).catch(() => call('editMessageText', body(config.tg.chatId)));
+};
 
 export const answerCallback = (id, text, alert = false) =>
   call('answerCallbackQuery', { callback_query_id: id, text, show_alert: Boolean(alert) }).catch(() => {});

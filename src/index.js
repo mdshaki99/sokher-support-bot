@@ -2278,7 +2278,7 @@ ${fmt.LINE}
 
   let msg = u.message || u.channel_post;
   if (!msg) return;
-  const inOurChat = String(msg.chat.id) === String(config.tg.chatId);
+  let inOurChat = String(msg.chat.id) === String(config.tg.chatId);
   const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
   const contentChat = store.meta().contentChat;
   const inContent = Boolean(contentChat) && String(msg.chat.id) === String(contentChat);
@@ -2316,9 +2316,16 @@ ${fmt.LINE}
   // in the inbox group: only replies to customers (and button presses) are handled
   if (inInbox && !(msg.from && !isAdmin(msg.from))) {
     const rt = msg.reply_to_message?.message_id;
-    if (!rt || !msg.text || msg.text.startsWith('/')) return;
+    const waId = rt && msg.text && !msg.text.startsWith('/') ? store.waForTg(rt) : null;
+    if (!waId) {
+      // not a reply to a customer → the LOG group works like the main chat (commands, menu, steps)
+      if (!msg.text && !msg.photo && !msg.document) return;
+      inOurChat = true;
+    }
+  }
+  if (inInbox && !inOurChat && !(msg.from && !isAdmin(msg.from))) {
+    const rt = msg.reply_to_message?.message_id;
     const waId = store.waForTg(rt);
-    if (!waId) return;
     let ok = false;
     try { ok = await sendToCustomer(waId, msg.text.trim()); } catch (e) { console.error('[inbox reply]', e.message); }
     if (ok) setLive(store.getConvo(waId), true);
@@ -2384,7 +2391,7 @@ ${fmt.LINE}
   // a forwarded post with a picture: its premium emoji are in the caption
   if (!msg.text && /^emoji/.test(learnStep || '') && msg.caption_entities) msg = { ...msg, text: msg.caption, entities: msg.caption_entities };
   if (!msg.text) return;
-  let text = msg.text.trim();
+  let text = msg.text.trim().replace(/^(\/\w+)@\w+/, '$1'); // "/order@sokher_support_bot" → "/order"
   // a premium-icon menu button arrives without its emoji → map it back to the full menu text
   { const bare = (v) => v.replace(/^\S+\s+/u, ''); const hit = Object.values(MENU).find((v) => bare(v) === text); if (hit) text = hit; }
 
@@ -3528,7 +3535,12 @@ if (process.env.NODE_ENV !== 'test') {
     // Wait a bit so Meta's verification call can reach this server.
     setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 30000);
   });
-  kb.load().finally(() => tg.startPolling(onTelegramUpdate));
+  kb.load().finally(() => tg.startPolling((u) => {
+  // 📥 commands, menu and buttons also work inside the LOG group — answers stay there
+  const chat = u.callback_query?.message?.chat?.id ?? u.message?.chat?.id;
+  if (chat && inboxChat() && String(chat) === String(inboxChat())) return tg.chatCtx.run(String(chat), () => onTelegramUpdate(u));
+  return onTelegramUpdate(u);
+}));
   site.warmup();
   paymently.warmup();
   // keep the logins fresh so a check never has to wait for a login
