@@ -138,9 +138,19 @@ export async function rawCall(method, body) {
     body: isForm ? body : JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  // a group became a supergroup → it has a new id: remember it and send again there
+  const to = j.parameters?.migrate_to_chat_id;
+  if (!j.ok && to) {
+    const from = isForm ? body.get('chat_id') : body.chat_id;
+    try { onMigrate(String(from), String(to)); } catch {}
+    if (isForm) body.set('chat_id', String(to)); else body = { ...body, chat_id: to };
+    return rawCall(method, body);
+  }
   if (!j.ok) throw new Error(`Telegram ${method}: ${j.description || r.status}`);
   return j.result;
 }
+let onMigrate = () => {};
+export const whenMigrated = (fn) => { onMigrate = fn; };
 
 // 📥 a button/command used in the LOG group → its answers go back to that group (not the main chat)
 export const chatCtx = new AsyncLocalStorage();

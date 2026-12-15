@@ -3535,7 +3535,17 @@ if (process.env.NODE_ENV !== 'test') {
     // Wait a bit so Meta's verification call can reach this server.
     setTimeout(() => ensureWebhookSubscriptions().catch((e) => console.error('[setup]', e.message)), 30000);
   });
-  kb.load().finally(() => tg.startPolling((u) => {
+  // a group (LOG / content / post) turned into a supergroup → follow its new id
+function migrateChat(from, to) {
+  const meta = store.meta(); let hit = false;
+  for (const k of ['inboxChat', 'contentChat', 'stuckChat']) if (meta[k] && String(meta[k]) === String(from)) { meta[k] = Number(to); hit = true; }
+  if (hit) { store.save(); console.log('[migrate]', from, '→', to); }
+}
+tg.whenMigrated(migrateChat);
+kb.load().finally(() => tg.startPolling((u) => {
+  const mg = u.message;
+  if (mg?.migrate_to_chat_id) migrateChat(mg.chat.id, mg.migrate_to_chat_id);
+  if (mg?.migrate_from_chat_id) migrateChat(mg.migrate_from_chat_id, mg.chat.id);
   // 📥 commands, menu and buttons also work inside the LOG group — answers stay there
   const chat = u.callback_query?.message?.chat?.id ?? u.message?.chat?.id;
   if (chat && inboxChat() && String(chat) === String(inboxChat())) return tg.chatCtx.run(String(chat), () => onTelegramUpdate(u));
