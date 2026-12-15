@@ -12,6 +12,7 @@ import * as paymently from './paymently.js';
 import * as site from './site.js';
 import * as eps from './eps.js';
 import * as fmt from './format.js';
+import * as content from './content.js';
 import mammoth from 'mammoth';
 
 const MIN = 60e3;
@@ -1738,6 +1739,10 @@ async function trxCard(trx) {
 
 const pbOffers = new Map();
 const smsDrafts = new Map();
+const contentButtons = () => [
+  [{ text: '📦 ফাইল বানাও', callback_data: 'ct:make', style: 'success' }, { text: '📋 তালিকা', callback_data: 'ct:list', style: 'primary' }],
+  [{ text: '⏹ জমানো বন্ধ', callback_data: 'ct:off', style: 'primary' }, { text: '🗑 সব মুছুন', callback_data: 'ct:clear', style: 'danger' }],
+];
 async function checkTrx(raw, { replyTo } = {}) {
   const trx = String(raw || '').trim().replace(/^#/, '');
   if (!/^[A-Za-z0-9-]{5,40}$/.test(trx)) {
@@ -1857,6 +1862,7 @@ const MENU = {
   help: '❓ সাহায্য',
   post: '📢 টেলিগ্রাম পোস্ট',
   sms: '📩 SMS বানান',
+  content: '🎬 কনটেন্ট',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
@@ -1868,7 +1874,7 @@ const menuKeyboard = {
     [{ text: MENU.rules, style: 'primary' }, { text: MENU.learn, style: 'success' }],
     [{ text: MENU.post, style: 'primary' }, { text: MENU.learnFile, style: 'success' }],
     [{ text: MENU.sms, style: 'success' }, { text: MENU.live, style: 'primary' }],
-    [{ text: MENU.help, style: 'danger' }],
+    [{ text: MENU.content, style: 'primary' }, { text: MENU.help, style: 'danger' }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -2132,6 +2138,35 @@ async function onTelegramUpdate(u) {
         return tg.sendMessage(`✅ <b>${tg.esc(ch.title || 'চ্যানেলে')}</b> পোস্ট হয়েছে।`, link ? { buttons: [[{ text: '👀 পোস্টটা দেখুন', url: link }]] } : {});
       } catch (e) { return tg.sendMessage(`⚠️ পোস্ট হয়নি: ${tg.esc(e.message)}\nবট কি চ্যানেলের Admin, আর "Post Messages" অনুমতি আছে?`); }
     }
+    if (kind === 'ct') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const chatId = q.message.chat.id;
+      if (ref === 'list') { await tg.answerCallback(q.id); return tg.sendMessage(content.listText(), { chatId, buttons: contentButtons() }); }
+      if (ref === 'off') { content.setOn(false); await tg.answerCallback(q.id, 'বন্ধ'); return tg.sendMessage(`⏹ কনটেন্ট জমানো বন্ধ। জমা থাকা ${content.count()}টা রাখা আছে — আবার 🎬 চাপলে চালু হবে।`, { chatId, keyboard: menuKeyboard }); }
+      if (ref === 'clear') { await tg.answerCallback(q.id); return tg.sendMessage(`🗑 জমা থাকা <b>${content.count()}টা</b> সব মুছে ফেলব?`, { chatId, buttons: [[{ text: '🗑 হ্যাঁ, মুছুন', callback_data: 'ct:clear2', style: 'danger' }, { text: '❌ না', callback_data: 'ct:no', style: 'primary' }]] }); }
+      if (ref === 'clear2') { await content.clearAll(); await tg.answerCallback(q.id, 'মুছে ফেলা হয়েছে'); return tg.call('editMessageText', { chat_id: chatId, message_id: q.message.message_id, text: '🗑 সব মুছে ফেলা হয়েছে।' }).catch(() => {}); }
+      if (ref === 'no') { await tg.answerCallback(q.id, 'ঠিক আছে'); return tg.call('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {}); }
+      if (ref === 'make') {
+        await tg.answerCallback(q.id);
+        if (!content.count()) return tg.sendMessage('🎬 এখনো কিছু জমা হয়নি।', { chatId });
+        return tg.sendMessage(`${content.listText()}\n\n📦 এগুলো দিয়ে <b>একটা ZIP ফাইল</b> বানাব?\n<i>বানানোর পর তালিকা খালি হয়ে নতুন করে শুরু হবে।</i>`, { chatId, buttons: [[{ text: '✅ হ্যাঁ, ফাইল বানাও', callback_data: 'ct:go', style: 'success' }, { text: '❌ এখন না', callback_data: 'ct:no', style: 'danger' }]] });
+      }
+      if (ref === 'go') {
+        await tg.answerCallback(q.id, '📦 বানাচ্ছি…');
+        await tg.call('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ ফাইল তৈরি হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
+        try {
+          const b = await content.build(chatId);
+          const base = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
+          const link = `${base}/c/${b.token}/${encodeURIComponent(b.name)}`;
+          const cap = `📦 <b>${tg.esc(b.name)}</b>\n${b.count}টা ফাইল · ${content.mb(b.size)}`;
+          await tg.sendMessage(`✅ <b>ফাইল তৈরি হয়েছে</b>\n\n📦 ${tg.esc(b.name)}\n🗂 ${b.count}টা ফাইল · ${content.mb(b.size)}\n\n⬇️ ডাউনলোড লিংক (৩ দিন থাকবে):\n${tg.esc(link)}\n\n<i>টেলিগ্রামেও ফাইলটা পাঠাচ্ছি…</i>`, { chatId, replyTo: q.message.message_id });
+          const sent = await content.deliver(b, chatId, q.message.message_id, cap).catch((e) => { console.error('[content deliver]', e.message); return false; });
+          if (!sent) await tg.sendMessage('ℹ️ ফাইলটা টেলিগ্রামে পাঠানো গেল না — উপরের লিংক থেকে নামিয়ে নিন।', { chatId });
+        } catch (e) { await tg.sendMessage(`❌ ফাইল বানানো যায়নি: ${tg.esc(e.message)}`, { chatId, replyTo: q.message.message_id }); }
+        return;
+      }
+      return tg.answerCallback(q.id);
+    }
     if (kind === 'sm') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const nagad = ref === 'nagad';
@@ -2296,6 +2331,16 @@ ${fmt.LINE}
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
     adminState.delete(msg.chat.id);
     return learnFromFile(msg);
+  }
+  // 🎬 collecting content: photos / videos / files (and forwarded texts) become numbered items
+  if (content.isOn() && inOurChat && (!msg.from || isAdmin(msg.from)) && !/^emoji/.test(learnStep || '')) {
+    const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
+    const fwdText = msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from);
+    if (media || fwdText) return content.add(msg).catch((e) => tg.sendMessage(`⚠️ জমা হয়নি: ${tg.esc(e.message)}`, { replyTo: msg.message_id }));
+    if (msg.text && msg.reply_to_message && !msg.text.startsWith('/')) {
+      const it = content.renameByReply(msg.reply_to_message.message_id, msg.text);
+      if (it) return tg.call('setMessageReaction', { chat_id: msg.chat.id, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {});
+    }
   }
   // 📢 set the post channel: forward any post from the channel (outside the emoji steps)
   const fch = msg.forward_origin?.type === 'channel' ? msg.forward_origin.chat : msg.forward_from_chat;
@@ -2472,6 +2517,11 @@ ${fmt.LINE}
       if (ok) return tg.sendMessage('পরের কাজ:', { buttons: liveButtons(st.wa) });
       return;
     }
+  }
+  if (text === MENU.content) {
+    adminState.delete(msg.chat.id);
+    content.setOn(true);
+    return tg.sendMessage(`🎬 <b>কনটেন্ট জমানো চালু</b>\n\nছবি, ব্যানার, ভিডিও, ফাইল পাঠান বা যেকোনো গ্রুপ থেকে ফরওয়ার্ড করুন। <b>ক্যাপশনে যা লিখবেন, সেটাই ফাইলের নাম</b>।\nপরে নাম বদলাতে বটের ✅ মেসেজে রিপ্লাই দিয়ে নতুন নাম লিখুন।\n\nএখন জমা আছে: <b>${content.count()}টা</b>${content.bigReady() ? '' : '\n\n⚠️ ২০MB-এর বড় ফাইল নিতে Render-এ TG_API_ID আর TG_API_HASH বসাতে হবে।'}`, { buttons: contentButtons() });
   }
   if (text === MENU.sms) {
     adminState.delete(msg.chat.id);
@@ -3208,6 +3258,7 @@ app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে 
 
 tg.setEmojiMap(store.meta().emojiMap || {});
 tg.setButtonIcons(store.meta().buttonIcons || {});
+setTimeout(() => { try { content.resume(); } catch (e) { console.error('[content resume]', e.message); } }, 5000);
 // EPS login survives restarts
 eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });
 setInterval(() => { const s = eps.getSession(); if (s && s.lastHit && store.meta().epsSession && store.meta().epsSession.lastHit !== s.lastHit) { store.meta().epsSession = s; store.save(); } }, 60e3).unref?.();
@@ -3280,6 +3331,12 @@ mountDashboard(app, {
 });
 
 // Privacy policy page (Meta needs a public URL to publish the app)
+// 🎬 the finished content zip (secret link, 3 days)
+app.get('/c/:token/:name?', (req, res) => {
+  const b = content.bundle(req.params.token);
+  if (!b) return res.status(404).send('লিংকের মেয়াদ শেষ বা ভুল লিংক');
+  res.download(b.file, b.name);
+});
 app.get('/privacy', (_req, res) => {
   const s = config.shop;
   res.type('html').send(`<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${s.name} Privacy Policy</title>
