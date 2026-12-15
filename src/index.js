@@ -1826,7 +1826,7 @@ async function ensureEmojiLabels() {
   if (labeling) return labeling;
   labeling = (async () => {
     const meta = store.meta(); meta.emojiLabels ||= {}; meta.emojiAlt ||= {};
-    const ids = [...new Set([...Object.values(meta.emojiMap || {}), ...(meta.emojiDecor || [])])].filter((id) => !meta.emojiLabels[id]).slice(0, 400);
+    const ids = [...new Set([...Object.values(meta.emojiMap || {}), ...(meta.emojiDecor || []), ...Object.keys(meta.emojiVault || {})])].filter((id) => !meta.emojiLabels[id]).slice(0, 500);
     for (let i = 0; i < ids.length; i += 100) {
       const st = await tg.call('getCustomEmojiStickers', { custom_emoji_ids: ids.slice(i, i + 100) }).catch(() => []);
       const imgs = [];
@@ -1872,8 +1872,8 @@ async function makePost(chatId, text, wish = '', id = null) {
     const alt = store.meta().emojiAlt || {};
     const byId = new Map();
     for (const [ch, id] of Object.entries(map)) if (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(ch)) byId.set(id, ch);
-    for (const id of store.meta().emojiDecor || []) if (!byId.has(id) && alt[id] && labels[id] && labels[id] !== '-') byId.set(id, alt[id]);
-    const available = [...byId].slice(0, 400).map(([id, ch]) => ({ ch, id, label: labels[id] && labels[id] !== '-' ? labels[id] : '' }));
+    for (const id of [...(store.meta().emojiDecor || []), ...Object.keys(store.meta().emojiVault || {})]) if (!byId.has(id) && alt[id] && labels[id] && labels[id] !== '-') byId.set(id, alt[id]);
+    const available = [...byId].slice(0, 500).map(([id, ch]) => ({ ch, id, label: labels[id] && labels[id] !== '-' ? labels[id] : '' }));
     const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available);
     // a picked number → that exact premium emoji
     for (const x of e?.items || []) {
@@ -2400,7 +2400,8 @@ ${fmt.LINE}
       const om = old.meta || old.db?.meta || {};
       const meta = store.meta(); meta.emojiMap ||= {}; meta.emojiDecor ||= [];
       let a = 0; let b = 0;
-      for (const [k, v] of Object.entries(om.emojiMap || {})) if (!meta.emojiMap[k]) { meta.emojiMap[k] = v; a++; }
+      for (const [k, v] of Object.entries(om.emojiMap || {})) { vaultAdd(v, k); if (!meta.emojiMap[k]) { meta.emojiMap[k] = v; a++; } }
+      for (const [id, ch] of Object.entries(om.emojiVault || {})) vaultAdd(id, ch);
       for (const id of om.emojiDecor || []) if (!meta.emojiDecor.includes(id)) { meta.emojiDecor.push(id); b++; }
       for (const [k, v] of Object.entries(om.buttonIcons || {})) { meta.buttonIcons ||= {}; if (!meta.buttonIcons[k]) meta.buttonIcons[k] = v; }
       store.save(); tg.setEmojiMap(meta.emojiMap); tg.setDecor(meta.emojiDecor); tg.setButtonIcons(meta.buttonIcons || {});
@@ -2501,6 +2502,23 @@ ${fmt.LINE}
         }
         off += line.length + 1;
       }
+      // only premium emoji, no words, nothing in progress → add them to the collection any time
+      const words = msg.text.replace(/[\s\uFE0F\u200D]/g, '');
+      let left = words; for (const e of ents) left = left.replace(msg.text.substr(e.offset, e.length).replace(/[\s\uFE0F\u200D]/g, ''), '');
+      if (!left && !adminState.get(msg.chat.id)) {
+        const meta = store.meta(); meta.emojiMap ||= {};
+        const added = [];
+        for (const e of ents) {
+          const ch = msg.text.substr(e.offset, e.length).replace(/\uFE0F/g, '');
+          const isNew = !(meta.emojiVault || {})[e.custom_emoji_id];
+          vaultAdd(e.custom_emoji_id, ch);
+          if (ch && !meta.emojiMap[ch]) meta.emojiMap[ch] = e.custom_emoji_id;
+          if (isNew) added.push(e);
+        }
+        store.save(); tg.setEmojiMap(meta.emojiMap);
+        setTimeout(() => ensureEmojiLabels().catch(() => {}), 2000);
+        return tg.sendMessage(`${added.length ? `✅ ${added.length}টা নতুন যোগ হলো` : 'ℹ️ এগুলো আগেই সংগ্রহে আছে'}\n🔒 মোট সংগ্রহ: <b>${Object.keys(meta.emojiVault || {}).length}টা</b> (কখনো মুছবে না)`, { replyTo: msg.message_id });
+      }
       if (all && set.length) {
         const meta = store.meta(); meta.buttonIcons ||= {};
         for (const x of set) meta.buttonIcons[x.lab] = x.id;
@@ -2552,9 +2570,9 @@ ${fmt.LINE}
       meta.emojiDecor ||= [];
       if (st.step === 'emoji_decor') {
         const ids = [...new Set(ents.map((e) => e.custom_emoji_id))];
-        for (const e of ents) { const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, ''); if (ch && !meta.emojiMap[ch]) meta.emojiMap[ch] = e.custom_emoji_id; }
+        for (const e of ents) { const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, ''); vaultAdd(e.custom_emoji_id, ch); if (ch && !meta.emojiMap[ch]) meta.emojiMap[ch] = e.custom_emoji_id; }
         tg.setEmojiMap(meta.emojiMap);
-        meta.emojiDecor = [...new Set([...meta.emojiDecor, ...ids])].slice(-300);
+        meta.emojiDecor = [...new Set([...meta.emojiDecor, ...ids])];
         store.save(); tg.setDecor(meta.emojiDecor);
         return tg.sendMessage(`🎀 ${ids.length}টা সাজানোর ইমোজি যোগ হয়েছে (মোট ${meta.emojiDecor.length})।\nএখন প্রতিটা কার্ডের উপরে ও নিচে এগুলো থেকে ৩টা করে বসবে। আরও দিতে আবার <code>/emoji decor</code>`, { keyboard: menuKeyboard });
       }
@@ -2562,12 +2580,13 @@ ${fmt.LINE}
       for (const e of ents) {
         const ch = body.substr(e.offset, e.length).replace(/\uFE0F/g, '');
         if (!ch) continue;
+        vaultAdd(e.custom_emoji_id, ch);
         meta.emojiMap[ch] = e.custom_emoji_id;
         setTimeout(() => ensureEmojiLabels().catch(() => {}), 2000);
         learned.push(ch);
       }
       store.save(); tg.setEmojiMap(meta.emojiMap);
-      return tg.sendMessage(`✅ ${learned.length}টা প্রিমিয়াম ইমোজি শিখে নিয়েছি: ${learned.join(' ')}\nএখন থেকে বটের মেসেজে এগুলো প্রিমিয়াম দেখাবে। আরও দিতে আবার /emoji`, { keyboard: menuKeyboard });
+      return tg.sendMessage(`✅ ${learned.length}টা নতুন যোগ হলো: ${learned.join(' ')}\n🔒 মোট সংগ্রহ: <b>${Object.keys(meta.emojiVault || {}).length}টা</b> (কখনো মুছবে না)`, { keyboard: menuKeyboard });
     }
     if (st.step === 'post' || st.step === 'post_wish') {
       adminState.delete(msg.chat.id);
@@ -2769,12 +2788,20 @@ ${fmt.LINE}
       adminState.set(msg.chat.id, { step: 'emoji_anim', at: Date.now() });
       return tg.sendMessage(`🎆 <b>অ্যানিমেশন ইমোজি</b> (এখন আছে ${(meta.emojiAnim || []).length}টা)\n\nএখন পছন্দের <b>অ্যানিমেটেড প্রিমিয়াম ইমোজি</b> পাঠান — যত খুশি, বা কোনো পোস্ট Forward করুন।\n\nএরপর টাকা যোগ, অর্ডার কমপ্লিট, বাতিল + টাকা ফেরত, রিপোর্ট সমাধান বা EPS লগইন হলে এগুলো থেকে একটা বড় হয়ে আসবে, সাথে টেলিগ্রামের ইফেক্ট (🎉🔥👍❤️)।\n\nদেখতে: <code>/emoji anim test</code> · বন্ধ: <code>/emoji anim off</code> · মুছতে: <code>/emoji anim reset</code>`);
     }
-    if (/^decor\s+reset$/i.test(arg)) { meta.emojiDecor = []; store.save(); tg.setDecor([]); return tg.sendMessage('🗑 সাজানোর ইমোজি মুছে ফেলা হয়েছে।'); }
+    if (/^decor\s+reset$/i.test(arg)) return tg.sendMessage('⚠️ সত্যিই কার্ডের সাজানো বন্ধ করবেন? তাহলে লিখুন <code>/emoji decor reset yes</code>\n(🔒 আপনার ইমোজি সংগ্রহ মুছবে না)');
+    if (/^decor\s+reset\s+yes$/i.test(arg)) { meta.emojiDecor = []; store.save(); tg.setDecor([]); return tg.sendMessage('🗑 সাজানোর ইমোজি মুছে ফেলা হয়েছে।'); }
     if (/^decor$/i.test(arg)) {
       adminState.set(msg.chat.id, { step: 'emoji_decor', at: Date.now() });
       return tg.sendMessage('🎀 <b>সাজানোর ইমোজি</b>\n\nএখন যেকোনো চ্যানেলের সুন্দর পোস্ট (যেমন লাইক লগ) এখানে <b>Forward</b> করুন, অথবা নিজে অনেকগুলো প্রিমিয়াম ইমোজি পাঠান।\nবট সব ইমোজি তুলে নেবে, আর প্রতিটা কার্ডের উপরে ও নিচে এগুলো থেকে ৩টা করে বসাবে।\nমুছতে: <code>/emoji decor reset</code>');
     }
-    if (/^reset$/i.test(arg)) { meta.emojiMap = {}; store.save(); tg.setEmojiMap({}); return tg.sendMessage('🗑 প্রিমিয়াম ইমোজি মুছে ফেলা হয়েছে — এখন সাধারণ ইমোজি যাবে।'); }
+    if (/^reset$/i.test(arg)) return tg.sendMessage('⚠️ সত্যিই সাধারণ ইমোজিতে ফিরবেন? তাহলে লিখুন <code>/emoji reset yes</code>\n(🔒 আপনার ইমোজি সংগ্রহ মুছবে না — পরে /emoji restore দিয়ে সব ফেরত আনা যাবে)');
+    if (/^restore$/i.test(arg)) {
+      let n = 0;
+      for (const [id, ch] of Object.entries(meta.emojiVault || {})) { const k = String(ch).replace(/\uFE0F/g, ''); if (k && k !== '✨' && !meta.emojiMap[k]) { meta.emojiMap[k] = id; n++; } }
+      store.save(); tg.setEmojiMap(meta.emojiMap);
+      return tg.sendMessage(`♻️ সংগ্রহ থেকে ${n}টা আবার চালু হলো। এখন চালু: ${Object.keys(meta.emojiMap).length}টা`);
+    }
+    if (/^reset\s+yes$/i.test(arg)) { meta.emojiMap = {}; store.save(); tg.setEmojiMap({}); return tg.sendMessage('🗑 প্রিমিয়াম ইমোজি মুছে ফেলা হয়েছে — এখন সাধারণ ইমোজি যাবে।'); }
     const pack = arg.match(/(?:addemoji\/|addstickers\/|^pack\s+)([\w-]+)/i)?.[1] || (/^pack\s+/i.test(arg) ? arg.split(/\s+/)[1] : null);
     if (pack) {
       try {
@@ -2784,6 +2811,7 @@ ${fmt.LINE}
         for (const st of set.stickers || []) {
           if (!st.custom_emoji_id || !st.emoji) continue;
           const k = st.emoji.replace(/\uFE0F/g, '');
+          vaultAdd(st.custom_emoji_id, k);
           if (!meta.emojiMap[k] || /replace/i.test(arg)) { meta.emojiMap[k] = st.custom_emoji_id; n++; }
         }
         store.save(); tg.setEmojiMap(meta.emojiMap);
@@ -2792,7 +2820,8 @@ ${fmt.LINE}
     }
     if (/^list$/i.test(arg)) {
       const keys = Object.keys(meta.emojiMap || {});
-      return tg.sendMessage(keys.length ? `✨ প্রিমিয়াম ইমোজি (${keys.length}টা):\n${keys.join(' ')}` : 'এখনো কোনো প্রিমিয়াম ইমোজি শেখানো হয়নি।');
+      const vault = Object.keys(meta.emojiVault || {}).length;
+      return tg.sendMessage(keys.length ? `🔒 <b>মোট সংগ্রহ: ${vault}টা</b> (কখনো মুছবে না)\n✨ সাধারণ ইমোজির বদলে বসে (${keys.length}টা):\n${keys.join(' ')}` : 'এখনো কোনো প্রিমিয়াম ইমোজি শেখানো হয়নি।');
     }
     adminState.set(msg.chat.id, { step: 'emoji', at: Date.now() });
     return tg.sendMessage('✨ <b>প্রিমিয়াম ইমোজি শেখান</b>\n\nএখন একটা মেসেজে আপনার পছন্দের <b>প্রিমিয়াম ইমোজিগুলো</b> পাঠান (যত খুশি)।\nযেমন প্রিমিয়াম ✅ 💰 🆘 📦 🔎 ❌ 🚨 — বট মনে রাখবে, আর এরপর থেকে সব মেসেজে সাধারণ ✅-এর জায়গায় আপনার প্রিমিয়াম ✅ বসবে।\n💡 অন্য চ্যানেলের পোস্ট <b>Forward</b> করলেও হবে।\n\n🎀 কার্ডের উপরে-নিচে সাজাতে: <code>/emoji decor</code>\nঅথবা পুরো প্যাক: <code>/emoji https://t.me/addemoji/PackName</code>\nদেখতে: <code>/emoji list</code> · মুছতে: <code>/emoji reset</code>');
@@ -3377,6 +3406,9 @@ app.get('/', (_req, res) => res.send('Sokher support bot চালু আছে 
 
 tg.setEmojiMap(store.meta().emojiMap || {});
 tg.setButtonIcons(store.meta().buttonIcons || {});
+// 🔒 emoji vault: every premium emoji ever given is kept here for good (id → its emoji); nothing deletes from it
+function vaultAdd(id, ch) { if (!id) return; const m = store.meta(); m.emojiVault ||= {}; if (!m.emojiVault[id]) m.emojiVault[id] = ch || '✨'; }
+{ const m = store.meta(); for (const [ch, id] of Object.entries(m.emojiMap || {})) vaultAdd(id, ch); for (const id of m.emojiDecor || []) vaultAdd(id, ''); store.save(); }
 setTimeout(() => { try { content.resume(); } catch (e) { console.error('[content resume]', e.message); } }, 5000);
 // EPS login survives restarts
 eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });

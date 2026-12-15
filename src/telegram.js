@@ -83,13 +83,6 @@ let onBadEmoji = () => {};
 export const whenEmojiBad = (fn) => { onBadEmoji = fn; };
 const idsIn = (b) => [...String(b.text || '').matchAll(/emoji-id="(\d+)"/g)].map((m) => m[1])
   .concat((b.reply_markup?.inline_keyboard || b.reply_markup?.keyboard || []).flat().map((x) => x?.icon_custom_emoji_id).filter(Boolean));
-function dropIds(ids) {
-  const bad = new Set(ids);
-  for (const k of Object.keys(emojiMap)) if (bad.has(emojiMap[k])) delete emojiMap[k];
-  emojiRe = null;
-  decorPool = decorPool.filter((x) => !bad.has(x));
-  try { onBadEmoji([...bad]); } catch {}
-}
 const emojiErr = (e) => /emoji|ENTITY|entit|icon|premium|DOCUMENT_INVALID|sticker/i.test(e.message) && !/not modified|not found|chat not found|blocked|too long|message to edit|can't parse entities/i.test(e.message);
 // a refused premium emoji is only skipped for a while — NEVER deleted from the owner's collection
 const paused = new Map(); // id → until
