@@ -1741,6 +1741,7 @@ const pbOffers = new Map();
 const smsDrafts = new Map();
 const contentButtons = () => [
   [{ text: '📦 ফাইল বানাও', callback_data: 'ct:make', style: 'success' }, { text: '📋 তালিকা', callback_data: 'ct:list', style: 'primary' }],
+  ...(content.failedCount() ? [[{ text: `🔄 ${content.failedCount()}টা আবার চেষ্টা`, callback_data: 'ct:retry', style: 'success' }]] : []),
   [{ text: '⏹ জমানো বন্ধ', callback_data: 'ct:off', style: 'primary' }, { text: '🗑 সব মুছুন', callback_data: 'ct:clear', style: 'danger' }],
 ];
 async function checkTrx(raw, { replyTo } = {}) {
@@ -2141,6 +2142,7 @@ async function onTelegramUpdate(u) {
     if (kind === 'ct') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const chatId = q.message.chat.id;
+      if (ref === 'retry') { const n = content.retryFailed(); return tg.answerCallback(q.id, n ? `🔄 ${n}টা আবার নামানো হচ্ছে` : 'কিছু বাকি নেই'); }
       if (ref === 'list') { await tg.answerCallback(q.id); return tg.sendMessage(content.listText(), { chatId, buttons: contentButtons() }); }
       if (ref === 'off') { content.setOn(false); await tg.answerCallback(q.id, 'বন্ধ'); return tg.sendMessage(`⏹ কনটেন্ট জমানো বন্ধ। জমা থাকা ${content.count()}টা রাখা আছে — আবার 🎬 চাপলে চালু হবে।`, { chatId, keyboard: menuKeyboard }); }
       if (ref === 'clear') { await tg.answerCallback(q.id); return tg.sendMessage(`🗑 জমা থাকা <b>${content.count()}টা</b> সব মুছে ফেলব?`, { chatId, buttons: [[{ text: '🗑 হ্যাঁ, মুছুন', callback_data: 'ct:clear2', style: 'danger' }, { text: '❌ না', callback_data: 'ct:no', style: 'primary' }]] }); }
@@ -2290,6 +2292,7 @@ ${fmt.LINE}
   }
   if (inContent) {
     if (msg.from && !isAdmin(msg.from)) return;
+    if (/^\/keycheck\b/.test(msg.text || '')) { const k = content.keyCheck(); return tg.sendMessage(`🔑 TG_API_ID: ${k.id ? `${k.id} অঙ্ক` : '❌ নেই'}\n🔑 TG_API_HASH: ${k.hash ? `${k.hash} অক্ষর ${k.hash === 32 ? '✅' : '❌ (৩২ হওয়ার কথা)'}` : '❌ নেই'}`, { chatId: msg.chat.id }); }
     if (/^\/(content|menu|start|list)\b/.test(msg.text || '')) return tg.sendMessage(content.listText(), { chatId: msg.chat.id, buttons: contentButtons() });
     const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
     if (media || (msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from))) {

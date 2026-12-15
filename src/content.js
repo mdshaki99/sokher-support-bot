@@ -21,8 +21,8 @@ const KEEP_DAYS = 3;
 // The bot's own data disk (/var/data) is never touched, so the chat bot can't run out of space.
 const DIR = process.env.CONTENT_DIR || path.join(os.tmpdir(), 'sokher-content');
 const CAP = Number(process.env.CONTENT_CAP_MB || 1200) * MB;
-const API_ID = Number(process.env.TG_API_ID || 0);
-const API_HASH = process.env.TG_API_HASH || '';
+const API_ID = Number(String(process.env.TG_API_ID || '').replace(/\D/g, '') || 0);
+const API_HASH = String(process.env.TG_API_HASH || '').replace(/[^0-9a-f]/gi, '').toLowerCase();
 export const bigReady = () => Boolean(API_ID && API_HASH);
 
 const st = () => {
@@ -86,6 +86,17 @@ function ackText(it, extra = '') {
 }
 const showAck = (it, extra) => it.ackId && tg.editMessage(it.ackId, ackText(it, extra), undefined, it.chatId).catch(() => {});
 
+/** failed items → try again (e.g. after fixing the API keys) */
+export function retryFailed() {
+  let n = 0;
+  for (const it of st().items) if (it.status === 'err') { it.status = 'wait'; it.err = ''; it.file = undefined; queue.push(it.n); n++; showAck(it); }
+  store.save(); if (n) pump();
+  return n;
+}
+export const failedCount = () => st().items.filter((x) => x.status === 'err').length;
+export function keyCheck() {
+  return { id: String(API_ID).length, hash: API_HASH.length };
+}
 export function renameByReply(replyId, text) {
   const it = st().items.find((x) => x.ackId === replyId);
   if (!it || !clean(text)) return null;
@@ -104,7 +115,11 @@ async function pump() {
     while (queue.length) {
       const it = st().items.find((x) => x.n === queue[0]);
       if (it && it.status === 'wait') {
-        try { await fetchItem(it); it.status = 'ok'; } catch (e) { it.status = 'err'; it.err = e.message.slice(0, 200); console.error('[content]', e.message); }
+        try { await fetchItem(it); it.status = 'ok'; } catch (e) {
+          it.status = 'err';
+          it.err = /API_ID_INVALID|API_ID_PUBLISHED/.test(e.message) ? 'Render-এ TG_API_ID / TG_API_HASH ভুল বসেছে — ঠিক করে 🔄 আবার চেষ্টা চাপুন' : e.message.slice(0, 200);
+          console.error('[content]', e.message);
+        }
         store.save(); showAck(it);
       }
       queue.shift();
