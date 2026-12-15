@@ -1830,21 +1830,26 @@ async function ensureEmojiLabels() {
     for (let i = 0; i < ids.length; i += 100) {
       const st = await tg.call('getCustomEmojiStickers', { custom_emoji_ids: ids.slice(i, i + 100) }).catch(() => []);
       const imgs = [];
-      for (const sk of st) {
+      const one = async (sk) => {
         if (sk.emoji) meta.emojiAlt[sk.custom_emoji_id] = sk.emoji;
         const fid = sk.thumbnail?.file_id || (!sk.is_animated && !sk.is_video ? sk.file_id : null);
-        if (!fid) { meta.emojiLabels[sk.custom_emoji_id] = '-'; continue; }
+        if (!fid) { meta.emojiLabels[sk.custom_emoji_id] = '-'; return; }
         try {
-          const buf = await kb.downloadTelegramFile(fid);
+          const buf = await Promise.race([kb.downloadTelegramFile(fid), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 15000))]);
           const mime = buf[0] === 0xff ? 'image/jpeg' : buf.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : buf[0] === 0x89 ? 'image/png' : null;
           if (mime) imgs.push({ id: sk.custom_emoji_id, b64: buf.toString('base64'), mime });
           else meta.emojiLabels[sk.custom_emoji_id] = '-';
         } catch { /* try again next time */ }
-      }
-      for (let k = 0; k < imgs.length; k += 20) {
-        const part = imgs.slice(k, k + 20);
-        const got = await labelEmojis(part).catch((e) => { console.error('[emoji labels]', e.message); return []; });
-        for (const g of got) if (part[g.i] && g.label) meta.emojiLabels[part[g.i].id] = String(g.label).slice(0, 40);
+      };
+      for (let k = 0; k < st.length; k += 10) await Promise.all(st.slice(k, k + 10).map(one));
+      const parts = [];
+      for (let k = 0; k < imgs.length; k += 20) parts.push(imgs.slice(k, k + 20));
+      for (let k = 0; k < parts.length; k += 3) {
+        await Promise.all(parts.slice(k, k + 3).map(async (part) => {
+          const got = await labelEmojis(part).catch((e) => { console.error('[emoji labels]', e.message); return []; });
+          for (const g of got) if (part[g.i] && g.label) meta.emojiLabels[part[g.i].id] = String(g.label).slice(0, 40);
+        }));
+        store.save();
       }
       store.save();
     }
@@ -1858,7 +1863,10 @@ async function makePost(chatId, text, wish = '', id = null) {
     const post = postRows(text);
     if (!post.title) throw new Error('লেখা পাইনি');
     const map = store.meta().emojiMap || {};
-    await ensureEmojiLabels().catch(() => {});
+    const lab = store.meta().emojiLabels || {};
+    const unseen = [...new Set(Object.values(map))].filter((x) => !lab[x]).length;
+    if (unseen > 5) await tg.editMessage(wait.message_id, `🎨 পোস্ট সাজাচ্ছি… <i>(প্রথমবার ${unseen}টা প্রিমিয়াম ইমোজির ছবি দেখে নিচ্ছি — একটু সময় লাগবে)</i>`, undefined, chatId).catch(() => {});
+    await Promise.race([ensureEmojiLabels().catch(() => {}), new Promise((r) => setTimeout(r, 20000))]);
     const labels = store.meta().emojiLabels || {};
     // every premium emoji the owner gave (named ones + the decoration collection), each with what its picture shows
     const alt = store.meta().emojiAlt || {};
