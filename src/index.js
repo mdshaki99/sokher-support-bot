@@ -1792,14 +1792,12 @@ function postRows(text) {
 function postHtml(post, e) {
   const esc = tg.esc;
   const map = store.meta().emojiMap || {};
-  const pool = store.meta().emojiDecor || [];
   const one = (x) => (String(x || '').match(/\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/u) || [''])[0];
   // always premium: the same emoji from the owner's collection, else one from the decoration collection
   const prem = (em, seed) => {
     const id = map[em] || map[String(em).replace(/️/g, '')];
     if (id) return `<tg-emoji emoji-id="${id}">${em}</tg-emoji>`;
-    if (pool.length) { let h = 7; for (const ch of String(seed)) h = (h * 31 + ch.codePointAt(0)) >>> 0; return `<tg-emoji emoji-id="${pool[h % pool.length]}">${em || '✨'}</tg-emoji>`; }
-    return em || '🔹';
+    return em || '🔹'; // no matching premium → the fitting normal emoji (never a random premium)
   };
   const link = (t) => esc(t).replace(/((?:https?:\/\/|www\.)[^\s<]+|\b[\w-]+\.(?:com|net|org|bd|xyz|shop)\b)/gi, (u) => `<a href="${/^https?:/i.test(u) ? u : `https://${u.replace(/^www\./i, 'www.')}`}">${u}</a>`)
     .replace(/(^|\s)(@[A-Za-z]\w{3,})/g, '$1$2');
@@ -1877,8 +1875,8 @@ async function makePost(chatId, text, wish = '', id = null) {
     const e = await designPost([post.title, ...post.items.map((r) => r.text)], wish, available);
     // a picked number → that exact premium emoji
     for (const x of e?.items || []) {
-      const a = available[Number(x.pick)]; if (a) { x.emoji = a.ch; x.id = a.id; }
-      const b = available[Number(x.end_pick)]; if (b) { x.end = b.ch; x.endId = b.id; }
+      const a = x.pick !== undefined && x.pick !== null && x.pick !== '' ? available[Number(x.pick)] : null; if (a) { x.emoji = a.ch; x.id = a.id; }
+      const b = x.end_pick !== undefined && x.end_pick !== null && x.end_pick !== "" ? available[Number(x.end_pick)] : null; if (b) { x.end = b.ch; x.endId = b.id; }
     }
     const html = postHtml(post, e);
     // which perfect emoji are missing from the premium collection?

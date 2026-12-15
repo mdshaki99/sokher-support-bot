@@ -55,7 +55,7 @@ export function premium(html) {
   const seed = out.slice(0, 80);
   let k = 0;
   return out.replace(/\u2066/g, '')
-    .replace(keepMeaning ? /(?!)/g : LINE_EMOJI, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
+    .replace(/(?!)/g /* no random premium for unmatched emoji — premium only when it matches, else the normal one */, (all, nl, pre, em) => `${nl}${pre}<tg-emoji emoji-id="${decorPool[hash(em) % decorPool.length]}">${em}</tg-emoji>`)
     .replace(/\u2063/g, () => `${decorRow(seed + 't' + k++)}\n\n`)   // a little air under the top row
     .replace(/\u2064/g, () => `\n\n${decorRow(seed + 'b' + k++)}`);
 }

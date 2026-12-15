@@ -410,8 +410,8 @@ export async function designPost(lines, wish = '', available = []) {
               type: 'object',
               properties: {
                 n: { type: 'integer', description: 'line number as given' },
-                pick: { type: 'integer', description: 'number (#) of the chosen premium emoji from the list, by what its PICTURE shows' },
-                emoji: { type: 'string', description: 'ONE emoji (only when no list is given)' },
+                pick: { type: 'integer', description: 'number (#) of a premium emoji from the list ONLY if its PICTURE really fits this line; leave out if none fits' },
+                emoji: { type: 'string', description: 'the best fitting normal emoji for this line (always give it; used when no premium one fits)' },
                 end_pick: { type: 'integer', description: 'optional: # of a premium emoji for the END of the line, only where it really fits; mostly leave out' },
                 ideal: { type: 'string', description: 'the perfect emoji for this line if it is NOT in the allowed list, else empty' },
                 bold: { type: 'boolean', description: 'true for the 1-3 most important lines (offer, price, warning)' },
@@ -425,7 +425,7 @@ export async function designPost(lines, wish = '', available = []) {
     }],
     tool_choice: { type: 'tool', name: 'emojis' },
     messages: [{ role: 'user', content: `টেলিগ্রাম পোস্টের প্রতিটা নম্বরওয়ালা লাইনের জন্য একটা করে ইমোজি দাও (n = সেই লাইনের নম্বর, ১ নম্বর শিরোনাম)। লাইনে যে জিনিসের কথা আছে ঠিক সেটার ইমোজি — যেমন ডায়মন্ড→💎, ডলার→💵, টাকা/দাম→💰, বাংলাদেশ→🇧🇩, অফার/Mystery Box→🎁, প্রাইজ→🏆, ভাগ্য→🍀, Weekly/মেম্বারশিপ→📅, দ্রুত→⚡, নির্ভরযোগ্য→🛡, ওয়েবসাইট/ভিজিট→🌐, পেমেন্ট→💳, চিন্তা→😟, আনন্দ→🥳, গেম→🎮।
-${available.length ? `⚠️ শুধু এই তালিকা থেকে বাছবে — এগুলো মালিকের প্রিমিয়াম ইমোজি, প্রতিটার পাশে লেখা আছে ছবিতে আসলে কী দেখায়। ছবির অর্থ দেখে মিলাবে (pick = #নম্বর), কিবোর্ড ইমোজি দেখে না। যেমন TikTok/ভিডিও→TikTok logo, আপডেট/নতুন→new/update badge, ডায়মন্ড→diamond।\n${available.map((a, i) => `#${i} ${a.ch} = ${a.label || '?'}`).join('\n')}\nঠিকটা না থাকলে সবচেয়ে কাছাকাছিটা দেবে, আর ideal-এ যেটা হলে পারফেক্ট হতো সেই সাধারণ ইমোজি লিখবে।` : ''}
+${available.length ? `⚠️ শুধু এই তালিকা থেকে বাছবে — এগুলো মালিকের প্রিমিয়াম ইমোজি, প্রতিটার পাশে লেখা আছে ছবিতে আসলে কী দেখায়। ছবির অর্থ দেখে মিলাবে (pick = #নম্বর), কিবোর্ড ইমোজি দেখে না। যেমন TikTok/ভিডিও→TikTok logo, আপডেট/নতুন→new/update badge, ডায়মন্ড→diamond।\n${available.map((a, i) => `#${i} ${a.ch} = ${a.label || '?'}`).join('\n')}\nআগে তালিকায় মিল খুঁজবে। সত্যিই মিলে গেলে তবেই pick দেবে। জোর করে ভুল/অমিল প্রিমিয়াম দেবে না — মিল না পেলে pick বাদ দেবে, তখন emoji-তে মিল থাকা সুন্দর সাধারণ ইমোজি বসবে, আর ideal-এ সেটাই লিখবে।` : ''}
 একই ইমোজি পরপর দুই লাইনে না দেওয়ার চেষ্টা করবে।${wish ? `\nমালিকের অনুরোধ: ${wish}` : ''}
 
 ${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}` }],
