@@ -3124,7 +3124,20 @@ async function remindOpenReports() {
     // first reminder after 30 min, then every 2 hours
     if ((age > 30 * MIN && !last) || (last && now - last > 2 * HOUR)) {
       store.updateTicket(t.ref, { remindedAt: now });
-      await tg.sendMessage(`⏰ <b>${t.ref}</b> · ${tg.esc(t.name || '')} — ${Math.round(age / MIN)} মিনিট ধরে খোলা${t.claimedBy ? ` (দেখছেন ${tg.esc(t.claimedBy)})` : ''}`, { replyTo: t.tgMainId }).catch(() => {});
+      const head = `⏰ <b>${t.ref}</b> · ${tg.esc(t.name || '')} — ${Math.round(age / MIN)} মিনিট ধরে খোলা${t.claimedBy ? ` (দেখছেন ${tg.esc(t.claimedBy)})` : ''}`;
+      const logChat = inboxChat();
+      if (!logChat) { await tg.sendMessage(head, { replyTo: t.tgMainId }).catch(() => {}); continue; }
+      // 📥 reminders live in the LOG group: full details + the solution buttons, the old reminder of this report removed
+      const rm = t.remindMsg;
+      if (rm?.chat) for (const id of [].concat(rm.ids || [])) await tg.call('deleteMessage', { chat_id: rm.chat, message_id: id }).catch(() => {});
+      const ids = [];
+      const m1 = await tg.sendMessage(`${head}\n\n${reportText(t)}`, { chatId: logChat, buttons: reportButtons(t) }).catch(() => null);
+      if (m1?.message_id) ids.push(m1.message_id);
+      if (t.suggest) {
+        const m2 = await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${t.ref}</b>`, [t.suggest.title, t.suggest.why || '']), { chatId: logChat, replyTo: m1?.message_id, buttons: suggestButtons(t, t.suggest) }).catch(() => null);
+        if (m2?.message_id) ids.push(m2.message_id);
+      }
+      store.updateTicket(t.ref, { remindMsg: { chat: logChat, ids } });
     }
   }
 }
@@ -3223,7 +3236,7 @@ async function alertStuckOrders() {
   const list = await stuckOrders();
   if (!list) return;
   const meta = store.meta();
-  if (meta.stuckMsgId) { await tg.call('deleteMessage', { chat_id: config.tg.chatId, message_id: meta.stuckMsgId }).catch(() => {}); meta.stuckMsgId = null; store.save(); }
+  if (meta.stuckMsgId) { await tg.call('deleteMessage', { chat_id: meta.stuckChat || config.tg.chatId, message_id: meta.stuckMsgId }).catch(() => {}); meta.stuckMsgId = null; store.save(); }
   if (!list.length) return;
   list.sort((a, b) => a.since - b.since);
   const text = stuckOrdersText(list);
@@ -3233,8 +3246,9 @@ async function alertStuckOrders() {
     { text: '🔄 Retry', callback_data: `rb:-:${o.id}` },
   ]);
   if (list.length > 10) buttons.push([{ text: `📄 সবগুলো ফাইলে দেখুন (${list.length})`, callback_data: 'sf' }]);
-  const m = await tg.sendMessage(text, { buttons }).catch(() => null);
-  if (m?.message_id) { meta.stuckMsgId = m.message_id; store.save(); }
+  const chat = inboxChat() || config.tg.chatId; // 📥 the LOG group when there is one
+  const m = await tg.sendMessage(text, { buttons, chatId: chat }).catch(() => null);
+  if (m?.message_id) { meta.stuckMsgId = m.message_id; meta.stuckChat = chat; store.save(); }
 }
 
 // Every minute: daily summary 11:55 PM, backup 11:58 PM (Dhaka), reminders, stuck orders every 10 min
