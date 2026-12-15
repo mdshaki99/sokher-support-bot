@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -16,7 +17,10 @@ import * as store from './store.js';
 const MB = 1024 * 1024;
 const BOT_LIMIT = 19.5 * MB;
 const KEEP_DAYS = 3;
-const DIR = process.env.CONTENT_DIR || path.join(path.dirname(process.env.DATA_FILE || './data/db.json'), 'content');
+// Render's free temporary space (/tmp, ~2 GB; going over it restarts the service) → we stay far below.
+// The bot's own data disk (/var/data) is never touched, so the chat bot can't run out of space.
+const DIR = process.env.CONTENT_DIR || path.join(os.tmpdir(), 'sokher-content');
+const CAP = Number(process.env.CONTENT_CAP_MB || 1200) * MB;
 const API_ID = Number(process.env.TG_API_ID || 0);
 const API_HASH = process.env.TG_API_HASH || '';
 export const bigReady = () => Boolean(API_ID && API_HASH);
@@ -110,22 +114,31 @@ async function pump() {
 const idle = () => (busy || queue.length ? new Promise((r) => doneWaiters.push(r)) : Promise.resolve());
 /** after a restart: anything not finished goes back in the queue (file ids stay valid) */
 export function resume() {
-  for (const it of st().items) if (it.status === 'wait' || it.status === 'dl') { it.status = 'wait'; queue.push(it.n); }
+  for (const it of st().items) {
+    const lost = it.status === 'ok' && (!it.file || !fs.existsSync(it.file));
+    if (it.status === 'wait' || it.status === 'dl' || lost) { it.status = 'wait'; it.file = undefined; queue.push(it.n); }
+  }
+  st().bundles = st().bundles.filter((b) => fs.existsSync(b.file)); store.save();
   if (queue.length) pump();
   setInterval(cleanup, 60 * 60 * 1000).unref?.();
   cleanup();
 }
 
-async function freeBytes() {
-  try { const s = await fsp.statfs(DIR); return s.bavail * s.bsize; } catch { return Infinity; }
+async function usedBytes() {
+  let n = 0;
+  for (const f of await fsp.readdir(DIR).catch(() => [])) n += (await fsp.stat(path.join(DIR, f)).catch(() => null))?.size || 0;
+  return n;
 }
+/** our own budget (not the disk's free space): what is left of CAP */
+async function freeBytes() { return Math.max(0, CAP - (await usedBytes())); }
 async function fetchItem(it) {
   await fsp.mkdir(DIR, { recursive: true });
   const base = path.join(DIR, `i${it.n}-${Date.now().toString(36)}`);
   if (it.kind === 'text') { it.file = `${base}.txt`; await fsp.writeFile(it.file, it.text); it.outSize = Buffer.byteLength(it.text); return; }
   const free = await freeBytes();
-  if (it.size && free < it.size * 2.2 + 50 * MB) throw new Error(`সার্ভারে জায়গা নেই (খালি ${mb(free)}, লাগবে ~${mb(it.size * 2.2)}) — Render-এ Disk বাড়ান`);
+  if (it.size && free < it.size * 1.6 + 20 * MB) throw new Error(`জায়গা ভরে গেছে (খালি ${mb(free)}) — আগে 📦 ফাইল বানিয়ে নিন, তারপর বাকিগুলো পাঠান`);
   it.status = 'dl'; store.save();
+  it.origExt ||= it.ext; it.ext = it.origExt; it.squeezed = undefined; // (again after a restart)
   const raw = `${base}.${it.ext}`;
   if (it.size <= BOT_LIMIT) await botDownload(it.fileId, raw);
   else await bigDownload(it, raw);
@@ -232,12 +245,12 @@ async function squeeze(it, base) {
   const heavy = short > 1080 || p.kbps > 6000 || !/h264|hevc/.test(p.codec) || !/^(mp4|mov|m4v)$/.test(it.ext);
   if (!heavy) return;
   const free = await freeBytes();
-  if (free < it.outSize * 1.2 + 50 * MB) return; // no room to squeeze → keep the original
+  if (free < it.outSize * 1.2 + 20 * MB) return; // no room to squeeze → keep the original
   showAck(it, 'হালকা কম্প্রেস হচ্ছে…');
   const out = `${base}-s.mp4`;
   const vf = "scale='if(gt(iw,ih),-2,min(1080,iw))':'if(gt(iw,ih),min(1080,ih),-2)'";
   const { code, err } = await run(await ffmpegBin(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', it.file, '-map', '0:v:0', '-map', '0:a:0?',
-    '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-x264-params', 'rc-lookahead=20', '-threads', '2', '-pix_fmt', 'yuv420p',
+    '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-x264-params', 'rc-lookahead=20', '-threads', '1', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out]);
   const size = (await fsp.stat(out).catch(() => null))?.size || 0;
   const mustConvert = !/^(mp4|mov|m4v)$/.test(it.ext);
@@ -272,8 +285,8 @@ export async function build(chatId, base) {
     const ok = s.items.filter((x) => x.status === 'ok' && x.file);
     if (!ok.length) throw new Error('ফাইলে দেওয়ার মতো কিছু নেই');
     const total = ok.reduce((a, x) => a + (x.outSize || 0), 0);
-    const free = await freeBytes();
-    if (free < total * 1.05 + 50 * MB) throw new Error(`সার্ভারে জায়গা কম (খালি ${mb(free)}, লাগবে ~${mb(total)}) — Render-এ Disk বাড়ান`);
+    const biggest = Math.max(...ok.map((x) => x.outSize || 0));
+    if (await freeBytes() < biggest + 20 * MB) throw new Error('জায়গা কম — কিছু ফাইল কমিয়ে আবার চেষ্টা করুন');
     const stamp = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
     const zipName = `Content_${stamp}.zip`;
     const zipPath = path.join(DIR, `${crypto.randomBytes(6).toString('hex')}-${zipName}`);
@@ -282,11 +295,14 @@ export async function build(chatId, base) {
     const a = new ZipArchive({ store: true, forceZip64: total > 3.5 * 1024 * MB });
     const closed = new Promise((res, rej) => { out.on('close', res); a.on('error', rej); out.on('error', rej); });
     a.pipe(out);
+    const partOf = new Map();
+    a.on('entry', (e) => { const f = partOf.get(e.name); if (f) fsp.rm(f, { force: true }).catch(() => {}); });
     const used = new Set();
     for (const x of ok) {
       let nm = `${pad(x.n)} - ${x.name}`;
       while (used.has(nm.toLowerCase())) nm += '_';
       used.add(nm.toLowerCase());
+      partOf.set(`${nm}.${x.ext}`, x.file);
       a.file(x.file, { name: `${nm}.${x.ext}` });
       if (x.caption && x.kind !== 'text') a.append(x.caption, { name: `${nm}.txt` });
     }
@@ -309,7 +325,7 @@ export async function deliver(b, chatId, nearMsgId, caption) {
   if (b.size <= 49 * MB) {
     const fd = new FormData();
     fd.append('chat_id', chatId);
-    fd.append('document', new Blob([await fsp.readFile(b.file)], { type: 'application/zip' }), b.name);
+    fd.append('document', await fs.openAsBlob(b.file, { type: 'application/zip' }), b.name);
     fd.append('caption', caption); fd.append('parse_mode', 'HTML');
     await tg.call('sendDocument', fd);
     return true;
@@ -325,9 +341,14 @@ export async function deliver(b, chatId, nearMsgId, caption) {
   return true;
 }
 
+/** the zip is in Telegram now → free the space at once */
+export async function done(b) {
+  await fsp.rm(b.file, { force: true }).catch(() => {});
+  const s = st(); s.bundles = s.bundles.filter((x) => x.token !== b.token); store.save();
+}
 export function bundle(token) {
   const b = st().bundles.find((x) => x.token === token);
-  return b && Date.now() - b.at < KEEP_DAYS * 86400e3 ? b : null;
+  return b && Date.now() - b.at < KEEP_DAYS * 86400e3 && fs.existsSync(b.file) ? b : null;
 }
 
 export async function clearAll() {

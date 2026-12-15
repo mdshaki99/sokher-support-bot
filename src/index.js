@@ -2159,9 +2159,10 @@ async function onTelegramUpdate(u) {
           const base = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
           const link = `${base}/c/${b.token}/${encodeURIComponent(b.name)}`;
           const cap = `📦 <b>${tg.esc(b.name)}</b>\n${b.count}টা ফাইল · ${content.mb(b.size)}`;
-          await tg.sendMessage(`✅ <b>ফাইল তৈরি হয়েছে</b>\n\n📦 ${tg.esc(b.name)}\n🗂 ${b.count}টা ফাইল · ${content.mb(b.size)}\n\n⬇️ ডাউনলোড লিংক (৩ দিন থাকবে):\n${tg.esc(link)}\n\n<i>টেলিগ্রামেও ফাইলটা পাঠাচ্ছি…</i>`, { chatId, replyTo: q.message.message_id });
+          await tg.sendMessage(`✅ <b>ফাইল তৈরি হয়েছে</b>\n\n📦 ${tg.esc(b.name)}\n🗂 ${b.count}টা ফাইল · ${content.mb(b.size)}\n\n<i>টেলিগ্রামে ফাইলটা পাঠাচ্ছি… (না এলে এই লিংক: ${tg.esc(link)})</i>`, { chatId, replyTo: q.message.message_id });
           const sent = await content.deliver(b, chatId, q.message.message_id, cap).catch((e) => { console.error('[content deliver]', e.message); return false; });
-          if (!sent) await tg.sendMessage('ℹ️ ফাইলটা টেলিগ্রামে পাঠানো গেল না — উপরের লিংক থেকে নামিয়ে নিন।', { chatId });
+          if (sent) await content.done(b); // in Telegram now → free the server space
+          else await tg.sendMessage('ℹ️ ফাইলটা টেলিগ্রামে পাঠানো গেল না — উপরের লিংক থেকে নামিয়ে নিন (সার্ভার রিস্টার্ট হলে লিংক থাকবে না)।', { chatId });
         } catch (e) { await tg.sendMessage(`❌ ফাইল বানানো যায়নি: ${tg.esc(e.message)}`, { chatId, replyTo: q.message.message_id }); }
         return;
       }
