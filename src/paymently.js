@@ -903,12 +903,23 @@ export function infoDebug(trxRaw) {
 
 // ---- Missing SMS: exact copies of real bKash / Nagad "received" SMS (the owner gave real samples) ----
 const money = (n, comma) => { const v = Number(n).toFixed(2); return comma ? v.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : v; };
-const dmy = (d) => { const p = (x) => String(x).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+// Dhaka time (the server runs in UTC)
+const dmy = (d0) => { const d = new Date(new Date(d0).getTime() + 6 * 3600e3); const p = (x) => String(x).padStart(2, '0'); return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`; };
 export function smsText(kind, { amount, number, trx, balance, at }) {
-  const when = typeof at === 'string' ? at : dmy(at || new Date());
+  const when = typeof at === 'string' ? at : dmy(at || Date.now());
   if (kind === 'bkash') return `You have received Tk ${money(amount, true)} from ${number}. Fee Tk 0.00. Balance Tk ${money(balance, true)}. TrxID ${trx} at ${when}`;
   if (kind === 'nagad') return `Money Received.\nAmount: Tk ${money(amount, false)}\nSender: ${number}\nRef: N/A\nTxnID: ${trx}\nBalance: Tk ${money(balance, false)}\n${when}`;
-  throw new Error('শুধু bkash / nagad');
+  if (kind === 'rocket') return `Tk${money(amount, true)} received from Ac./Card:${rocketMask(number)} Fee: Tk.00 A/C Balance: Tk${money(balance, true)} TxnId: ${trx} Date:${typeof at === 'string' ? at : rocketDate(at || new Date())}.`;
+  throw new Error('শুধু bkash / nagad / rocket');
+}
+export const rocketMask = (n) => { const d = String(n || '').replace(/\D/g, '').replace(/^(?:88)?(?=01)/, ''); return /\*/.test(String(n)) ? String(n) : `${d.slice(0, 3)}****${d.slice(-4)}`; };
+// "16-DEC-26 12:40:22 pm" (Dhaka time)
+export function rocketDate(at) {
+  const d = new Date(new Date(at).getTime() + 6 * 3600e3);
+  const M = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][d.getUTCMonth()];
+  const h = d.getUTCHours(); const h12 = h % 12 || 12;
+  const p2 = (x) => String(x).padStart(2, '0');
+  return `${p2(d.getUTCDate())}-${M}-${String(d.getUTCFullYear()).slice(2)} ${p2(h12)}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} ${h < 12 ? 'am' : 'pm'}`;
 }
 // read the values back out of a real SMS (to rebuild it and compare)
 export function smsParse(kind, msg) {
@@ -917,6 +928,10 @@ export function smsParse(kind, msg) {
   if (kind === 'bkash') {
     const r = m.match(/received Tk ([\d,.]+) from (\d+)\. Fee Tk [\d,.]+\. Balance Tk ([\d,.]+)\. TrxID (\w+) at (\d\d\/\d\d\/\d{4} \d\d:\d\d)/);
     return r && { amount: num(r[1]), number: r[2], balance: num(r[3]), trx: r[4], at: r[5] };
+  }
+  if (kind === 'rocket') {
+    const q = m.match(/Tk([\d,.]+) received from Ac\.\/Card:(\S+) Fee: Tk\.00 A\/C Balance: Tk([\d,.]+) TxnId: (\w+) Date:(\d\d-[A-Z]{3}-\d\d \d\d:\d\d:\d\d [ap]m)\./);
+    return q && { amount: num(q[1]), number: q[2], balance: num(q[3]), trx: q[4], at: q[5] };
   }
   const r = m.match(/Amount: Tk ([\d,.]+)\s+Sender: (\d+)\s+Ref: [^\n]*\s+TxnID: (\w+)\s+Balance: Tk ([\d,.]+)\s+(\d\d\/\d\d\/\d{4} \d\d:\d\d)/);
   return r && { amount: num(r[1]), number: r[2], trx: r[3], balance: num(r[4]), at: r[5] };
@@ -965,7 +980,7 @@ export async function createSms({ kind, number, amount, trx, balance, at }) {
     if (before.found) return { ok: false, exists: true, error: 'এই TrxID আগে থেকেই Paymently-তে আছে — নতুন করে বানানো হয়নি' };
     const message = smsText(kind, { amount, number, trx, balance, at });
     const device = lastDevice || process.env.PAYMENTLY_DEVICE || '9018661872';
-    const r = await panelPost({ action: 'sms-data-create', device, entry_type: 'automatic', currency: 'BDT', sender_key: kind, status: 'approved', message, type: 'Personal', amount: Number(amount).toFixed(2), phone_number: number, transaction_id: trx });
+    const r = await panelPost({ action: 'sms-data-create', device, entry_type: 'automatic', currency: 'BDT', sender_key: kind, status: 'approved', message, type: 'Personal', amount: Number(amount).toFixed(2), phone_number: kind === 'rocket' ? rocketMask(number) : number, transaction_id: trx });
     if (r.j && String(r.j.status) === 'false') return { ok: false, error: `Paymently রাজি হয়নি: ${String(r.j.message || '').slice(0, 150)}` };
     // read it back: did Paymently store the right TrxID / amount?
     const after = await lookupNow(trx).catch((e) => ({ ok: false, error: e.message }));
