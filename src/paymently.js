@@ -997,6 +997,24 @@ export function qrParse(msg) {
   return { amount: Number(m[1].replace(/,/g, '')), head: m[2], tail: m[3], txn: tx, at };
 }
 
+// a list row: "Infinix X688B | Rocket | Personal | 013****6530 | 7285395213 | BDT 156.00 | BDT 6291.00 | approved | Dec 16 02:01 PM | …"
+export function qrFields(texts) {
+  const t = texts.map((x) => String(x).trim()).filter(Boolean);
+  const ph = t.map((x) => x.match(/^(\d{2,4})\*+(\d{3,4})$/)).find(Boolean);
+  if (!ph || !t.some((x) => /^rocket$/i.test(x))) return null;
+  const amt = t.map((x) => x.match(/^(?:BDT|Tk\.?)\s*([\d,]+(?:\.\d+)?)$/i)).find(Boolean);
+  const txn = t.find((x) => /^\d{8,14}$/.test(x) && !/^01\d{9}$/.test(x)) || '';
+  const dm = t.map((x) => x.match(/^([A-Za-z]{3})\s+(\d{1,2})(?:,?\s*(\d{4}))?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i)).find(Boolean);
+  let at = 0;
+  if (dm) {
+    let h = Number(dm[4]) % 12; if (/pm/i.test(dm[7] || '')) h += 12; if (!dm[7]) h = Number(dm[4]);
+    let y = Number(dm[3]) || new Date(Date.now() + 6 * 3600e3).getUTCFullYear();
+    at = Date.UTC(y, MON[dm[1].toUpperCase()] ?? 0, Number(dm[2]), h, Number(dm[5]), Number(dm[6] || 0)) - 6 * 3600e3;
+    if (!dm[3] && at > Date.now() + 86400e3) at = Date.UTC(y - 1, MON[dm[1].toUpperCase()] ?? 0, Number(dm[2]), h, Number(dm[5])) - 6 * 3600e3;
+  }
+  return { amount: amt ? Number(amt[1].replace(/,/g, '')) : 0, head: ph[1], tail: ph[2], txn, at };
+}
+
 async function rawList(term) {
   // learn the panel's own search (Stored Data → All → search box) by searching this very term once
   if (!recipe) await searchViaRoot(term).catch(() => {});
@@ -1041,7 +1059,7 @@ export async function findQr(phoneRaw, amount = 0) {
             const texts = allStrings(row).map((x) => strip(x));
             if (!sample && texts.some((x) => x.includes(d.slice(-4)))) sample = texts.filter((x) => x && x.length < 400).join(' | ').slice(0, 400);
             const msg = texts.find((x) => /received from\s*Ac/i.test(x));
-            const p = qrParse(msg);
+            const p = qrParse(msg) || qrFields(texts);
             if (!p || p.tail !== d.slice(-p.tail.length) || !d.startsWith(p.head)) continue;
             const status = (texts.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x.trim())) || (typeof row === 'string' ? strip(row).match(/\b(used|approved|pending|rejected)\b/i)?.[1] : '') || '').toLowerCase();
             const key = p.txn || msg;
