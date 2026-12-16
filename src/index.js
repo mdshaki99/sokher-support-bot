@@ -1057,7 +1057,7 @@ async function watchTick() {
     await tg.sendMessage(`🔒 <b>লেট SMS এসেছে</b> · <code>${trx}</code>\nটাকা আগেই হাতে দেওয়া হয়েছিল, তাই Paymently-তে ${r.already ? 'আগেই Used ছিল' : '<b>Used</b> করে দিলাম'} — কেউ আর এটা দিয়ে টাকা নিতে পারবে না ✅`, { chatId: inboxChat() || undefined }).catch(() => {});
   }
 }
-setInterval(() => watchTick().catch((e) => console.error('[watch]', e.message)), 5 * 60 * 1000).unref?.();
+setInterval(() => watchTick().catch((e) => console.error("[watch]", e.message)), 60 * 1000).unref?.();
 
 // Save a confirmed balance change, read it back, log it, close the linked report → { ok, text, url }
 async function pmUsedNote(trx) {
