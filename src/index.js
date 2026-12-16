@@ -1033,11 +1033,37 @@ async function balanceConfirm(q, key, action) {
   return editMsg(out.text, out.url ? [[{ text: '🌐 প্যানেলে মিলিয়ে দেখুন', url: out.url }]] : undefined);
 }
 
+// 👀 late SMS guard: money already given by hand → when the SMS reaches Paymently later, mark it Used at once
+const WATCH_DAYS = 7;
+function watchTrx(trx, by = '') {
+  const id = String(trx || '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{6,20}$/.test(id)) return false;
+  const m = store.meta(); m.trxWatch ||= {};
+  if (!m.trxWatch[id]) { m.trxWatch[id] = { at: Date.now(), by }; store.save(); }
+  return true;
+}
+async function watchTick() {
+  const m = store.meta(); const w = m.trxWatch || {};
+  for (const [trx, x] of Object.entries(w)) {
+    if (Date.now() - x.at > WATCH_DAYS * 86400e3) {
+      delete w[trx]; store.save();
+      await tg.sendMessage(`⌛ <code>${trx}</code>: ${WATCH_DAYS} দিনেও SMS Paymently-তে আসেনি — নজর রাখা বন্ধ হলো।`, { chatId: inboxChat() || undefined }).catch(() => {});
+      continue;
+    }
+    const r = await paymently.markUsed(trx).catch((e) => ({ ok: false, error: e.message }));
+    if (r.notFound || !r.ok) continue;
+    delete w[trx]; store.save();
+    markTrxUsed(trx, { what: 'resolved', by: 'লেট SMS → Used', ref: '' });
+    await tg.sendMessage(`🔒 <b>লেট SMS এসেছে</b> · <code>${trx}</code>\nটাকা আগেই হাতে দেওয়া হয়েছিল, তাই Paymently-তে ${r.already ? 'আগেই Used ছিল' : '<b>Used</b> করে দিলাম'} — কেউ আর এটা দিয়ে টাকা নিতে পারবে না ✅`, { chatId: inboxChat() || undefined }).catch(() => {});
+  }
+}
+setInterval(() => watchTick().catch((e) => console.error('[watch]', e.message)), 5 * 60 * 1000).unref?.();
+
 // Save a confirmed balance change, read it back, log it, close the linked report → { ok, text, url }
 async function pmUsedNote(trx) {
   const m = await paymently.markUsed(trx).catch((e) => ({ ok: false, error: e.message }));
   if (m.ok) return m.already ? `🔒 Paymently: <code>${tg.esc(trx)}</code> আগেই Used ছিল` : `🔒 Paymently-তে <code>${tg.esc(trx)}</code> <b>Used</b> করা হয়েছে — আর কেউ এটা দিয়ে ভেরিফাই করতে পারবে না`;
-  if (m.notFound) return `ℹ️ Paymently-তে <code>${tg.esc(trx)}</code> নেই (EPS পেমেন্ট হলে ঠিক আছে)`;
+  if (m.notFound) { watchTrx(trx, 'auto'); return `ℹ️ Paymently-তে <code>${tg.esc(trx)}</code> এখনো নেই — 👀 ৭ দিন নজরে রাখছি, SMS এলেই নিজে Used করে দেব (EPS পেমেন্ট হলে চিন্তা নেই)`; }
   console.error('[pm used]', m.error, m.diag || '');
   return `⚠️ <b>Paymently-তে Used করা যায়নি:</b> ${tg.esc(m.error || '')}\n👉 এখনই Paymently-তে <code>${tg.esc(trx)}</code> হাতে Used করুন, অথবা লিখুন <code>/pmused ${tg.esc(trx)}</code>${m.diag ? `\n<i>${tg.esc(m.diag.slice(0, 300))}</i>` : ''}`;
 }
@@ -2890,6 +2916,25 @@ ${fmt.LINE}
     const out = await paymently.infoDebug(pmI[1]);
     await tg.editMessage(wait.message_id, '✅ নিচের পুরোটা কপি করে Claude-কে পাঠান।').catch(() => {});
     return sendChunks('<b>Paymently info:</b>', out);
+  }
+  // 👀 /watch TrxID — money given by hand, SMS not in Paymently yet → Used the moment it arrives
+  const wM = text.match(/^\/(?:watch|nojor|নজর)(?:@\w+)?\s*(.*)$/i);
+  if (wM) {
+    const ids = (wM[1].match(/[A-Za-z0-9]{6,20}/g) || []).map((x) => x.toUpperCase());
+    const w = store.meta().trxWatch || {};
+    if (!ids.length) {
+      const list = Object.entries(w);
+      return tg.sendMessage(list.length ? `👀 <b>নজরে আছে ${list.length}টা</b> (SMS এলেই Used হবে):\n${list.map(([k, x]) => `• <code>${k}</code> · ${Math.round((Date.now() - x.at) / 3600e3)} ঘণ্টা`).join('\n')}\n\nবাদ দিতে: <code>/watch off TrxID</code>` : '👀 এখন কিছু নজরে নেই।\nটাকা হাতে দিয়ে থাকলে লিখুন: <code>/watch TrxID</code>');
+    }
+    if (/^off\b/i.test(wM[1])) { for (const id of ids.slice(0)) delete w[id]; store.save(); return tg.sendMessage(`🗑 নজর থেকে বাদ: ${ids.filter((x) => x !== 'OFF').map((x) => `<code>${x}</code>`).join(' ')}`); }
+    const wait = await tg.sendMessage('🔎 Paymently-তে দেখছি…');
+    const out = [];
+    for (const id of ids) {
+      const r = await paymently.markUsed(id).catch((e) => ({ ok: false, error: e.message }));
+      if (r.ok) { markTrxUsed(id, { what: 'resolved', by: 'Paymently Used', ref: '' }); out.push(`🔒 <code>${id}</code> — SMS আগেই এসেছে, ${r.already ? 'আগেই Used ছিল' : '<b>Used</b> করে দিলাম'}`); }
+      else { watchTrx(id, 'owner'); out.push(`👀 <code>${id}</code> — এখনো আসেনি, ${WATCH_DAYS} দিন নজরে রাখছি। এলেই Used করে জানাব`); }
+    }
+    return tg.editMessage(wait.message_id, out.join('\n')).catch(() => tg.sendMessage(out.join('\n')));
   }
   const pmU = text.match(/^\/pmused(?:@\w+)?\s*(\S*)/);
   if (pmU) {
