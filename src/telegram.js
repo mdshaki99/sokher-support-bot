@@ -96,7 +96,8 @@ function stripPaused(b) {
   return out;
 }
 
-export async function call(method, body) {
+export async function call(method, body0) {
+  let body = (method === 'sendMessage' || method === 'editMessageText') && body0 && typeof body0 === 'object' && !(body0 instanceof FormData) ? addCmdButtons(body0) : body0;
   // every report/log looks like the log channels: quote boxes, branches, spacing
   if (!(body instanceof FormData) && (method === 'sendMessage' || method === 'editMessageText') && body?.parse_mode === 'HTML') body = { ...body, text: logStyle(body.text) };
   const marked = typeof body?.text === 'string' && body.text.includes('\u2066');
@@ -155,6 +156,18 @@ export const whenMigrated = (fn) => { onMigrate = fn; };
 
 // 📥 a button/command used in the LOG group → its answers go back to that group (not the main chat)
 export const chatCtx = new AsyncLocalStorage();
+// ▶️ every ready-to-run command shown in a message (<code>/pmused X</code>) also becomes a button
+let cmdButton = null;
+export const whenCmdButtons = (fn) => { cmdButton = fn; };
+const EXAMPLE = /XXXX|TrxID|TxnId|নম্বর|পিন|টাকা|PackName|আপনার|লেখা|…|\.\.\.|1024|01732565037|01300613873|01712345678|76HGEZ9U|DL94LDZB7W|DLE4TJOXKY|151203|893260/;
+function addCmdButtons(body) {
+  if (!cmdButton || typeof body.text !== 'string' || body.reply_markup?.keyboard || body.reply_markup?.remove_keyboard) return body;
+  const cmds = [...new Set([...body.text.matchAll(/<code>(\/[a-z]+(?: [^<\n]{1,40})?)<\/code>/gi)].map((m) => m[1].trim()))].filter((c) => !EXAMPLE.test(c)).slice(0, 4);
+  if (!cmds.length) return body;
+  const have = body.reply_markup?.inline_keyboard || [];
+  const rows = cmds.map((c) => [{ text: `▶️ ${c.length > 40 ? c.slice(0, 40) + '…' : c}`, callback_data: cmdButton(c) }]).filter((r) => r[0].callback_data);
+  return rows.length ? { ...body, reply_markup: { ...(body.reply_markup || {}), inline_keyboard: [...have, ...rows] } } : body;
+}
 const here = () => chatCtx.getStore() || config.tg.chatId;
 
 export const esc = (s) =>

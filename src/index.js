@@ -2365,6 +2365,13 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '✅');
       return smsAsk(id);
     }
+    if (kind === 'cm') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const c = store.meta().cmdBtns?.[ref]?.c;
+      if (!c) return tg.answerCallback(q.id, 'পুরনো বাটন — কমান্ডটা লিখে দিন', true);
+      await tg.answerCallback(q.id, c);
+      return onTelegramUpdate({ message: { message_id: q.message.message_id, chat: q.message.chat, from: q.from, date: Math.floor(Date.now() / 1000), text: c } });
+    }
     if (kind === 'nt') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const [, g, trx] = q.data.split(':');
@@ -3920,6 +3927,17 @@ function migrateChat(from, to) {
   if (hit) { store.save(); console.log('[migrate]', from, '→', to); }
 }
 tg.whenMigrated(migrateChat);
+// ▶️ command buttons: a shown command becomes one tap (kept for 3 days)
+tg.whenCmdButtons((cmd) => {
+  const m = store.meta(); m.cmdBtns ||= {};
+  const hit = Object.entries(m.cmdBtns).find(([, v]) => v.c === cmd);
+  if (hit) { hit[1].t = Date.now(); return `cm:${hit[0]}`; }
+  const id = Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 4);
+  m.cmdBtns[id] = { c: cmd, t: Date.now() };
+  for (const [k, v] of Object.entries(m.cmdBtns)) if (Date.now() - v.t > 3 * 86400e3) delete m.cmdBtns[k];
+  store.save();
+  return `cm:${id}`;
+});
 kb.load().finally(() => tg.startPolling((u) => {
   const mg = u.message;
   if (mg?.migrate_to_chat_id) migrateChat(mg.chat.id, mg.migrate_to_chat_id);
