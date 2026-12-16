@@ -1816,7 +1816,23 @@ async function smsAsk(id) {
   if (next === 'kind') return tg.sendMessage('📩 কোন অ্যাপে টাকা এসেছে?', { chatId: w.chatId, buttons: [[{ text: SMS_NAME.bkash, callback_data: `sw:${id}:kind:bkash`, style: 'danger' }, { text: SMS_NAME.nagad, callback_data: `sw:${id}:kind:nagad`, style: 'success' }], [{ text: SMS_NAME.rocket, callback_data: `sw:${id}:kind:rocket`, style: 'primary' }]] });
   const ask = { number: '📱 যে নম্বর থেকে টাকা এসেছে?', amount: '💰 কত টাকা?', trx: w.kind === 'rocket' ? '🧾 রকেট অ্যাপে দেখানো <b>TxnId</b>?' : '🧾 অ্যাপে দেখানো <b>TrxID</b>?' }[next];
   const known = w.guess?.[next];
-  return tg.sendMessage(`${SMS_NAME[w.kind]}\n${ask}${known ? '\n👇 ঠিক থাকলে বাটন চাপুন, নইলে লিখে পাঠান' : '\nলিখে পাঠান'}`, { chatId: w.chatId, ...(known ? { buttons: [[{ text: `✅ ${known}`, callback_data: `sw:${id}:${next}:=`, style: 'success' }], [{ text: '❌ বাতিল', callback_data: `sw:${id}:stop:x`, style: 'danger' }]] } : { keyboard: cancelKeyboard }) });
+  const rows = [];
+  if (known) rows.push([{ text: `✅ ${known}`, callback_data: `sw:${id}:${next}:=`, style: 'success' }]);
+  if (next === 'trx') rows.push([{ text: '🎲 নতুন TrxID বানাও (Paymently-তে নেই এমন)', callback_data: `sw:${id}:trx:gen`, style: 'primary' }]);
+  if (rows.length) rows.push([{ text: '❌ বাতিল', callback_data: `sw:${id}:stop:x`, style: 'danger' }]);
+  return tg.sendMessage(`${SMS_NAME[w.kind]}\n${ask}${rows.length ? '\n👇 বাটন চাপুন, অথবা লিখে পাঠান' : '\nলিখে পাঠান'}`, { chatId: w.chatId, ...(rows.length ? { buttons: rows } : { keyboard: cancelKeyboard }) });
+}
+// 🎲 a new TrxID in the same style as the real ones, that Paymently (and the bot) has never seen
+async function genTrx(kind) {
+  const AZ = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; const D = '0123456789';
+  const pick = (set, n) => Array.from({ length: n }, () => set[Math.floor(Math.random() * set.length)]).join('');
+  for (let i = 0; i < 6; i++) {
+    const id = kind === 'rocket' ? '728' + pick(D, 7) : kind === 'nagad' ? '7' + pick(D, 1) + pick(AZ, 6) : 'DL' + pick(AZ, 8);
+    if (usedTrx(id)) continue;
+    const r = await paymently.lookup(id).catch(() => ({ ok: false }));
+    if (r.ok && !r.found) return id;
+  }
+  throw new Error('নতুন TrxID বানানো গেল না — আবার চেষ্টা করুন');
 }
 function smsStart(chatId, guess = {}) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -2323,6 +2339,12 @@ async function onTelegramUpdate(u) {
       await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
       if (!w) return tg.answerCallback(q.id, 'পুরনো — আবার 📩 SMS বানান চাপুন', true);
       if (field === 'stop') { smsWiz.delete(id); adminState.delete(q.message.chat.id); await tg.answerCallback(q.id, 'বাতিল'); return tg.sendMessage('❌ বাতিল', { chatId: q.message.chat.id, keyboard: menuKeyboard }); }
+      if (field === 'trx' && val === 'gen') {
+        await tg.answerCallback(q.id, '🎲 বানাচ্ছি…');
+        try { w.trx = await genTrx(w.kind); } catch (e) { await tg.sendMessage(`⚠️ ${tg.esc(e.message)}`, { chatId: q.message.chat.id }); return smsAsk(id); }
+        await tg.sendMessage(`🎲 নতুন TrxID: <code>${w.trx}</code> (Paymently-তে নেই)`, { chatId: q.message.chat.id });
+        return smsAsk(id);
+      }
       w[field] = val === '=' ? w.guess?.[field] : val;
       await tg.answerCallback(q.id, '✅');
       return smsAsk(id);
@@ -2741,7 +2763,7 @@ ${fmt.LINE}
       const v = text.replace(/[০-৯]/g, (x) => '০১২৩৪৫৬৭৮৯'.indexOf(x)).trim();
       if (w.field === 'number') { const n = v.replace(/\D/g, '').replace(/^88(?=01)/, ''); if (!/^01\d{9}$/.test(n)) return tg.sendMessage('⚠️ নম্বরটা 01XXXXXXXXX এভাবে লিখুন'); w.number = n; }
       else if (w.field === 'amount') { const a = Number(v.replace(/[^\d.]/g, '')); if (!(a > 0)) return tg.sendMessage('⚠️ শুধু টাকার অঙ্ক লিখুন, যেমন 156'); w.amount = a; }
-      else if (w.field === 'trx') { if (!/^[A-Za-z0-9]{6,20}$/.test(v)) return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না — অ্যাপ থেকে দেখে লিখুন'); w.trx = v.toUpperCase(); }
+      else if (w.field === 'trx') { if (/^(?:88)?01\d{9}$/.test(v)) return tg.sendMessage('⚠️ এটা ফোন নম্বর — TrxID লিখুন, অথবা 🎲 বাটনে নতুন বানান'); if (!/^[A-Za-z0-9]{6,20}$/.test(v)) return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না — অ্যাপ থেকে দেখে লিখুন'); w.trx = v.toUpperCase(); }
       return smsAsk(st.id);
     }
     if (st.step === 'sms') {
