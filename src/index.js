@@ -2938,8 +2938,13 @@ ${fmt.LINE}
     const wait = await tg.sendMessage('🔳 বাংলা QR পেমেন্ট খুঁজছি…');
     const r = await paymently.findQr(qrM[1], Number(qrM[2]) || 0).catch((e) => ({ ok: false, error: e.message }));
     const out = !r.ok ? `⚠️ ${tg.esc(r.error)}` : !r.list.length ? `❌ <code>${tg.esc(qrM[1])}</code> থেকে কোনো বাংলা QR পেমেন্ট পাইনি${r.sample ? `\n<i>শেষ ৪ অঙ্কে যা পেলাম (মেলেনি):</i>\n<code>${tg.esc(r.sample)}</code>` : ''}` :
-      `🔳 <b>${tg.esc(qrM[1])}</b> থেকে ${r.list.length}টা পেমেন্ট:\n${r.list.slice(0, 8).map((x) => { const m = Math.round((Date.now() - x.at) / 60000); return `• ${x.amount} টাকা · <code>${tg.esc(x.txn)}</code> · ${fmtTime(x.at)} · ${m <= 15 ? `⏳ ${15 - m} মিনিট বাকি` : '⌛ ১৫ মিনিট পার'}${x.status ? ` · ${tg.esc(x.status)}` : ''}`; }).join('\n')}\n\n👉 টাকা দিতে: <code>/check TxnId</code>`;
-    return tg.editMessage(wait.message_id, out).catch(() => tg.sendMessage(out));
+      `🔳 <b>${tg.esc(qrM[1])}</b> থেকে ${r.list.length}টা পেমেন্ট:\n${r.list.slice(0, 8).map((x) => { const m = Math.round((Date.now() - x.at) / 60000); return `• ${x.amount} টাকা · <code>${tg.esc(x.txn)}</code> · ${fmtTime(x.at)} · ${m <= 15 ? `⏳ ${15 - m} মিনিট বাকি` : '⌛ ১৫ মিনিট পার'}${x.status ? ` · ${tg.esc(x.status)}` : ''}`; }).join('\n')}`;
+    // 💰 one button per payment not used yet → asks whose Support PIN, then adds + marks Used
+    const btns = (r.ok ? r.list : []).filter((x) => x.txn && !/used/.test(x.status)).slice(0, 4).map((x) => {
+      pbOffers.set(x.txn, { trx: x.txn, amount: x.amount, at: Date.now() });
+      return [{ text: `💰 ${x.amount} টাকা যোগ + 🔒 Used`, callback_data: `pb:${x.txn}`, style: 'success' }];
+    });
+    return tg.editMessage(wait.message_id, out + (btns.length ? '\n\n<i>বাটন চাপলে বট জিজ্ঞেস করবে কার সাপোর্ট পিনে যোগ হবে।</i>' : ''), btns).catch(() => tg.sendMessage(out, { buttons: btns }));
   }
   // 👀 /watch TrxID — money given by hand, SMS not in Paymently yet → Used the moment it arrives
   const wM = text.match(/^\/(?:watch|nojor|নজর)(?:@\w+)?\s*(.*)$/i);
