@@ -349,6 +349,17 @@ export async function testAnswers(questions, extra) {
 }
 
 // Read payment details from a screenshot (for info the customer sends later)
+/** ✅ a short, fitting "solved" message for this customer — based on what the problem was and what was done */
+export async function writeSolvedMsg(ctx) {
+  const res = await client.messages.create({
+    model: config.ai.model,
+    max_tokens: 300,
+    system: 'তুমি Sokhertopup (Free Fire ডায়মন্ড টপআপ) সাপোর্ট। কাস্টমারকে হোয়াটসঅ্যাপে ছোট (১-৩ লাইন), ভদ্র, স্পষ্ট বাংলায় জানাবে তার সমস্যার কী সমাধান হয়েছে আর তাকে এখন কী করতে হবে। তথ্যে যা আছে শুধু সেটাই বলবে, বানিয়ে কিছু বলবে না। টিম আগেই যা বলেছে সেটা আবার বলবে না, শুধু দরকার হলে ছোট করে নিশ্চিত করবে। শেষে একটা ইমোজি। শুধু মেসেজটা লিখবে।',
+    messages: [{ role: 'user', content: JSON.stringify(ctx) }],
+  });
+  return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+}
+
 export async function readPayment(images, text = '') {
   const content = [
     ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mime.split(';')[0], data: img.buffer.toString('base64') } })),
@@ -443,3 +454,4 @@ ${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}` }],
   if (out) out.items = asList(out.items);
   return out;
 }
+

@@ -161,6 +161,8 @@ console.log('✔ admin reply forwarded');
 
 // 8) Admin presses "done"
 await onTelegramUpdate({ callback_query: { id: 'cb2', from: { id: 1, first_name: 'Admin' }, data: `t:${t.ref}:done` } });
+assert.notEqual(store.getTicket(t.ref).status, 'done', 'first the owner chooses the message');
+await onTelegramUpdate({ callback_query: { id: 'cb2b', from: { id: 1, first_name: 'Admin' }, data: `td:${t.ref}:std` } });
 assert.equal(store.getTicket(t.ref).status, 'done');
 assert.match(calls.wa.at(-1).text.body, /সমাধান করা হয়েছে/);
 assert.equal(store.getConvo(WA).awaitingInfoFor, null);
@@ -284,6 +286,7 @@ console.log('✔ training (/learn, learn button, /forget)');
   assert.match(calls.tg.filter((c) => c.method === 'sendMessage').map((c) => c.body.text).join('\n'), /🚨 <b>সতর্কতা<\/b>/);
   // solve → NO rating question (rating is off to save message cost)
   await onTelegramUpdate({ callback_query: { id: 'r1', from: { id: 1, first_name: 'Admin' }, data: `t:${tb.ref}:done` } });
+  await onTelegramUpdate({ callback_query: { id: 'r1b', from: { id: 1, first_name: 'Admin' }, data: `td:${tb.ref}:std` } });
   await new Promise((r) => setTimeout(r, 1700));
   assert.doesNotMatch(calls.wa.at(-1).text.body, /১ থেকে ৫/);
   // block

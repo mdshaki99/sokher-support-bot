@@ -4,7 +4,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis } from './ai.js';
+import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis, writeSolvedMsg } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as push from './push.js';
@@ -194,7 +194,7 @@ async function celebrate(kind, chatId) {
   }
 }
 
-async function ticketAction(ref, action, who) {
+async function ticketAction(ref, action, who, opt = {}) {
   const t = store.getTicket(ref);
   if (!t || !NEW_STATUS[action]) return { ok: false, msg: 'রিপোর্ট পাওয়া যায়নি' };
   if (t.status === 'done' || t.status === 'rejected') return { ok: false, msg: 'আগেই বন্ধ করা হয়েছে' };
@@ -203,12 +203,14 @@ async function ticketAction(ref, action, who) {
   convo.awaitingInfoFor = action === 'info' ? t.ref : convo.awaitingInfoFor === t.ref ? null : convo.awaitingInfoFor;
   store.save();
   let sent = false;
-  try { sent = await notifyCustomer(t, CUSTOMER_MSG[action](t), STATUS[t.status]); } catch (e) { console.error('[notify]', e.message); }
+  // opt.text: a message chosen by the owner · null = tell the customer nothing
+  if (opt.text !== null) { try { sent = await notifyCustomer(t, opt.text || CUSTOMER_MSG[action](t), STATUS[t.status]); } catch (e) { console.error('[notify]', e.message); } }
   if (sent && action === 'done') askRating(t).catch(() => {});
   if (t.tgMainId) await tg.editMessage(t.tgMainId, reportText(t), reportButtons(t)).catch(() => {});
   if (action !== 'info') await closeAutoMsgs(ref, `${STATUS[NEW_STATUS[action]]} · ${who}`);
   if (action === 'done') markTrxUsed(t.suggest?.trx || t.trx_id, { what: 'resolved', ref, by: who, wa: t.wa });
   if (action === 'done') celebrate('done').catch(() => {});
+  if (opt.text === null) return { ok: true, sent: false, msg: '✅ বন্ধ হলো — কাস্টমারকে কিছু পাঠানো হয়নি' };
   return { ok: true, sent, msg: sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি' };
 }
 
@@ -1818,6 +1820,7 @@ async function trxCard(trx) {
 
 const pbOffers = new Map();
 const smsDrafts = new Map();
+const doneDrafts = new Map(); // ref → { text } — the "solved" message waiting for the owner's choice
 const smsWiz = new Map(); // id → { kind, number, amount, trx, ref, field, chatId }
 const SMS_NAME = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট / বাংলা QR' };
 // ask the next missing thing, with a one-tap button when we already know it
@@ -2533,8 +2536,44 @@ ${fmt.LINE}
       await tg.answerCallback(q.id, '🔎 চেক করছি…');
       return checkTrx(t.trx_id, { replyTo: t.tgMainId });
     }
+    if (kind === 'td') {
+      // ✅ সমাধান: which message goes to the customer
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const d = doneDrafts.get(ref);
+      if (action === 'own') { adminState.set(q.message?.chat?.id || config.tg.chatId, { step: 'done_own', ref, at: Date.now() }); await tg.answerCallback(q.id); return tg.sendMessage(`✏️ ${ref}-এর কাস্টমারকে কী লিখবেন? লিখে পাঠান — পাঠানোর পর রিপোর্ট বন্ধ হবে।`, { chatId: q.message?.chat?.id, keyboard: cancelKeyboard }); }
+      const text = action === 'ai' ? d?.text : action === 'none' ? null : undefined;
+      if (action === 'ai' && !text) return tg.answerCallback(q.id, 'পুরনো — আবার ✅ সমাধান চাপুন', true);
+      doneDrafts.delete(ref);
+      if (q.message) await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      const r = await ticketAction(ref, 'done', adminName(q.from), { text });
+      return tg.answerCallback(q.id, r.msg, !r.ok);
+    }
     if (kind !== 't') return tg.answerCallback(q.id);
     if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+    if (action === 'done') {
+      const t = store.getTicket(ref);
+      if (!t || !['open', 'need_info'].includes(t.status)) return tg.answerCallback(q.id, 'আগেই বন্ধ করা হয়েছে', true);
+      await tg.answerCallback(q.id, '✍️ মেসেজ সাজাচ্ছি…');
+      const c = store.getConvo(t.wa);
+      const recent = (c.log || []).filter((m) => m.t > Date.now() - 3 * 3600e3).slice(-12).map((m) => `${m.from === 'customer' ? 'কাস্টমার' : m.from === 'admin' ? 'টিম (আপনি)' : 'বট'}: ${String(m.text || '').slice(0, 300)}`);
+      // already told after this report (by you or the bot) → don't send the same news again
+      const SOLVED = /সমাধান|somadhan|solved|যোগ (?:হয়েছে|করা হয়েছে)|জমা হয়েছে|complete|কমপ্লিট|সম্পন্ন|ফেরত|refund|ওয়ালেটে|wallet/i;
+      const ownLately = (c.log || []).some((m) => (m.from === 'admin' && m.t > Date.now() - 30 * 60e3) || (m.from !== 'customer' && m.t >= (t.createdAt || 0) && SOLVED.test(String(m.text || ''))));
+      const added = (store.meta().balanceLog || []).filter((x) => x.ref === t.ref).slice(-1)[0];
+      let text = '';
+      try {
+        text = await writeSolvedMsg({ সমস্যা: CATEGORIES[t.category] || t.category, বিস্তারিত: t.problem, TrxID: t.trx_id, টাকা: t.amount, সাজেশন: t.suggest?.title, কী_করা_হয়েছে: added?.ok ? `ওয়ালেটে ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা যোগ করা হয়েছে, এখন ব্যালেন্স ${added.after}` : t.suggest?.title, সাম্প্রতিক_কথা: recent });
+      } catch (e) { console.error('[solved msg]', e.message); }
+      if (text) doneDrafts.set(ref, { text, at: Date.now() });
+      return tg.sendMessage(fmt.card(`✅ <b>${ref} সমাধান — কাস্টমারকে কী জানাব?</b>`,
+        text ? ['🤖 মিলিয়ে লেখা মেসেজ', tg.esc(text)] : '',
+        ownLately ? '💬 <i>কাস্টমারকে সমাধানের কথা আগেই জানানো হয়েছে — একই কথা আবার না পাঠিয়ে 🔕 দিয়ে বন্ধ করুন।</i>' : ''),
+      { chatId: q.message?.chat?.id, replyTo: q.message?.message_id, buttons: [
+        ...(text ? [[{ text: '✅ এটা পাঠাও', callback_data: `td:${ref}:ai`, style: 'success' }]] : []),
+        [{ text: '✏️ নিজে লিখব', callback_data: `td:${ref}:own`, style: 'primary' }, { text: '🔕 কিছু না পাঠিয়ে বন্ধ', callback_data: `td:${ref}:none`, style: ownLately ? 'success' : undefined }],
+        [{ text: '📄 সাধারণ মেসেজ', callback_data: `td:${ref}:std` }],
+      ] });
+    }
     const r = await ticketAction(ref, action, adminName(q.from));
     if (!r.ok) { const t = store.getTicket(ref); if (t && !['open', 'need_info'].includes(t.status)) closeAutoMsgs(ref, STATUS[t.status]); }
     return tg.answerCallback(q.id, r.msg, !r.ok);
@@ -2857,6 +2896,11 @@ ${fmt.LINE}
       adminState.delete(msg.chat.id);
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
       return balanceStart(`${text.trim()} +${st.amount}`, msg.message_id, { trx: st.trx, alsoUsed: st.epsIds });
+    }
+    if (st.step === 'done_own') {
+      adminState.delete(msg.chat.id);
+      const r = await ticketAction(st.ref, 'done', adminName(msg.from), { text });
+      return tg.sendMessage(r.ok ? `✅ ${st.ref} বন্ধ — আপনার মেসেজ ${r.sent ? 'কাস্টমারকে পাঠানো হয়েছে' : 'পাঠানো যায়নি (২৪ ঘণ্টা পার?)'}` : `⚠️ ${tg.esc(r.msg)}`, { keyboard: menuKeyboard });
     }
     if (st.step === 'bal_trx') {
       adminState.delete(msg.chat.id);
