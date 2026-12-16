@@ -1027,6 +1027,8 @@ async function balanceAmount(key, mode, raw) {
     diff > 0 ? (p.trx ? `🔒 আগে Paymently-তে <code>${tg.esc(p.trx)}</code> <b>Used</b> করবে, তারপর টাকা যোগ করবে` : '⚠️ কোনো TrxID দেওয়া হয়নি — Paymently-তে Used হবে না। কাস্টমার একই TrxID ওয়েবসাইটেও দিতে পারবে! TrxID-সহ দিতে: <code>/balance পিন +টাকা TrxID</code>') : '',
     '⚠️ ✅ চাপলেই ওয়েবসাইটে সেভ হবে।'),
     { buttons: [[{ text: '✅ হ্যাঁ, সেভ করো', callback_data: `b:${key}:yes`, style: 'success' }, { text: '❌ বাতিল', callback_data: `b:${key}:no`, style: 'danger' }],
+      // money added without a TrxID → offer to link the payment (it then gets marked Used)
+      ...(diff > 0 && !p.trx ? [[{ text: '🧾 TrxID যোগ করুন', callback_data: `bt:${key}:trx`, style: 'primary' }, { text: '🔳 বাংলা QR নম্বর', callback_data: `bt:${key}:qr`, style: 'primary' }]] : []),
       [{ text: '🌐 প্যানেলে দেখুন', url: p.url }]] });
 }
 
@@ -1861,7 +1863,13 @@ async function checkTrx(raw, { replyTo } = {}) {
     const amt = numOf(sm.amount);
     const okToAdd = sm.approved && pm.mark !== '🔁';
     if (okToAdd && amt) { pbOffers.set(trx.toUpperCase(), { trx, amount: amt, at: Date.now() }); rows.push([{ text: `💰 ${amt} টাকা যোগ + 🔒 Used`, callback_data: `pb:${trx}`, style: 'success' }]); }
-  }
+    // not in Paymently → check the app: got it there → make the SMS · or keep an eye on it
+    if (pm?.ok && !pm.found) {
+      const g = `${/^\d{10}$/.test(trx) ? 'rocket' : /^\w{8}$/.test(trx) ? 'nagad' : /^\w{10}$/.test(trx) ? 'bkash' : ''}`;
+      rows.push([{ text: '📩 অ্যাপে পেয়েছি · SMS আসেনি', callback_data: `nt:${g}:${trx.slice(0, 30)}`, style: 'success' }]);
+      rows.push([{ text: '👀 টাকা হাতে দিয়েছি — SMS এলে Used করো', callback_data: `wt:${trx.slice(0, 30)}`, style: 'primary' }]);
+    }
+  } else rows.push([{ text: '⛔ আগেই টাকা দেওয়া হয়েছে — আবার দেবেন না', callback_data: 'noop' }]);
   if (/লগইন নেই, তাই চেক হয়নি|লগইনের মেয়াদ শেষ/.test(text)) rows.push([{ text: '🔐 EPS লগইন করে আবার চেক', callback_data: `el:${trx.slice(0, 40)}`, style: 'primary' }]);
   const buttons = rows.length ? rows : undefined;
   if (wait?.message_id) {
@@ -2130,6 +2138,14 @@ async function onTelegramUpdate(u) {
       if (t?.trx_id) { epsAfterLoginRef = t.ref; return epsCheck(t.trx_id, config.tg.chatId); }
       return;
     }
+    if (kind === 'bt') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const [, key, how] = q.data.split(':');
+      if (!balancePending.get(key)) return tg.answerCallback(q.id, 'মেয়াদ শেষ', true);
+      adminState.set(q.message.chat.id, { step: 'bal_trx', key, how, at: Date.now() });
+      await tg.answerCallback(q.id);
+      return tg.sendMessage(how === 'qr' ? '🔳 কাস্টমার যে নম্বর থেকে বাংলা QR-এ টাকা দিয়েছে সেটা লিখুন' : '🧾 পেমেন্টের TrxID লিখুন', { chatId: q.message.chat.id, keyboard: cancelKeyboard });
+    }
     if (kind === 'bq') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const [, key, mode, amt] = q.data.split(':');
@@ -2349,6 +2365,35 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, '✅');
       return smsAsk(id);
     }
+    if (kind === 'nt') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const [, g, trx] = q.data.split(':');
+      await tg.answerCallback(q.id, '📩');
+      return smsStart(q.message.chat.id, { kind: g || '', trx: trx || '' });
+    }
+    if (kind === 'wt') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      watchTrx(ref, adminName(q.from));
+      await tg.answerCallback(q.id, '👀 নজরে রাখছি', true);
+      return tg.sendMessage(`👀 <code>${tg.esc(ref)}</code> — ৭ দিন নজরে রাখছি। SMS Paymently-তে এলেই নিজে Used করে জানাব।`, { chatId: q.message.chat.id });
+    }
+    if (kind === 'tl') {
+      // 🧭 every tool, one tap
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      await tg.answerCallback(q.id);
+      const chatId = q.message.chat.id;
+      if (ref === 'qr') { adminState.set(chatId, { step: 'qrw', at: Date.now() }); return tg.sendMessage('🔳 <b>বাংলা QR</b> — কাস্টমার যে নম্বর থেকে টাকা দিয়েছে সেটা লিখুন (01XXXXXXXXX)', { chatId, keyboard: cancelKeyboard }); }
+      if (ref === 'watch') { const w = store.meta().trxWatch || {}; const l = Object.entries(w); return tg.sendMessage(l.length ? `👀 <b>নজরে আছে ${l.length}টা</b>:\n${l.map(([k, x]) => `• <code>${k}</code> · ${Math.round((Date.now() - x.at) / 3600e3)} ঘণ্টা`).join('\n')}` : '👀 এখন কিছু নজরে নেই।', { chatId, buttons: l.slice(0, 6).map(([k]) => [{ text: `🗑 ${k} বাদ দিন`, callback_data: `wx:${k}` }]) }); }
+      if (ref === 'eps') return tg.sendMessage('🏦 EPS', { chatId, buttons: [[{ text: '🔐 EPS লগইন', callback_data: 'el:', style: 'primary' }]] });
+      if (ref === 'emoji') return tg.sendMessage('✨ <b>ইমোজি</b>\nনতুন যোগ করতে শুধু ইমোজিগুলো পাঠিয়ে দিন (লেখা ছাড়া)।', { chatId, buttons: [[{ text: '📋 সংগ্রহ দেখুন', callback_data: 'tl:emojilist' }], [{ text: '🎀 কার্ড সাজানো', callback_data: 'tl:decor' }, { text: '🎉 অ্যানিমেশন', callback_data: 'tl:anim' }]] });
+      if (ref === 'emojilist' || ref === 'decor' || ref === 'anim') return onTelegramUpdate({ message: { ...q.message, from: q.from, text: { emojilist: '/emoji list', decor: '/emoji decor', anim: '/emoji anim' }[ref], entities: [] } });
+      return;
+    }
+    if (kind === 'wx') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const w = store.meta().trxWatch || {}; delete w[ref]; store.save();
+      return tg.answerCallback(q.id, `🗑 ${ref} বাদ`, true);
+    }
     if (kind === 'ns') {
       // a report whose payment wasn't found → owner saw it in the app → make the SMS
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -2360,7 +2405,7 @@ async function onTelegramUpdate(u) {
       return smsStart(q.message.chat.id, { kind: kindG, number: /^01\d{9}$/.test(num) ? num : '', amount: Number(t?.amount) > 0 ? Number(t.amount) : '', trx: /^01\d{9}$/.test(String(t?.trx_id || '')) ? '' : String(t?.trx_id || '').toUpperCase() });
     }
     if (kind === 'sm') {
-      if (ref && ['bkash', 'nagad', 'rocket'].includes(ref)) { await tg.answerCallback(q.id); return smsStart(q.message.chat.id, { kind: ref }); }
+      if (!ref || ['bkash', 'nagad', 'rocket'].includes(ref)) { await tg.answerCallback(q.id); return smsStart(q.message.chat.id, { kind: ref || '' }); }
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const nagad = ref === 'nagad';
       adminState.set(q.message.chat.id, { step: 'sms', kind: nagad ? 'nagad' : 'bkash', at: Date.now() });
@@ -2757,7 +2802,11 @@ ${fmt.LINE}
       if (st.step === 'post_wish') { const d = postDrafts.get(st.id); if (!d) return tg.sendMessage('পুরনো খসড়া — আবার 📢 চাপুন।'); return makePost(msg.chat.id, d.text, text, st.id); }
       return makePost(msg.chat.id, text);
     }
-    if (st.step === 'smsw') {
+    if (st.step === 'qrw') {
+      adminState.delete(msg.chat.id);
+      await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
+      text = `/qr ${text.replace(/[০-৯]/g, (x) => '০১২৩৪৫৬৭৮৯'.indexOf(x))}`;
+    } else if (st.step === 'smsw') {
       const w = smsWiz.get(st.id);
       if (!w) { adminState.delete(msg.chat.id); return tg.sendMessage('⌛ আবার 📩 SMS বানান চাপুন।', { keyboard: menuKeyboard }); }
       const v = text.replace(/[০-৯]/g, (x) => '০১২৩৪৫৬৭৮৯'.indexOf(x)).trim();
@@ -2779,6 +2828,23 @@ ${fmt.LINE}
       adminState.delete(msg.chat.id);
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
       return balanceStart(`${text.trim()} +${st.amount}`, msg.message_id, { trx: st.trx, alsoUsed: st.epsIds });
+    }
+    if (st.step === 'bal_trx') {
+      adminState.delete(msg.chat.id);
+      const p = balancePending.get(st.key);
+      if (!p) return tg.sendMessage('⌛ মেয়াদ শেষ। আবার 💰 ব্যালেন্স চাপুন।', { keyboard: menuKeyboard });
+      const add = Math.round(((p.next ?? p.old) - p.old) * 100) / 100;
+      let trx = text.trim().toUpperCase();
+      if (st.how === 'qr') {
+        const r = await paymently.findQr(text, add).catch((e) => ({ ok: false, error: e.message }));
+        const free = (r.list || []).filter((x) => x.txn && !/used/.test(x.status) && Math.abs(x.amount - add) < 0.01);
+        if (!r.ok || free.length !== 1) return tg.sendMessage(!r.ok ? `⚠️ ${tg.esc(r.error)}` : free.length ? `⚠️ ${add} টাকার ${free.length}টা পেমেন্ট — 🧾 TrxID দিয়ে বেছে নিন:\n${free.map((x) => `<code>${x.txn}</code> · ${fmtTime(x.at)}`).join('\n')}` : `❌ এই নম্বর থেকে ${add} টাকার অব্যবহৃত বাংলা QR পেমেন্ট পাইনি`, { keyboard: menuKeyboard });
+        trx = free[0].txn;
+      }
+      if (usedTrx(trx)) return tg.sendMessage(`⛔ <code>${tg.esc(trx)}</code> দিয়ে আগেই টাকা দেওয়া হয়েছে — যোগ করা হয়নি।`, { keyboard: menuKeyboard });
+      p.trx = trx;
+      await tg.sendMessage(`🧾 যুক্ত হলো: <code>${tg.esc(trx)}</code> — সেভ করলে Paymently-তে Used হবে`, { keyboard: menuKeyboard });
+      return balanceAmount(st.key, p.mode, String(p.mode === 'set' ? p.next : Math.abs(add)));
     }
     if (st.step === 'balance_amt') {
       adminState.delete(msg.chat.id);
@@ -2818,6 +2884,14 @@ ${fmt.LINE}
     if (store.meta().contentChat) return tg.sendMessage(`🎬 কনটেন্ট এখন আলাদা গ্রুপে জমা হয় — সেখানে পাঠান।\n\n${content.listText()}`, { buttons: contentButtons() });
     content.setOn(true);
     return tg.sendMessage(`🎬 <b>কনটেন্ট জমানো চালু</b>\n\nছবি, ব্যানার, ভিডিও, ফাইল পাঠান বা যেকোনো গ্রুপ থেকে ফরওয়ার্ড করুন। <b>ক্যাপশনে যা লিখবেন, সেটাই ফাইলের নাম</b>।\nপরে নাম বদলাতে বটের ✅ মেসেজে রিপ্লাই দিয়ে নতুন নাম লিখুন।\n\nএখন জমা আছে: <b>${content.count()}টা</b>${content.bigReady() ? '' : '\n\n⚠️ ২০MB-এর বড় ফাইল নিতে Render-এ TG_API_ID আর TG_API_HASH বসাতে হবে।'}`, { buttons: contentButtons() });
+  }
+  if (text === MENU.help || text === '/tools') {
+    adminState.delete(msg.chat.id);
+    return tg.sendMessage('🧭 <b>সব কাজ — বাটন চাপুন, কমান্ড মনে রাখতে হবে না</b>', { buttons: [
+      [{ text: '🔳 বাংলা QR পেমেন্ট', callback_data: 'tl:qr', style: 'success' }, { text: '📩 SMS বানান', callback_data: 'sm:', style: 'success' }],
+      [{ text: '👀 নজরে থাকা TrxID', callback_data: 'tl:watch', style: 'primary' }, { text: '🏦 EPS লগইন', callback_data: 'tl:eps', style: 'primary' }],
+      [{ text: '✨ ইমোজি', callback_data: 'tl:emoji', style: 'primary' }, { text: '🎬 কনটেন্ট', callback_data: 'ct:list', style: 'primary' }],
+    ] });
   }
   if (text === MENU.sms) {
     adminState.delete(msg.chat.id);
