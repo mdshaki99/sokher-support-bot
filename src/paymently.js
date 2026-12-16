@@ -998,17 +998,21 @@ export function qrParse(msg) {
 }
 
 async function rawList(term) {
+  // learn the panel's own search (Stored Data → All → search box) by searching this very term once
+  if (!recipe) await searchViaRoot(term).catch(() => {});
+  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
   if (!recipe) {
-    // open the Stored/SMS data page and learn its Search (the "All" tab) the same way a TrxID search does
-    for (const root of rootName ? [rootName] : ['sms-data', 'admin/sms-data', '/admin/sms-data', 'sms-data/']) {
-      const pg = await loadRoot(root, {}).catch(() => null);
-      if (pg && pg.status < 400 && !looksLikeLogin(pg.html) && /sms-data-list|load_data_list/i.test(pg.html)) { rootName = root; await smsDataList(pg.html, 'ZZZZZZZZ').catch(() => {}); if (recipe) break; }
+    // the page itself answers a search (sms-data?search=…&status=all)
+    for (const k of ['search', 'q', 'keyword', 's', 'query']) for (const st of ['all', 'All', '']) {
+      const r = await loadRoot(rootName || 'sms-data', st ? { [k]: term, status: st } : { [k]: term }).catch(() => null);
+      if (r && r.status < 400 && !looksLikeLogin(r.html) && r.html.includes(term)) return r.html;
     }
-    if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
+    throw new Error('Paymently-তে খোঁজার পথ পাওয়া যায়নি');
   }
-  if (!recipe) throw new Error('Paymently-তে খোঁজার পথ পাওয়া যায়নি');
   const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? term : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v === '20' ? '50' : v])).toString();
-  const r = await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+  const r = recipe.type === 'GET'
+    ? await http(`${recipe.url}${recipe.url.includes('?') ? '&' : '?'}${body}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    : await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
   if (looksLikeLogin(r.html)) throw Object.assign(new Error('session'), { relogin: true });
   try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
   return r.html;
@@ -1031,14 +1035,15 @@ export async function findQr(phoneRaw, amount = 0) {
         for (const term of [d.slice(-4)]) {
           const html = await rawList(term);
           let data; try { data = JSON.parse(html); } catch { data = html; }
-          const rows = Array.isArray(data?.response) ? data.response : [data];
+          const rows = Array.isArray(data?.response) ? data.response
+            : typeof data === 'string' ? (data.replace(/\\"/g, '"').replace(/\\\//g, '/').match(/<tr[\s\S]*?<\/tr>/gi) || [data]) : [data];
           for (const row of rows) {
             const texts = allStrings(row).map((x) => strip(x));
             if (!sample && texts.some((x) => x.includes(d.slice(-4)))) sample = texts.filter((x) => x && x.length < 400).join(' | ').slice(0, 400);
             const msg = texts.find((x) => /received from\s*Ac/i.test(x));
             const p = qrParse(msg);
             if (!p || p.tail !== d.slice(-p.tail.length) || !d.startsWith(p.head)) continue;
-            const status = (texts.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x.trim())) || '').toLowerCase();
+            const status = (texts.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x.trim())) || (typeof row === 'string' ? strip(row).match(/\b(used|approved|pending|rejected)\b/i)?.[1] : '') || '').toLowerCase();
             const key = p.txn || msg;
             if (!seen.has(key)) seen.set(key, { ...p, status, message: msg });
           }
