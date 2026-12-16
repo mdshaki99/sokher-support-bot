@@ -92,6 +92,14 @@ const tools = [
     input_schema: { type: 'object', properties: { reason: { type: 'string' } } },
   },
   {
+    name: 'check_qr_payment',
+    description: "Bangla QR payment (paid by scanning a QR with a bank / card / MFS app, e.g. customer says 'Bangla QR', 'QR scan', 'QR code', 'bank app', 'card', a bank name like DBBL/City/Brac/Islami, or the screenshot shows a bank app / QR payment). For these our side has NO usable TrxID — the receipt only shows the payer's phone number. Ask the customer for the phone number the money was paid from (and the amount if not known), then call this. Never ask for a TrxID for a Bangla QR payment.",
+    input_schema: { type: 'object', properties: {
+      phone: { type: 'string', description: "payer's phone number 01XXXXXXXXX" },
+      amount: { type: 'string', description: 'amount in taka, if known' },
+    }, required: ['phone'] },
+  },
+  {
     name: 'my_reports',
     description: "List this customer's earlier reports sent to admin and their status. Use when the customer asks for an update.",
     input_schema: { type: 'object', properties: {} },
@@ -146,6 +154,7 @@ function systemPrompt(convo, extra = '') {
 - কেউ রেগে গেলে শান্ত থাকবে; সমস্যা থাকলে urgent=true দিয়ে পাঠাবে।
 - শুধু ${s.name}-এর সমস্যা, অর্ডার, পেমেন্ট, টপ-আপ, কীভাবে কিনবে, আর মালিকের শেখানো তথ্যে থাকা বিষয় নিয়ে কথা বলবে। এর বাইরের যেকোনো প্রশ্ন বা গল্প (যেমন "তুমি কি ফ্রি ফায়ার খেলো", কৌতুক, ব্যক্তিগত প্রশ্ন, AI পরীক্ষা করা) হলে কোনো উত্তর লিখবে না, শুধু off_topic টুল কল করবে।
 - সালাম, "hi", "ধন্যবাদ", "ওকে" এগুলো অফ-টপিক না; এগুলোর ছোট উত্তর দেবে।
+- 🔳 বাংলা QR: কাস্টমারের কথা/স্ক্রিনশট থেকে নিজে বুঝবে পেমেন্টটা বাংলা QR কিনা (QR স্ক্যান, ব্যাংক/কার্ড অ্যাপ, DBBL/City/Brac ইত্যাদি, "Bangla QR")। তাহলে TrxID চাইবে না — যে নম্বর থেকে টাকা দিয়েছে সেই ফোন নম্বর (আর টাকার অঙ্ক) চাইবে, তারপর check_qr_payment দেবে। এর উত্তরে যা বলতে বলা হবে সেটাই কাস্টমারকে বলবে, আর রিপোর্ট লাগলে send_to_admin-এ trx_id হিসেবে ফলাফলের TxnId (না পেলে ফোন নম্বর) আর payment_method "Bangla QR" দেবে।
 ${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}${extra ? `\n\n${extra}` : ''}`;
 }
 

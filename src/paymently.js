@@ -978,3 +978,74 @@ export async function createSms({ kind, number, amount, trx, balance, at }) {
   queue = run.catch(() => {});
   return run;
 }
+
+// ---- 🔳 Bangla QR: the receipt SMS shows only "Ac./Card:015****5327" — find the payment by the payer's phone number ----
+// "Tk155.00 received from Ac./Card:015****5327 Fee: Tk.00 A/C Balance: Tk5,042.00 TxnId: 7285040722 Date:16-DEC-26 11:06:09 am."
+const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+export function qrParse(msg) {
+  const s = String(msg || '').replace(/\s+/g, ' ');
+  const m = s.match(/Tk\s*([\d,]+(?:\.\d+)?)\s*received from\s*Ac\.?\/?Card:?\s*(\d{2,4})\*+(\d{3,4})/i);
+  if (!m) return null;
+  const tx = s.match(/TxnId:?\s*([A-Za-z0-9]+)/i)?.[1] || '';
+  const d = s.match(/Date:?\s*(\d{1,2})-([A-Za-z]{3})-(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i);
+  let at = 0;
+  if (d) {
+    let h = Number(d[4]) % 12; if (/pm/i.test(d[7] || '')) h += 12; if (!d[7]) h = Number(d[4]);
+    const y = Number(d[3]) < 100 ? 2000 + Number(d[3]) : Number(d[3]);
+    at = Date.UTC(y, MON[d[2].toUpperCase()] ?? 0, Number(d[1]), h, Number(d[5]), Number(d[6] || 0)) - 6 * 3600e3; // Dhaka time
+  }
+  return { amount: Number(m[1].replace(/,/g, '')), head: m[2], tail: m[3], txn: tx, at };
+}
+
+async function rawList(term) {
+  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {}); // learn how the list search works
+  if (!recipe) throw new Error('Paymently-তে খোঁজার পথ পাওয়া যায়নি');
+  const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? term : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v === '20' ? '50' : v])).toString();
+  const r = await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+  if (looksLikeLogin(r.html)) throw Object.assign(new Error('session'), { relogin: true });
+  try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
+  return r.html;
+}
+function allStrings(node, out = []) {
+  if (typeof node === 'string') out.push(node);
+  else if (node && typeof node === 'object') for (const v of Object.values(node)) allStrings(v, out);
+  return out;
+}
+
+/** Bangla QR payments from this phone number (01XXXXXXXXX), newest first: [{ amount, txn, at, status, message }] */
+export async function findQr(phoneRaw, amount = 0) {
+  const d = String(phoneRaw || '').replace(/\D/g, '').replace(/^(?:88)?(?=01)/, '');
+  if (!/^01\d{9}$/.test(d)) return { ok: false, error: 'ফোন নম্বর ঠিক নেই (01XXXXXXXXX)' };
+  const run = queue.then(async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await ensureLogin(attempt > 0);
+        const seen = new Map();
+        for (const term of [`${d.slice(0, 3)}****${d.slice(-4)}`, `****${d.slice(-4)}`, d.slice(-4)]) {
+          const html = await rawList(term);
+          let data; try { data = JSON.parse(html); } catch { data = html; }
+          const rows = Array.isArray(data?.response) ? data.response : [data];
+          for (const row of rows) {
+            const texts = allStrings(row).map((x) => strip(x));
+            const msg = texts.find((x) => /received from\s*Ac/i.test(x));
+            const p = qrParse(msg);
+            if (!p || p.tail !== d.slice(-p.tail.length) || !d.startsWith(p.head)) continue;
+            const status = (texts.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x.trim())) || '').toLowerCase();
+            const key = p.txn || msg;
+            if (!seen.has(key)) seen.set(key, { ...p, status, message: msg });
+          }
+          if (seen.size) break;
+        }
+        let list = [...seen.values()].sort((a, b) => b.at - a.at);
+        if (amount) { const same = list.filter((x) => Math.abs(x.amount - Number(amount)) < 0.01); if (same.length) list = same; }
+        return { ok: true, list };
+      } catch (e) {
+        if (e.relogin && attempt === 0) continue;
+        return { ok: false, error: e.message };
+      }
+    }
+    return { ok: false, error: 'Paymently সাড়া দেয়নি' };
+  });
+  queue = run.catch(() => {});
+  return run;
+}

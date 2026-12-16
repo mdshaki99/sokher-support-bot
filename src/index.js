@@ -427,6 +427,20 @@ function toolHandlers(convo) {
       return { ok: true, message: CUSTOMER_WAIT_HINT };
     },
 
+    // 🔳 Bangla QR: find the payment by the payer's phone number (receipt SMS has only 015****5327)
+    async check_qr_payment(input) {
+      const r = await paymently.findQr(input.phone, Number(String(input.amount || '').replace(/[^\d.]/g, '')) || 0).catch((e) => ({ ok: false, error: e.message }));
+      if (!r.ok) return { ok: false, error: r.error, tell_customer: 'নম্বরটা ঠিক আছে কিনা দেখে আবার দিন (01XXXXXXXXX)।' };
+      const p = r.list[0];
+      if (!p) return { found: false, tell_customer: 'এই নম্বর থেকে এখনো কোনো বাংলা QR পেমেন্ট পাইনি। সাপোর্ট পিন আর টাকার অঙ্ক দিন, আমরা হাতে দেখে নিচ্ছি।', next: 'support PIN নিয়ে send_to_admin (trx_id = ফোন নম্বর, payment_method "Bangla QR")' };
+      const mins = Math.round((Date.now() - p.at) / 60000);
+      const facts = { found: true, amount: p.amount, txn_id: p.txn, paid_at: fmtTime(p.at), minutes_ago: mins, status: p.status || 'approved', other_payments_from_this_number: r.list.length - 1 };
+      if (/used/.test(p.status)) return { ...facts, tell_customer: `আপনার ${p.amount} টাকার বাংলা QR পেমেন্ট আগেই ভেরিফাই হয়ে গেছে। ওয়েবসাইটে ওয়ালেট ব্যালেন্স/অর্ডার দেখে নিন। তবু সমস্যা থাকলে সাপোর্ট পিন দিন।` };
+      if (mins <= 15) return { ...facts, tell_customer: `আপনার ${p.amount} টাকার পেমেন্ট পেয়েছি। এখনো ${15 - mins} মিনিট সময় আছে — এখনই ওয়েবসাইটে গিয়ে ভেরিফাই করে নিন।` };
+      return { ...facts, time_passed: true,
+        tell_customer: `আপনার ${p.amount} টাকার বাংলা QR পেমেন্ট পেয়েছি, কিন্তু পেমেন্টের পর ১৫ মিনিটের মধ্যে ভেরিফাই না হওয়ায় সময় চলে গেছে। চিন্তা করবেন না — আমরা টাকাটা ম্যানুয়ালি অ্যাড করে দেবো। আমাদেরকে কিছুক্ষণ সময় দিন, আমরা আপনার সমস্যা নিয়ে কাজ করছি।`,
+        next: `support PIN না থাকলে চেয়ে নাও, তারপর send_to_admin: trx_id "${p.txn}", amount "${p.amount}", payment_method "Bangla QR", problem "বাংলা QR — ১৫ মিনিট পার, টাকা হাতে যোগ করতে হবে"` };
+    },
     async check_order(input) {
       if (!site.configured()) return { ok: false, message: 'ওয়েবসাইট দেখা যাচ্ছে না — কাস্টমারকে বলো টিম দেখে জানাবে।' };
       try {
@@ -2916,6 +2930,16 @@ ${fmt.LINE}
     const out = await paymently.infoDebug(pmI[1]);
     await tg.editMessage(wait.message_id, '✅ নিচের পুরোটা কপি করে Claude-কে পাঠান।').catch(() => {});
     return sendChunks('<b>Paymently info:</b>', out);
+  }
+  // 🔳 /qr 01XXXXXXXXX [amount] — Bangla QR payments from this number (owner's own check)
+  const qrM = text.match(/^\/qr(?:@\w+)?\s*(\S*)\s*(\d+(?:\.\d+)?)?/i);
+  if (qrM) {
+    if (!qrM[1]) return tg.sendMessage('লিখুন: <code>/qr 01XXXXXXXXX</code> (চাইলে শেষে টাকার অঙ্ক)');
+    const wait = await tg.sendMessage('🔳 বাংলা QR পেমেন্ট খুঁজছি…');
+    const r = await paymently.findQr(qrM[1], Number(qrM[2]) || 0).catch((e) => ({ ok: false, error: e.message }));
+    const out = !r.ok ? `⚠️ ${tg.esc(r.error)}` : !r.list.length ? `❌ <code>${tg.esc(qrM[1])}</code> থেকে কোনো বাংলা QR পেমেন্ট পাইনি` :
+      `🔳 <b>${tg.esc(qrM[1])}</b> থেকে ${r.list.length}টা পেমেন্ট:\n${r.list.slice(0, 8).map((x) => { const m = Math.round((Date.now() - x.at) / 60000); return `• ${x.amount} টাকা · <code>${tg.esc(x.txn)}</code> · ${fmtTime(x.at)} · ${m <= 15 ? `⏳ ${15 - m} মিনিট বাকি` : '⌛ ১৫ মিনিট পার'}${x.status ? ` · ${tg.esc(x.status)}` : ''}`; }).join('\n')}\n\n👉 টাকা দিতে: <code>/check TxnId</code>`;
+    return tg.editMessage(wait.message_id, out).catch(() => tg.sendMessage(out));
   }
   // 👀 /watch TrxID — money given by hand, SMS not in Paymently yet → Used the moment it arrives
   const wM = text.match(/^\/(?:watch|nojor|নজর)(?:@\w+)?\s*(.*)$/i);
