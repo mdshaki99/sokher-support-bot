@@ -369,6 +369,9 @@ function toolHandlers(convo) {
   return {
     async send_to_admin(input) {
       if (convo._infoMode) return { ok: true, message: CUSTOMER_WAIT_HINT };
+      // what the customer already gave earlier (Bangla QR number / its TxnId) goes into the report too
+      if (convo.payPhone && !input.sender_number) input.sender_number = convo.payPhone;
+      if (convo.payTxn && (!input.trx_id || /^(?:88)?01\d{9}$/.test(String(input.trx_id).replace(/\D/g, '')))) input.trx_id = convo.payTxn;
       // Screenshot is optional: the bot checks the TrxID in Paymently anyway
       // Spam guard: only reports still OPEN in the last hour count — solved ones don't block a new problem
       const hourAgo = Date.now() - HOUR;
@@ -431,6 +434,12 @@ function toolHandlers(convo) {
     async check_qr_payment(input) {
       const r = await paymently.findQr(input.phone, Number(String(input.amount || '').replace(/[^\d.]/g, '')) || 0).catch((e) => ({ ok: false, error: e.message }));
       if (!r.ok) return { ok: false, error: r.error, tell_customer: 'নম্বরটা ঠিক আছে কিনা দেখে আবার দিন (01XXXXXXXXX)।' };
+      const phone = String(input.phone || '').replace(/\D/g, '').replace(/^88(?=01)/, '');
+      convo.payPhone = phone; convo.payTxn = r.list[0]?.txn || convo.payTxn || '';
+      for (const t of store.ticketsWhere((x) => x.wa === convo.wa && ['open', 'need_info'].includes(x.status))) {
+        store.updateTicket(t.ref, { sender_number: phone, payment_method: t.payment_method || 'Bangla QR', ...(r.list[0]?.txn && t.trx_id !== r.list[0].txn ? { extraTrx: [...new Set([...(t.extraTrx || []), r.list[0].txn])] } : {}) });
+      }
+      store.save();
       const p = r.list[0];
       if (!p) return { found: false, tell_customer: 'এই নম্বর থেকে এখনো কোনো বাংলা QR পেমেন্ট পাইনি। সাপোর্ট পিন আর টাকার অঙ্ক দিন, আমরা হাতে দেখে নিচ্ছি।', next: 'support PIN নিয়ে send_to_admin (trx_id = ফোন নম্বর, payment_method "Bangla QR")' };
       const mins = Math.round((Date.now() - p.at) / 60000);
@@ -1494,6 +1503,19 @@ function suggestFor(t, f = {}) {
   return null;
 }
 
+// 👤📱🔑🧾 the facts of a report in a few short lines (on every suggestion / reminder)
+function reportFacts(t) {
+  const c = store.getConvo(t.wa);
+  const waShow = /^\d{8,15}$/.test(String(t.wa)) ? `+${t.wa}` : c?.username ? `@${c.username}` : 'ইউজারনেম (নম্বর লুকানো)';
+  const trxs = [t.trx_id, ...(t.extraTrx || [])].filter(Boolean);
+  return [
+    `👤 ${tg.esc(t.name || c?.name || '—')} · 📱 ${tg.esc(waShow)}`,
+    `🔑 পিন: <code>${tg.esc(t.support_pin || '—')}</code>`,
+    trxs.length ? `🧾 TrxID: ${trxs.map((x) => `<code>${tg.esc(x)}</code>`).join(', ')}` : '',
+    t.sender_number ? `📲 টাকা পাঠানো নম্বর: <code>${tg.esc(t.sender_number)}</code>` : '',
+    t.amount || t.payment_method ? `💰 ${t.amount ? `${tg.esc(t.amount)} টাকা` : ''}${t.payment_method ? ` · ${tg.esc(t.payment_method)}` : ''}` : '',
+  ].filter(Boolean).join('\n');
+}
 function suggestButtons(t, sg) {
   if (!sg) return [];
   const b = {
@@ -1534,8 +1556,8 @@ async function autoInfoCheck(t, texts, imageIds) {
   }
   const already = new Set([String(t.trx_id || '').toUpperCase(), ...(t.extraTrx || [])]);
   const trxs = [...new Set([...(info.trx_ids || []).map((x) => String(x).trim().toUpperCase()), ...fromText])].filter((x) => x && !already.has(x)).slice(0, 2);
-  if (!trxs.length) return;
-  store.updateTicket(t.ref, { extraTrx: [...(t.extraTrx || []), ...trxs], ...(info.amount && !t.amount ? { amount: info.amount } : {}) });
+  if (!trxs.length) { if (info.sender_number && !t.sender_number) store.updateTicket(t.ref, { sender_number: info.sender_number }); return; }
+  store.updateTicket(t.ref, { extraTrx: [...(t.extraTrx || []), ...trxs], ...(info.amount && !t.amount ? { amount: info.amount } : {}), ...(info.sender_number && !t.sender_number ? { sender_number: info.sender_number } : {}) });
   for (const trx of trxs) {
     // same routing as a new report, but posted as its own card under the report
     await autoPaymentlyCheck({ ...store.getTicket(t.ref), trx_id: trx, payment_channel: info.payment_channel || t.payment_channel, _extra: true });
@@ -1770,7 +1792,7 @@ async function reopenReport(ref, replyTo) {
   // the suggestion (add money / complete / cancel / retry…) with its buttons
   if (open && fresh.suggest) {
     const sg = fresh.suggest;
-    await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${fresh.ref}</b>`, [sg.title, sg.why || '']), { replyTo: m?.message_id, buttons: suggestButtons(fresh, sg) });
+    await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${fresh.ref}</b>`, [sg.title, sg.why || ''], reportFacts(fresh)), { replyTo: m?.message_id, buttons: suggestButtons(fresh, sg) });
   } else if (open && fresh.trx_id) {
     await tg.sendMessage('💡 সাজেশন নেই — 🔄 চাপলে TrxID আবার চেক করে নতুন সাজেশন দেবে।', { replyTo: m?.message_id, buttons: [[{ text: '🔄 আবার চেক করুন', callback_data: `r:${fresh.ref}`, style: 'primary' }]] });
   }
@@ -3527,7 +3549,7 @@ async function remindOpenReports() {
       const m1 = await tg.sendMessage(`${head}\n\n${reportText(t)}`, { chatId: logChat, buttons: reportButtons(t) }).catch(() => null);
       if (m1?.message_id) ids.push(m1.message_id);
       if (t.suggest) {
-        const m2 = await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${t.ref}</b>`, [t.suggest.title, t.suggest.why || '']), { chatId: logChat, replyTo: m1?.message_id, buttons: suggestButtons(t, t.suggest) }).catch(() => null);
+        const m2 = await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${t.ref}</b>`, [t.suggest.title, t.suggest.why || ''], reportFacts(t)), { chatId: logChat, replyTo: m1?.message_id, buttons: suggestButtons(t, t.suggest) }).catch(() => null);
         if (m2?.message_id) ids.push(m2.message_id);
       }
       store.updateTicket(t.ref, { remindMsg: { chat: logChat, ids } });

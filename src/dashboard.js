@@ -152,7 +152,7 @@ export function mountDashboard(app, d) {
     // 🔎 every TrxID / support PIN a customer gave → searchable in the chat list
     const ids = new Map();
     const addId = (wa, x) => { if (!wa || !x) return; const k = String(wa); if (!ids.has(k)) ids.set(k, new Set()); ids.get(k).add(String(x)); };
-    for (const t of store.ticketsWhere(() => true)) { addId(t.wa, t.trx_id); addId(t.wa, t.support_pin); addId(t.wa, t.ref); addId(t.wa, t.order_id); }
+    for (const t of store.ticketsWhere(() => true)) { addId(t.wa, t.trx_id); addId(t.wa, t.support_pin); addId(t.wa, t.ref); addId(t.wa, t.order_id); addId(t.wa, t.sender_number); for (const x of t.extraTrx || []) addId(t.wa, x); }
     const TRX = /\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8,12}\b/gi;
     const searchText = (c) => {
       for (const m of (c.log || []).slice(-300)) if (m.from === 'customer') for (const x of String(m.text || '').match(TRX) || []) addId(c.wa, x);
@@ -551,9 +551,12 @@ mic.onclick=function(){
 ${suggestBox(t, key, backTo)}
 ${t.fraud ? `<div class="alert">🚨 ${esc(t.fraud.replace(/^🚨\s*/, ''))}</div>` : ''}
 <dl class="kv">
-<dt>👤 কাস্টমার</dt><dd>${esc(t.name || '—')}<br><a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a></dd>
+<dt>👤 কাস্টমার</dt><dd>${esc(t.name || '—')}<br>${/^\d{8,15}$/.test(String(t.wa)) ? `<a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a>` : `<span class="soft">${esc(store.getConvo(t.wa)?.username ? '@' + store.getConvo(t.wa).username : 'ইউজারনেম (নম্বর লুকানো)')}</span>`}</dd>
 <dt>🔑 সাপোর্ট পিন</dt><dd class="mono copy" onclick="cp(this)">${esc(t.support_pin || '—')}</dd>
 <dt>🧾 TrxID</dt><dd class="mono copy" onclick="cp(this)">${esc(t.trx_id || '—')}</dd>
+${(t.extraTrx || []).length ? `<dt>🧾 আরও TrxID</dt><dd class="mono">${(t.extraTrx || []).map((x) => `<span class="copy" onclick="cp(this)">${esc(x)}</span>`).join(', ')}</dd>` : ''}
+${t.sender_number ? `<dt>📲 টাকা পাঠানো নম্বর</dt><dd class="mono copy" onclick="cp(this)">${esc(t.sender_number)}</dd>` : ''}
+${t.payment_method ? `<dt>💳 মেথড</dt><dd>${esc(t.payment_method)}</dd>` : ''}
 <dt>💰 টাকা</dt><dd>${t.amount ? `${esc(t.amount)} টাকা` : '—'}${CH[t.payment_channel] ? ` · ${CH[t.payment_channel]}` : ''}</dd>
 <dt>📝 সমস্যা</dt><dd class="soft">${esc(d.CATEGORIES[t.category] || t.category || '')}${t.problem ? `<br>${esc(t.problem)}` : ''}</dd>
 ${t.claimedBy || t.handledBy ? `<dt>🙋 দেখছেন</dt><dd>${esc(t.handledBy || t.claimedBy)}</dd>` : ''}
