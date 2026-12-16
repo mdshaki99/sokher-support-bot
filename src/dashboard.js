@@ -158,6 +158,10 @@ export function mountDashboard(app, d) {
       for (const m of (c.log || []).slice(-300)) if (m.from === 'customer') for (const x of String(m.text || '').match(TRX) || []) addId(c.wa, x);
       return [...(ids.get(String(c.wa)) || [])].join(' ');
     };
+    const n10 = (x) => String(x || '').replace(/\D/g, '').slice(-10);
+    const openByWa = new Map();
+    for (const t of store.ticketsWhere((t) => ['open', 'need_info'].includes(t.status))) { openByWa.set(String(t.wa), t.ref); if (n10(t.wa).length === 10) openByWa.set(n10(t.wa), t.ref); }
+    const openRef = (c) => openByWa.get(String(c.wa)) || (n10(c.wa).length === 10 ? openByWa.get(n10(c.wa)) : '');
     const convos = store
       .allConvos()
       .filter((c) => c.log?.length)
@@ -180,7 +184,7 @@ export function mountDashboard(app, d) {
             : st === 'delivered' ? '<span class="tag sent">✓✓ পৌঁছেছে, দেখেনি</span>'
               : st === 'sent' ? '<span class="tag sent">✓ গেছে</span>' : st === 'failed' ? '<span class="tag unread">⚠️ যায়নি</span>' : '';
         return `<a class="card${c.unread ? ' new' : ''}" href="/admin/c/${esc(c.wa)}?key=${key}" data-s="${esc((c.name || '') + ' ' + c.wa + ' ' + searchText(c))}" data-f="${c.unread ? 'unread ' : ''}${state}">
-<div class="top"><span class="name">${esc(c.name || 'নাম নেই')}</span><span class="when">${ago(c.lastActivity)}</span></div>
+<div class="top"><span class="name">${esc(c.name || 'নাম নেই')}${openRef(c) ? ` <span style="font-size:12px;padding:2px 8px;border-radius:10px;background:#fde8e8;color:#b42318">📋 ${esc(openRef(c))}</span>` : ''}</span><span class="when">${ago(c.lastActivity)}</span></div>
 <div class="prev">${esc(prefix + prev)}</div>
 ${c.unread ? `<span class="tag unread">🔴 ${c.unread}টি নতুন · আপনি দেখেননি</span>` : ''}${stateTag}<span class="tag">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : 'ইউজারনেম আইডি')}</span>${d.isLive(c) ? '<span class="tag live">💬 আপনি কথা বলছেন</span>' : ''}${openBy.has(c.wa) ? '<span class="tag open">⏳ খোলা রিপোর্ট</span>' : ''}
 </a>`;
@@ -335,14 +339,23 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
     const key = esc(req.query.key);
     const c = store.getConvo(req.params.wa);
     if (c.unread) { c.unread = 0; store.save(); }
-    const tickets = store.ticketsWhere((t) => t.wa === c.wa).sort((a, b) => b.createdAt - a.createdAt);
+    // the same customer even if the number was saved differently (+880…, 880…, 01…)
+    const n10 = (x) => String(x || '').replace(/\D/g, '').slice(-10);
+    const mine = (t) => t.wa === c.wa || (n10(t.wa).length === 10 && n10(t.wa) === n10(c.wa));
+    const tickets = store.ticketsWhere(mine).sort((a, b) => b.createdAt - a.createdAt);
     const reports = tickets.slice(0, 5).map((t) => reportCard(t, key, false, `/admin/c/${c.wa}`)).join('');
+    // 📋 report numbers right at the top — tap to jump to that report
+    const isOpenT = (t) => ['open', 'need_info'].includes(t.status);
+    const chips = tickets.length ? `<div class="box" style="padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><b style="font-size:13px">📋 রিপোর্ট:</b>${tickets.slice(0, 8).map((t) => `<a href="#rep-${esc(t.ref)}" style="text-decoration:none;padding:4px 10px;border-radius:14px;font-size:13px;font-weight:600;${isOpenT(t) ? 'background:#fde8e8;color:#b42318' : 'background:#e7f3ef;color:#0b6e4f'}">${isOpenT(t) ? '🔴' : '✅'} ${esc(t.ref)}</a>`).join('')}</div>` : '';
     const isBlocked = Boolean(d.blocked()[c.wa]);
     const bar = `<div class="box" style="padding:8px">
 <form method="post" action="/admin/c/${esc(c.wa)}/pinvideo" style="display:inline">${`<input type="hidden" name="key" value="${key}">`}<button class="light" style="background:#e7f3ef;color:#0b6e4f">🔑 পিন ভিডিও পাঠান</button></form>
 <a class="btn light" href="/admin/tools?key=${key}${tickets[0]?.support_pin ? `&pin=${encodeURIComponent(tickets[0].support_pin)}` : ''}#balance">💰 ব্যালেন্স</a>
 <form method="post" action="/admin/c/${esc(c.wa)}/block" style="display:inline"><input type="hidden" name="key" value="${key}"><button class="${isBlocked ? '' : 'red'}">${isBlocked ? '✅ আনব্লক' : '🚫 ব্লক'}</button></form></div>`;
     const who = { customer: '👤 কাস্টমার', bot: '🤖 বট', admin: '🧑‍💼 আপনি' };
+    const marks = [...tickets].sort((a, b) => a.createdAt - b.createdAt);
+    const markAt = (t0, t1) => marks.filter((t) => t.createdAt > t0 && t.createdAt <= t1).map((t) => `<div id="rep-${esc(t.ref)}" style="text-align:center;margin:10px 0"><span style="display:inline-block;padding:5px 12px;border-radius:14px;background:${isOpenT(t) ? '#fde8e8;color:#b42318' : '#e7f3ef;color:#0b6e4f'};font-size:13px;font-weight:600">📋 ${esc(t.ref)} তৈরি হলো · ${isOpenT(t) ? 'খোলা' : 'সমাধান'}${t.problem_bn ? ` — ${esc(String(t.problem_bn).slice(0, 60))}` : ''}</span></div>`).join('');
+    let prevT = 0;
     const msgs = (c.log || [])
       .map(
         (m) => {
@@ -352,12 +365,13 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
               : m.media?.k === 'document' ? `<a href="${src(m.media.id)}" target="_blank">📥 খুলুন</a><br>` : '';
           const tick = m.from === 'customer' || !m.st ? '' : m.st === 'read' ? '<span class="tick read" title="কাস্টমার দেখেছে">✓✓</span>'
             : m.st === 'delivered' ? '<span class="tick" title="পৌঁছেছে, দেখেনি">✓✓</span>' : m.st === 'failed' ? '<span class="tick fail">⚠️ যায়নি</span>' : '<span class="tick" title="গেছে">✓</span>';
-          return `<div class="msg ${m.from}"><div class="who">${who[m.from] || m.from}</div>${
+          const mk = markAt(prevT, m.t); prevT = m.t;
+          return `${mk}<div class="msg ${m.from}"><div class="who">${who[m.from] || m.from}</div>${
             m.img ? `<a href="${src(m.img)}"><img loading="lazy" src="${src(m.img)}" alt="ছবি"></a>` : ''
           }${med}${esc(m.text)}<small>${time(m.t)}${tick}</small></div>`;
         }
       )
-      .join('');
+      .join('') + markAt(prevT, Infinity);
     const open24 = Date.now() - (c.lastInbound || 0) < 23.5 * 3600e3;
     const flash = req.query.ok === '1' ? '<p class="note" style="color:#0b6e4f">✔️ পাঠানো হয়েছে</p>' : req.query.ok === '0' ? '<p class="note" style="color:#b42318">⚠️ পাঠানো যায়নি (২৪ ঘণ্টা পার হয়েছে)</p>' : '';
 
@@ -366,7 +380,7 @@ ${tile('/admin/tools', '🧰', 'সব টুলস', undefined, false)}
         c.name || c.wa,
         `<header><a href="/admin?key=${key}">←</a><h1>${esc(c.name || 'কাস্টমার')}<br><small style="font-weight:400;font-size:12px">${/^\d+$/.test(c.wa) ? '+' + esc(c.wa) : esc(c.username ? '@' + c.username : c.wa)}</small></h1>
 <a href="https://wa.me/${esc(c.wa)}" style="font-size:14px">WhatsApp</a></header>
-<div class="wrap">${req.query.msg ? `<div class="flash ${req.query.bad ? 'bad' : 'ok'}">${esc(req.query.msg)}</div>` : ''}${bar}${reports}${flash}<div class="chat">${msgs || '<p class="note">কোনো মেসেজ নেই</p>'}</div></div>
+<div class="wrap">${req.query.msg ? `<div class="flash ${req.query.bad ? 'bad' : 'ok'}">${esc(req.query.msg)}</div>` : ''}${chips}${bar}${reports}${flash}<div class="chat">${msgs || '<p class="note">কোনো মেসেজ নেই</p>'}</div></div>
 <div class="compose"><div class="modes">${
           d.isLive(c)
             ? `💬 এখন আপনি কথা বলছেন (বট চুপ) <form method="post" action="/admin/c/${esc(c.wa)}/mode"><input type="hidden" name="key" value="${key}"><input type="hidden" name="mode" value="bot"><button>🤖 বটকে ফেরত দিন</button></form>`
