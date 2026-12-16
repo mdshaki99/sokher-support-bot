@@ -2937,7 +2937,7 @@ ${fmt.LINE}
     if (!qrM[1]) return tg.sendMessage('লিখুন: <code>/qr 01XXXXXXXXX</code> (চাইলে শেষে টাকার অঙ্ক)');
     const wait = await tg.sendMessage('🔳 বাংলা QR পেমেন্ট খুঁজছি…');
     const r = await paymently.findQr(qrM[1], Number(qrM[2]) || 0).catch((e) => ({ ok: false, error: e.message }));
-    const out = !r.ok ? `⚠️ ${tg.esc(r.error)}` : !r.list.length ? `❌ <code>${tg.esc(qrM[1])}</code> থেকে কোনো বাংলা QR পেমেন্ট পাইনি` :
+    const out = !r.ok ? `⚠️ ${tg.esc(r.error)}` : !r.list.length ? `❌ <code>${tg.esc(qrM[1])}</code> থেকে কোনো বাংলা QR পেমেন্ট পাইনি${r.sample ? `\n<i>শেষ ৪ অঙ্কে যা পেলাম (মেলেনি):</i>\n<code>${tg.esc(r.sample)}</code>` : ''}` :
       `🔳 <b>${tg.esc(qrM[1])}</b> থেকে ${r.list.length}টা পেমেন্ট:\n${r.list.slice(0, 8).map((x) => { const m = Math.round((Date.now() - x.at) / 60000); return `• ${x.amount} টাকা · <code>${tg.esc(x.txn)}</code> · ${fmtTime(x.at)} · ${m <= 15 ? `⏳ ${15 - m} মিনিট বাকি` : '⌛ ১৫ মিনিট পার'}${x.status ? ` · ${tg.esc(x.status)}` : ''}`; }).join('\n')}\n\n👉 টাকা দিতে: <code>/check TxnId</code>`;
     return tg.editMessage(wait.message_id, out).catch(() => tg.sendMessage(out));
   }

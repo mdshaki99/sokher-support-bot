@@ -998,7 +998,14 @@ export function qrParse(msg) {
 }
 
 async function rawList(term) {
-  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {}); // learn how the list search works
+  if (!recipe) {
+    // open the Stored/SMS data page and learn its Search (the "All" tab) the same way a TrxID search does
+    for (const root of rootName ? [rootName] : ['sms-data', 'admin/sms-data', '/admin/sms-data', 'sms-data/']) {
+      const pg = await loadRoot(root, {}).catch(() => null);
+      if (pg && pg.status < 400 && !looksLikeLogin(pg.html) && /sms-data-list|load_data_list/i.test(pg.html)) { rootName = root; await smsDataList(pg.html, 'ZZZZZZZZ').catch(() => {}); if (recipe) break; }
+    }
+    if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
+  }
   if (!recipe) throw new Error('Paymently-তে খোঁজার পথ পাওয়া যায়নি');
   const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? term : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v === '20' ? '50' : v])).toString();
   const r = await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
@@ -1020,13 +1027,14 @@ export async function findQr(phoneRaw, amount = 0) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await ensureLogin(attempt > 0);
-        const seen = new Map();
-        for (const term of [`${d.slice(0, 3)}****${d.slice(-4)}`, `****${d.slice(-4)}`, d.slice(-4)]) {
+        const seen = new Map(); let sample = '';
+        for (const term of [d.slice(-4)]) {
           const html = await rawList(term);
           let data; try { data = JSON.parse(html); } catch { data = html; }
           const rows = Array.isArray(data?.response) ? data.response : [data];
           for (const row of rows) {
             const texts = allStrings(row).map((x) => strip(x));
+            if (!sample && texts.some((x) => x.includes(d.slice(-4)))) sample = texts.filter((x) => x && x.length < 400).join(' | ').slice(0, 400);
             const msg = texts.find((x) => /received from\s*Ac/i.test(x));
             const p = qrParse(msg);
             if (!p || p.tail !== d.slice(-p.tail.length) || !d.startsWith(p.head)) continue;
@@ -1038,7 +1046,7 @@ export async function findQr(phoneRaw, amount = 0) {
         }
         let list = [...seen.values()].sort((a, b) => b.at - a.at);
         if (amount) { const same = list.filter((x) => Math.abs(x.amount - Number(amount)) < 0.01); if (same.length) list = same; }
-        return { ok: true, list };
+        return { ok: true, list, sample };
       } catch (e) {
         if (e.relogin && attempt === 0) continue;
         return { ok: false, error: e.message };
