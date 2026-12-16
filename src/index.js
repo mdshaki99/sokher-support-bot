@@ -947,7 +947,17 @@ async function balanceStart(arg, chatMsgId, opts = {}) {
     .match(/^(\S+) ([+-]?\d+(?:\.\d{1,2})?)(?: (?:(?:trx\s?id|trxid|trx|tx\s?id|txn)\s?[:=#-]?\s?)?([A-Za-z0-9-]{5,40}))?$/i);
   if (!m) return tg.sendMessage('লিখুন এভাবে:\n<code>151203 500</code> → ব্যালেন্স ঠিক ৫০০ করবে\n<code>151203 +500</code> → ৫০০ যোগ করবে\n<code>151203 -100</code> → ১০০ কমাবে\n<code>151203 +500 BKA1B2C3D4</code> → ৫০০ যোগ করে ওই TrxID Paymently-তে Used করবে\n(পিনের জায়গায় Gmail দিলেও হবে)', { replyTo: chatMsgId });
   if (!site.configured()) return tg.sendMessage('Render-এ SITE_EMAIL আর SITE_PASSWORD দেওয়া হয়নি।');
-  const [, term, amt, trxTyped] = m;
+  let [, term, amt, trxTyped] = m;
+  // 🔳 a phone number in place of the TrxID → that number's Bangla QR payment (same amount, not used yet)
+  if (trxTyped && /^(?:\+?88)?01\d{9}$/.test(trxTyped.replace(/-/g, ''))) {
+    const q = await paymently.findQr(trxTyped, Math.abs(Number(amt)) || 0).catch((e) => ({ ok: false, error: e.message }));
+    const free = (q.list || []).filter((x) => x.txn && !/used/.test(x.status) && Math.abs(x.amount - Math.abs(Number(amt))) < 0.01);
+    if (!q.ok) return tg.sendMessage(`⚠️ বাংলা QR খোঁজা যায়নি: ${tg.esc(q.error || '')}`, { replyTo: chatMsgId });
+    if (!free.length) return tg.sendMessage(`❌ <code>${tg.esc(trxTyped)}</code> থেকে ${Math.abs(Number(amt))} টাকার কোনো অব্যবহৃত বাংলা QR পেমেন্ট পাইনি।\nদেখতে: <code>/qr ${tg.esc(trxTyped)}</code>`, { replyTo: chatMsgId });
+    if (free.length > 1) return tg.sendMessage(`⚠️ এই নম্বর থেকে ${Math.abs(Number(amt))} টাকার ${free.length}টা পেমেন্ট আছে — কোনটা, TxnId দিয়ে লিখুন:\n${free.map((x) => `<code>${tg.esc(term)} ${amt} ${x.txn}</code> · ${fmtTime(x.at)}`).join('\n')}`, { replyTo: chatMsgId });
+    trxTyped = free[0].txn;
+    await tg.sendMessage(`🔳 বাংলা QR পেমেন্ট পেলাম: <code>${tg.esc(trxTyped)}</code> · ${free[0].amount} টাকা · ${fmtTime(free[0].at)}`, { replyTo: chatMsgId }).catch(() => {});
+  }
   if (trxTyped) opts = { ...opts, trx: trxTyped };
   if (opts.trx && /^\+/.test(amt)) {
     const u0 = usedTrx(opts.trx);
