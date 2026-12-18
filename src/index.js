@@ -3874,7 +3874,7 @@ async function pollPaymentlySms() {
     meta.pmPollStarted = true; store.save();
   } finally { pmPollBusy = false; }
 }
-setInterval(() => pollPaymentlySms().catch((e) => console.error('[pm poll]', e.message)), 60 * 1000).unref?.();
+setInterval(() => pollPaymentlySms().catch((e) => console.error("[pm poll]", e.message)), 15 * 1000).unref?.();
 
 async function onPhoneSms(p) {
   const from = String(p.from || '').slice(0, 40); const body = String(p.body || '').slice(0, 2000);
