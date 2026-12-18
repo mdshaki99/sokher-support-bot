@@ -1095,3 +1095,33 @@ export async function findQr(phoneRaw, amount = 0) {
   queue = run.catch(() => {});
   return run;
 }
+
+// ---- 📩 the newest SMS in Paymently (for the SMS group) ----
+// a list row: "Infinix X688B | bKash | Personal | 01712345678 | DLE4TJOXKY | BDT 500.00 | BDT 6291.00 | approved | Dec 16 02:01 PM"
+export function rowFields(texts) {
+  const t = texts.map((x) => strip(String(x)).trim()).filter(Boolean);
+  const method = t.find((x) => /^(bkash|nagad|rocket|upay|tap|cellfin|surecash|mcash|ipay)$/i.test(x));
+  if (!method) return null;
+  const phone = t.find((x) => /^(?:\+?88)?01\d{9}$/.test(x) || /^\d{2,4}\*+\d{3,4}$/.test(x)) || '';
+  const amts = t.map((x) => x.match(/^(?:BDT|Tk\.?|৳)\s*([\d,]+(?:\.\d+)?)$/i)).filter(Boolean);
+  const trx = t.find((x) => /^[A-Za-z0-9]{8,14}$/.test(x) && /\d/.test(x) && !/^(?:88)?01\d{9}$/.test(x)) || '';
+  const status = (t.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x)) || '').toLowerCase();
+  const when = t.find((x) => /^[A-Za-z]{3}\s+\d{1,2}(?:,?\s*\d{4})?\s+\d{1,2}:\d{2}/.test(x)) || '';
+  const device = t[0] && t[0] !== method ? t[0] : '';
+  return trx ? { method, phone, trx, amount: amts[0] ? Number(amts[0][1].replace(/,/g, '')) : 0, balance: amts[1] ? Number(amts[1][1].replace(/,/g, '')) : 0, status, when, device } : null;
+}
+/** newest rows of Paymently's list (empty search) — [] when the search isn't learned yet */
+export async function newest(bootTrx = '') {
+  const run = queue.then(async () => {
+    await ensureLogin();
+    if (!recipe && bootTrx) await searchViaRoot(bootTrx).catch(() => {});
+    if (!recipe) return [];
+    const html = await rawList('');
+    let data; try { data = JSON.parse(html); } catch { data = html; }
+    const rows = Array.isArray(data?.response) ? data.response
+      : typeof data === 'string' ? (data.replace(/\\"/g, '"').replace(/\\\//g, '/').match(/<tr[\s\S]*?<\/tr>/gi) || []) : [];
+    return rows.map((r) => rowFields(allStrings(r))).filter(Boolean);
+  });
+  queue = run.catch(() => {});
+  return run;
+}

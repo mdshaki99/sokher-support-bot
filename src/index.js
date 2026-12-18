@@ -3837,20 +3837,56 @@ const SMS_FROM = /bkash|nagad|16216|rocket|dbbl|^16247$|^16167$/i;
 const smsKind = (from, body) => (/nagad/i.test(from) || /Money Received\.[\s\S]*TxnID/i.test(body) ? 'nagad' : /16216|rocket|dbbl/i.test(from) || /received from Ac\.\/Card/i.test(body) ? 'rocket' : /bkash/i.test(from) || /You have received Tk/i.test(body) ? 'bkash' : '');
 const smsSeen = new Map();
 const smsOffers = new Map();
+function smsShown(trx, msgId, chat) {
+  const meta = store.meta(); meta.smsShown ||= {};
+  meta.smsShown[String(trx).toUpperCase()] = { m: msgId || 0, c: chat, t: Date.now() };
+  for (const [k, v] of Object.entries(meta.smsShown)) if (Date.now() - v.t > 7 * 86400e3) delete meta.smsShown[k];
+  store.save();
+}
+// 🏦 every new SMS that reaches Paymently also goes to the SMS group (once; phone copies are not repeated)
+let pmPollBusy = false;
+async function pollPaymentlySms() {
+  if (pmPollBusy || !paymently.configured?.()) return;
+  const meta = store.meta(); const chat = meta.smsLogChat; if (!chat) return;
+  pmPollBusy = true;
+  try {
+    const rows = await paymently.newest(meta.pmBootTrx || '').catch(() => []);
+    if (!rows.length) return;
+    meta.smsShown ||= {};
+    const first = !meta.pmPollStarted;
+    for (const r of rows.slice().reverse()) {
+      const k = r.trx.toUpperCase();
+      if (meta.smsShown[k]) continue;
+      meta.pmBootTrx = r.trx;
+      if (first) { meta.smsShown[k] = { m: 0, c: chat, t: Date.now() }; continue; } // old ones: don't flood the group
+      const app = /nagad/i.test(r.method) ? '🧡 নগদ' : /bkash/i.test(r.method) ? '🩷 বিকাশ' : /rocket/i.test(r.method) ? '🚀 রকেট' : `💳 ${r.method}`;
+      const st = /used/.test(r.status) ? '🔒 Used' : /approved/.test(r.status) ? '✅ Approved' : r.status;
+      const m = await tg.sendMessage(`${app} · 🏦 Paymently${r.device ? ` · ${tg.esc(r.device)}` : ''}\n💰 <b>${r.amount} টাকা</b>${r.phone ? ` · 📱 ${tg.esc(r.phone)}` : ''} · 🧾 <code>${tg.esc(r.trx)}</code>${st ? `\n${tg.esc(st)}` : ''}${r.when ? ` · 🕒 ${tg.esc(r.when)}` : ''}`, { chatId: chat }).catch(() => null);
+      smsShown(r.trx, m?.message_id, chat);
+    }
+    meta.pmPollStarted = true; store.save();
+  } finally { pmPollBusy = false; }
+}
+setInterval(() => pollPaymentlySms().catch((e) => console.error('[pm poll]', e.message)), 60 * 1000).unref?.();
+
 async function onPhoneSms(p) {
   const from = String(p.from || '').slice(0, 40); const body = String(p.body || '').slice(0, 2000);
   if (!body || !SMS_FROM.test(from) && !/TrxID|TxnID|TxnId/i.test(body)) return { ok: true, skipped: true };
+  // only money-in messages (never OTP / PIN / cash-out / offers)
+  if (!/received|Money Received|Cash In|পেয়েছেন|জমা হয়েছে/i.test(body) || /OTP|verification code|PIN|পিন/i.test(body)) return { ok: true, skipped: true };
   const key = crypto.createHash('sha1').update(from + body).digest('hex');
   if (smsSeen.has(key)) return { ok: true, dup: true };
   smsSeen.set(key, Date.now()); for (const [k, t] of smsSeen) if (Date.now() - t > 3 * 86400e3) smsSeen.delete(k);
   const kind = smsKind(from, body);
   const parsed = kind ? paymently.smsParse(kind, body) : null;
   const trx = parsed?.trx || body.match(/(?:TrxID|TxnID|TxnId)[:\s]*([A-Za-z0-9]{6,20})/i)?.[1] || '';
+  if (trx && store.meta().smsShown?.[trx.toUpperCase()]) return { ok: true, dup: true }; // already shown (from Paymently or another phone)
   const dev = `${String(p.device || 'ফোন').slice(0, 30)}${p.sim ? ` · SIM ${String(p.sim).slice(0, 3)}` : ''}`;
   const app = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট' }[kind] || '📩 SMS';
   const chat = store.meta().smsLogChat || inboxChat() || config.tg.chatId;
   const head = `${app} · ${tg.esc(dev)}${parsed ? `\n💰 <b>${tg.esc(String(parsed.amount))} টাকা</b> · 📱 ${tg.esc(String(parsed.number || ''))}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}` : trx ? `\n🧾 <code>${tg.esc(trx)}</code>` : ''}`;
   const m = await tg.sendMessage(`${head}\n<blockquote expandable>${tg.esc(body)}</blockquote>`, { chatId: chat }).catch(() => null);
+  if (trx) smsShown(trx, m?.message_id, chat);
   // money in → is it in Paymently? (Paymently's own phone app sometimes misses one)
   if (parsed && trx) setTimeout(async () => {
     const r = await paymently.lookup(trx).catch(() => ({ ok: false }));
