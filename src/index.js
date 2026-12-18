@@ -1888,7 +1888,9 @@ async function checkTrx(raw, { replyTo } = {}) {
     return tg.sendMessage('⚠️ TrxID ঠিক মনে হচ্ছে না। শুধু আইডিটা লিখুন, যেমন <code>BKG7XY12AB</code>', { replyTo });
   }
   const wait = await tg.sendMessage(`🔎 <code>${tg.esc(trx)}</code> চেক করছি…`, { replyTo }).catch(() => null);
-  const text = await trxCard(trx);
+  // never leave "চেক করছি…" hanging: an error or a very slow panel still gets an answer
+  const text = await Promise.race([trxCard(trx), new Promise((_, rej) => setTimeout(() => rej(new Error('৯০ সেকেন্ডেও উত্তর আসেনি (EPS/Paymently ধীর)')), 90000))])
+    .catch((e) => `⚠️ <code>${tg.esc(trx)}</code> চেক শেষ হয়নি: ${tg.esc(e.message)}\nএকটু পরে আবার দিন।`);
   // buttons: the report about this TrxID, or add the money right here
   const rows = [];
   const tks = store.ticketsWhere((x) => [x.trx_id, ...(x.extraTrx || [])].some((v) => String(v || '').toUpperCase() === trx.toUpperCase())).sort((a, b) => b.createdAt - a.createdAt).slice(0, 2);

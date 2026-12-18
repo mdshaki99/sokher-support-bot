@@ -473,10 +473,10 @@ export async function partnerSearch(trx, _retried = false) {
   if (res && !res.found && !res.authError && !res.notFoundPath) {
     const rec = searchRecipe(api?.js || '');
     const others = (rec?.fields || []).map(([k]) => k).filter((k) => k !== 'partnerTransactionId' && /transaction|trx|refer/i.test(k) && !/date|type|status/i.test(k));
-    for (const field of others) {
-      const r2 = await partnerSearchOnce(trx, { field }).catch(() => null);
-      if (r2?.found) { r2.field = field; res = r2; break; }
-    }
+    // all at once (not one after another) and with a shorter wait, so the answer stays quick
+    const tries = await Promise.all(others.map((field) => partnerSearchOnce(trx, { field, timeoutMs: 20000 }).then((r2) => (r2 ? { ...r2, field } : null)).catch(() => null)));
+    const hit = tries.find((x) => x?.found);
+    if (hit) res = hit;
   }
   // EPS sometimes keeps answering "200, 0 records" after its own session quietly died.
   // So an empty answer is double-checked with a TrxID that WAS found before: if that is gone too, the session is dead.
@@ -494,7 +494,7 @@ export async function partnerSearch(trx, _retried = false) {
 }
 let lastHit = null;
 let lastHitAt = 0;
-async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId' } = {}) {
+async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000 } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
@@ -520,7 +520,7 @@ async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransact
   const hashNow = () => api.searchHash || hc.list[hi]?.value || api.hash || '';
   // Read-only search: fix field types / try the next x-hash candidate on EPS errors
   for (let i = 0; i < 14; i++) {
-    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() }, timeoutMs: 40000 });
+    r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() }, timeoutMs });
     if (r.status === 401 && /invalid hash/i.test(r.text) && !api.searchHash && hi < hc.list.length - 1) { hi++; continue; }
     if (r.status < 400 && !api.searchHash && hc.list[hi]) api.searchHash = /body|partner/.test(hc.list[hi].label) ? null : hc.list[hi].value;
     if (r.status !== 400 || !r.json?.errors) break;
