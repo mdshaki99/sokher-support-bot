@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 import { config } from './config.js';
@@ -2410,6 +2411,16 @@ async function onTelegramUpdate(u) {
       await tg.answerCallback(q.id, c);
       return onTelegramUpdate({ message: { message_id: q.message.message_id, chat: q.message.chat, from: q.from, date: Math.floor(Date.now() / 1000), text: c } });
     }
+    if (kind === 'px') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const o = smsOffers.get(ref);
+      if (!o) return tg.answerCallback(q.id, 'পুরনো — 📩 SMS বানান দিয়ে করুন', true);
+      await tg.answerCallback(q.id, '📩 বানাচ্ছি…');
+      await tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: `⏳ তৈরি হচ্ছে · ${adminName(q.from)}`, callback_data: 'noop' }]] } }).catch(() => {});
+      const r = await paymently.createSms({ kind: o.kind, number: o.parsed.number, amount: o.parsed.amount, trx: o.parsed.trx, balance: o.parsed.balance, at: o.parsed.at, message: o.body }).catch((e) => ({ ok: false, error: e.message }));
+      smsOffers.delete(ref);
+      return tg.sendMessage(r.ok ? `✅ <code>${tg.esc(o.parsed.trx)}</code> Paymently-তে তৈরি হলো (হুবহু আসল SMS)।` : `❌ হয়নি: ${tg.esc(r.error || '')}`, { chatId: q.message.chat.id, replyTo: q.message.message_id });
+    }
     if (kind === 'nt') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
       const [, g, trx] = q.data.split(':');
@@ -2598,6 +2609,11 @@ ${fmt.LINE}
   const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
   const contentChat = store.meta().contentChat;
   const inContent = Boolean(contentChat) && String(msg.chat.id) === String(contentChat);
+  // 📲 /smshere in a group → all phone SMS go there
+  if (/^\/smshere\b/.test(msg.text || '') && msg.from && isAdmin(msg.from)) {
+    const meta = store.meta(); meta.smsLogChat = /\boff\b/.test(msg.text) ? null : msg.chat.id; store.save();
+    return tg.sendMessage(meta.smsLogChat ? '📲 এখন থেকে ফোনের বিকাশ/নগদ/রকেটের সব SMS এই গ্রুপে আসবে।' : '📲 SMS আবার LOG গ্রুপে যাবে।', { chatId: msg.chat.id });
+  }
   // 🎬 a separate group only for content: send /contenthere inside that group
   if (/^\/contenthere\b/.test(msg.text || '') && msg.from && isAdmin(msg.from) && (config.tg.adminIds.length || String(msg.from.id) === String(config.tg.chatId))) {
     const meta = store.meta();
@@ -3816,7 +3832,39 @@ tg.whenEmojiBad((ids) => {
 let appEvent = () => {};
 let appInfo = () => null;
 let appPush = () => {};
+// ---------- 📲 SMS from the owner's phones (bKash / Nagad / Rocket) → one Telegram place + Paymently cross-check ----------
+const SMS_FROM = /bkash|nagad|16216|rocket|dbbl|^16247$|^16167$/i;
+const smsKind = (from, body) => (/nagad/i.test(from) || /Money Received\.[\s\S]*TxnID/i.test(body) ? 'nagad' : /16216|rocket|dbbl/i.test(from) || /received from Ac\.\/Card/i.test(body) ? 'rocket' : /bkash/i.test(from) || /You have received Tk/i.test(body) ? 'bkash' : '');
+const smsSeen = new Map();
+const smsOffers = new Map();
+async function onPhoneSms(p) {
+  const from = String(p.from || '').slice(0, 40); const body = String(p.body || '').slice(0, 2000);
+  if (!body || !SMS_FROM.test(from) && !/TrxID|TxnID|TxnId/i.test(body)) return { ok: true, skipped: true };
+  const key = crypto.createHash('sha1').update(from + body).digest('hex');
+  if (smsSeen.has(key)) return { ok: true, dup: true };
+  smsSeen.set(key, Date.now()); for (const [k, t] of smsSeen) if (Date.now() - t > 3 * 86400e3) smsSeen.delete(k);
+  const kind = smsKind(from, body);
+  const parsed = kind ? paymently.smsParse(kind, body) : null;
+  const trx = parsed?.trx || body.match(/(?:TrxID|TxnID|TxnId)[:\s]*([A-Za-z0-9]{6,20})/i)?.[1] || '';
+  const dev = `${String(p.device || 'ফোন').slice(0, 30)}${p.sim ? ` · SIM ${String(p.sim).slice(0, 3)}` : ''}`;
+  const app = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট' }[kind] || '📩 SMS';
+  const chat = store.meta().smsLogChat || inboxChat() || config.tg.chatId;
+  const head = `${app} · ${tg.esc(dev)}${parsed ? `\n💰 <b>${tg.esc(String(parsed.amount))} টাকা</b> · 📱 ${tg.esc(String(parsed.number || ''))}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}` : trx ? `\n🧾 <code>${tg.esc(trx)}</code>` : ''}`;
+  const m = await tg.sendMessage(`${head}\n<blockquote expandable>${tg.esc(body)}</blockquote>`, { chatId: chat }).catch(() => null);
+  // money in → is it in Paymently? (Paymently's own phone app sometimes misses one)
+  if (parsed && trx) setTimeout(async () => {
+    const r = await paymently.lookup(trx).catch(() => ({ ok: false }));
+    if (!r.ok || r.found) { if (r.found && m) tg.call('setMessageReaction', { chat_id: chat, message_id: m.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {}); return; }
+    const id = trx.toUpperCase().slice(0, 30);
+    smsOffers.set(id, { kind, body, parsed, at: Date.now() });
+    await tg.sendMessage(`⚠️ <b>এই SMS Paymently-তে ওঠেনি</b> · <code>${tg.esc(trx)}</code>\n${tg.esc(String(parsed.amount))} টাকা · ${tg.esc(String(parsed.number || ''))}\n👉 নিচের বাটনে হুবহু এই SMS-টাই Paymently-তে তৈরি হবে।`,
+      { chatId: chat, replyTo: m?.message_id, buttons: [[{ text: '📩 Paymently-তে বানাও (হুবহু এই SMS)', callback_data: `px:${id}`, style: 'success' }]] }).catch(() => {});
+  }, 90 * 1000);
+  return { ok: true };
+}
+
 mountDashboard(app, {
+  onPhoneSms,
   onAppEvent: (fn) => { appEvent = fn; },
   appStatus: (info, pushFn) => { appInfo = info; appPush = pushFn; },
   sendToCustomer, sendMediaToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,

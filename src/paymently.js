@@ -972,13 +972,13 @@ export async function createDebug(samples = ['DLE4TJOXKY', '76GFTYUC']) {
 
 // ---- Create the missing SMS in Paymently (owner confirmed it in the bKash/Nagad app) ----
 let lastDevice = '';
-export async function createSms({ kind, number, amount, trx, balance, at }) {
+export async function createSms({ kind, number, amount, trx, balance, at, message: exact }) {
   if (!configured()) return { ok: false, error: 'Paymently সেট করা নেই' };
   const run = queue.then(async () => {
     await ensureLogin();
     const before = await lookupNow(trx).catch(() => ({}));
     if (before.found) return { ok: false, exists: true, error: 'এই TrxID আগে থেকেই Paymently-তে আছে — নতুন করে বানানো হয়নি' };
-    const message = smsText(kind, { amount, number, trx, balance, at });
+    const message = exact || smsText(kind, { amount, number, trx, balance, at });
     const device = lastDevice || process.env.PAYMENTLY_DEVICE || '9018661872';
     const r = await panelPost({ action: 'sms-data-create', device, entry_type: 'automatic', currency: 'BDT', sender_key: kind, status: 'approved', message, type: 'Personal', amount: Number(amount).toFixed(2), phone_number: kind === 'rocket' ? rocketMask(number) : number, transaction_id: trx });
     if (r.j && String(r.j.status) === 'false') return { ok: false, error: `Paymently রাজি হয়নি: ${String(r.j.message || '').slice(0, 150)}` };

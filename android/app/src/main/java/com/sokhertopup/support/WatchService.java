@@ -127,6 +127,7 @@ public class WatchService extends Service {
         int fails = 0;
         while (running) {
             if (!Prefs.ready(this)) { sleep(10_000); continue; }
+            SmsReceiver.flush(this); // SMS that could not be sent earlier (no internet then)
             HttpURLConnection con = null;
             try {
                 URL u = new URL(Prefs.url(this, "/admin/api/events") + "&since=" + since);

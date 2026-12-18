@@ -253,6 +253,10 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
     icons: [{ src: '/admin/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/admin/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }],
   })));
   app.get('/admin/api/push-key', guard, (req, res) => res.json({ key: push.publicKey(), devices: push.subs().length }));
+  // 📲 the phone app forwards bKash / Nagad / Rocket SMS here
+  app.post('/admin/api/sms', express.json({ limit: '32kb' }), guard, async (req, res) => {
+    try { res.json(await d.onPhoneSms(req.body || {})); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+  });
   app.post('/admin/api/push-subscribe', express.json({ limit: '16kb' }), guard, (req, res) => {
     try { res.json({ ok: true, devices: push.subscribe(req.body.sub, req.get('user-agent')) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
   });
