@@ -1807,7 +1807,13 @@ async function orderView(raw) {
       /^\d{3,8}$/.test(v) ? orderText(v) : orderByTrxText(v),
       new Promise((_, rej) => setTimeout(() => rej(new Error('ওয়েবসাইট ৪৫ সেকেন্ডে উত্তর দেয়নি')), 45000)),
     ]);
-  } catch (e) { text = `⚠️ ${tg.esc(e.message)}`; }
+  } catch (e) {
+    if (/404/.test(e.message) && /^\d{6}$/.test(v)) {
+      const us = await site.findUsers(v).catch(() => []);
+      if (us.length === 1) { tg.deleteMessage?.(wait.message_id)?.catch?.(() => {}); return balanceLookup(v); }
+    }
+    text = `⚠️ ${tg.esc(e.message)}`;
+  }
   text += `\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
   let btns;
   if (/^\d{3,8}$/.test(v) && !text.startsWith('⚠️')) {
@@ -2874,6 +2880,16 @@ ${fmt.LINE}
       }
     }
   }
+  // ❌ a PIN just failed in the balance flow → this number is the corrected PIN (beats any old waiting step)
+  if (!msg.reply_to_message && !text.startsWith('/')) {
+    if (pinRetry && Date.now() - pinRetry.at < 15 * MIN && /^(\d{4,8}|\S+@\S+)$/.test(text.trim())) {
+      const r = pinRetry; pinRetry = null; adminState.delete(msg.chat.id);
+      const pin = text.trim();
+      const ref = r.opts?.ticketRef;
+      if (ref && store.getTicket(ref) && /^\d+$/.test(pin)) { const t0 = store.getTicket(ref); store.updateTicket(ref, { support_pin: pin, pinFixedFrom: t0.support_pin || '' }); store.save(); }
+      return r.amt ? balanceStart(`${pin} ${r.amt}`, msg.message_id, r.opts) : balanceLookup(pin, r.opts);
+    }
+  }
   const st = adminState.get(msg.chat.id);
   const isMenuLabel = Object.values(MENU).includes(text);
   if (st && !isMenuLabel && !text.startsWith('/') && Date.now() - st.at < 15 * MIN) {
@@ -3483,13 +3499,6 @@ ${fmt.LINE}
 
   // Plain TrxID / order ID typed without pressing a button
   if (!msg.reply_to_message && !text.startsWith('/')) {
-    if (pinRetry && Date.now() - pinRetry.at < 15 * MIN && /^(\d{4,8}|\S+@\S+)$/.test(text.trim())) {
-      const r = pinRetry; pinRetry = null;
-      const pin = text.trim();
-      const ref = r.opts?.ticketRef;
-      if (ref && store.getTicket(ref) && /^\d+$/.test(pin)) { const t0 = store.getTicket(ref); store.updateTicket(ref, { support_pin: pin, pinFixedFrom: t0.support_pin || '' }); store.save(); }
-      return r.amt ? balanceStart(`${pin} ${r.amt}`, msg.message_id, r.opts) : balanceLookup(pin, r.opts);
-    }
     if (/^\d{4,8}$/.test(text)) { text = `/order ${text}`; }
     else if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{8,20}$/.test(text)) return checkTrx(text);
   }
