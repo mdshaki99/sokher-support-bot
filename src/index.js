@@ -985,6 +985,9 @@ const balancePending = new Map(); // key → { userId, name, email, pin, old, ne
 const BIG_CHANGE = 5000;
 const tk = (n) => `${Number(n).toFixed(2)} টাকা`;
 
+// ❌ PIN not found while adding balance → the next number typed is the RIGHT PIN (not an order ID)
+let pinRetry = null;
+const pinRetryCard = (term) => fmt.card('💰 <b>ব্যালেন্স</b>', `❌ <code>${tg.esc(term)}</code> — এই পিনে কোনো অ্যাকাউন্ট নেই (কাস্টমার ভুল পিন দিয়েছে)।\n\n✏️ <b>সঠিক পিন বা Gmail এখনই লিখে পাঠান</b> — সেটা দিয়ে টাকা যোগ চলবে, রিপোর্টেও পিন ঠিক হয়ে যাবে।`);
 async function balanceStart(arg, chatMsgId, opts = {}) {
   const only = String(arg || '').trim().match(/^(\S+)$/);
   if (only) return balanceLookup(only[1], opts);
@@ -1012,7 +1015,7 @@ async function balanceStart(arg, chatMsgId, opts = {}) {
   const edit = (t, b) => tg.editMessage(wait.message_id, t, b).catch(() => tg.sendMessage(t, { buttons: b }));
   try {
     const users = await site.findUsers(term);
-    if (!users.length) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি। পিন/ইমেইল মিলিয়ে দেখুন।`));
+    if (!users.length) { pinRetry = { opts, amt, at: Date.now() }; return edit(pinRetryCard(term)); }
     if (users.length > 1) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `⚠️ <code>${tg.esc(term)}</code> দিয়ে ${users.length} জন ইউজার পাওয়া গেছে — নিরাপত্তার জন্য কিছুই করা হয়নি।\n${users.map((u) => `• ${tg.esc(u.name)} · ${tg.esc(u.email)}`).join('\n')}\nGmail দিয়ে আবার চেষ্টা করুন।`));
     const u = await site.userInfo(users[0].id);
     const mode = /^[+-]/.test(amt) ? 'add' : 'set';
@@ -1040,7 +1043,7 @@ async function balanceLookup(term, opts = {}) {
   const edit = (t, b) => tg.editMessage(wait.message_id, t, b).catch(() => tg.sendMessage(t, { buttons: b }));
   try {
     const users = await site.findUsers(term);
-    if (!users.length) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `❌ <code>${tg.esc(term)}</code> দিয়ে কোনো ইউজার পাওয়া যায়নি। পিন/Gmail মিলিয়ে আবার 💰 চাপুন।`));
+    if (!users.length) { pinRetry = { opts, at: Date.now() }; return edit(pinRetryCard(term)); }
     if (users.length > 1) return edit(fmt.card('💰 <b>ব্যালেন্স</b>', `⚠️ ${users.length} জন ইউজার মিলেছে — নিরাপত্তার জন্য কিছু করা হবে না। Gmail দিয়ে চেষ্টা করুন।`));
     await edit(`👤 ইউজার পেয়েছি, এখনকার ব্যালেন্স দেখছি…`);
     const u = await site.userInfo(users[0].id);
@@ -3480,6 +3483,13 @@ ${fmt.LINE}
 
   // Plain TrxID / order ID typed without pressing a button
   if (!msg.reply_to_message && !text.startsWith('/')) {
+    if (pinRetry && Date.now() - pinRetry.at < 15 * MIN && /^(\d{4,8}|\S+@\S+)$/.test(text.trim())) {
+      const r = pinRetry; pinRetry = null;
+      const pin = text.trim();
+      const ref = r.opts?.ticketRef;
+      if (ref && store.getTicket(ref) && /^\d+$/.test(pin)) { const t0 = store.getTicket(ref); store.updateTicket(ref, { support_pin: pin, pinFixedFrom: t0.support_pin || '' }); store.save(); }
+      return r.amt ? balanceStart(`${pin} ${r.amt}`, msg.message_id, r.opts) : balanceLookup(pin, r.opts);
+    }
     if (/^\d{4,8}$/.test(text)) { text = `/order ${text}`; }
     else if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{8,20}$/.test(text)) return checkTrx(text);
   }
@@ -3487,7 +3497,13 @@ ${fmt.LINE}
   if (orderM2) {
     try {
       return tg.sendMessage(await orderText(orderM2[1]), { buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${orderM2[1]}/edit`) }]] });
-    } catch (e) { return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(orderM2[1])} দেখা যায়নি: ${tg.esc(e.message)}`); }
+    } catch (e) {
+      if (/404/.test(e.message) && /^\d{6}$/.test(orderM2[1]) && site.configured()) {
+        const us = await site.findUsers(orderM2[1]).catch(() => []);
+        if (us.length === 1) return balanceLookup(orderM2[1]);
+      }
+      return tg.sendMessage(`⚠️ অর্ডার #${tg.esc(orderM2[1])} দেখা যায়নি: ${tg.esc(e.message)}`);
+    }
   }
 
   // Admin replied to a report / customer message → send to that customer on WhatsApp
