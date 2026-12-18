@@ -1111,10 +1111,15 @@ export function rowFields(texts) {
 }
 /** newest rows of Paymently's list (empty search) — [] when the search isn't learned yet */
 export let lastPoll = null;
+let lastLearnTry = 0;
 export async function newest(bootTrx = '') {
   const run = queue.then(async () => {
     await ensureLogin();
-    // no learned search → the list page itself (Stored Data, All) shows the newest rows
+    // the rows come by the page's own list request → learn it once with a term that every row has ("01" of the numbers / dates)
+    if (!recipe && Date.now() - lastLearnTry > 10 * 60e3) {
+      lastLearnTry = Date.now();
+      for (const t of [bootTrx, '01', '20'].filter(Boolean)) { if (recipe) break; await searchViaRoot(t).catch(() => {}); }
+    }
     const html = await rawList('').catch((e) => { lastPoll = { at: Date.now(), rows: 0, note: e.message }; return ''; });
     if (!html) return [];
     let data; try { data = JSON.parse(html); } catch { data = html; }
