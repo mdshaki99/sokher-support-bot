@@ -1632,7 +1632,35 @@ async function autoInfoCheck(t, texts, imageIds) {
 // or the money is already in the wallet (deposit PAID) — and it is the SAME account as the customer's PIN.
 // Anything odd (another account, fraud flag, cancelled, stuck…) still waits for the owner.
 const sameName = (a, b) => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ');
+// 🔁 this TrxID was already used for THIS customer (balance added / order done) → tell them, close the report
+async function autoTellUsed(t, sg) {
+  if (process.env.AUTO_RESOLVE === 'off' || !sg || sg.kind !== 'usedbot' || t.fraud) return null;
+  const u = usedTrx(t.trx_id);
+  const cur = store.getTicket(t.ref);
+  if (!u || !cur || !['open', 'need_info'].includes(cur.status)) return null;
+  const sameCustomer = u.ref === t.ref || (u.wa && u.wa === t.wa);
+  if (!sameCustomer || !['balance', 'order', 'resolved'].includes(u.what)) return null;
+  let wallet = null;
+  if (t.support_pin && site.configured()) {
+    const us = await site.findUsers(t.support_pin).catch(() => []);
+    if (us.length === 1) wallet = await site.userInfo(us[0].id).then((x) => x.balance).catch(() => null);
+  }
+  const lines = [`✅ আপনার পেমেন্ট (TrxID: ${t.trx_id}) আগেই যাচাই করা হয়ে গেছে।`, ''];
+  if (u.what === 'balance') lines.push(`💰 ${u.amount ? `${u.amount} টাকা ` : 'টাকা '}${fmtTime(u.at)}-এ আপনার ওয়ালেটে যোগ করা হয়েছিল।`);
+  else if (u.what === 'order') lines.push(`📦 এই টাকায় আপনার অর্ডার${u.orderId ? ` #${u.orderId}` : ''} ${fmtTime(u.at)}-এ সম্পন্ন করা হয়েছিল।`);
+  else lines.push(`🧾 এই পেমেন্টের সমাধান ${fmtTime(u.at)}-এ আগেই করা হয়েছিল।`);
+  if (wallet !== null) lines.push(`🏦 আপনার ওয়ালেট ব্যালেন্স এখন: ${wallet.toFixed(2)} টাকা`);
+  lines.push('', 'একই TrxID দিয়ে দ্বিতীয়বার টাকা যোগ হয় না। অন্য কোনো পেমেন্ট বাকি থাকলে তার TrxID দিন। 💜');
+  const text = lines.join('\n');
+  try { await sendAs(t.wa, text, 'bot'); } catch (e) { return { failed: e.message }; }
+  store.updateTicket(t.ref, { status: 'done', handledBy: '🤖 অটো', autoResolved: 'TrxID আগেই ব্যবহার হয়েছে — কাস্টমারকে জানানো হয়েছে' });
+  const fresh = store.getTicket(t.ref);
+  if (fresh?.tgMainId) tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
+  return { ok: true, text, wallet };
+}
+
 async function tryAutoResolve(t, sg, facts) {
+  if (sg?.kind === 'usedbot') return autoTellUsed(t, sg);
   if (process.env.AUTO_RESOLVE === 'off') return null;
   if (!sg || sg.kind !== 'done' || t.fraud || !t.support_pin || !facts.site) return null;
   const cur = store.getTicket(t.ref);
@@ -2647,12 +2675,22 @@ ${fmt.LINE}
       const recent = (c.log || []).filter((m) => m.t > Date.now() - 3 * 3600e3).slice(-12).map((m) => `${m.from === 'customer' ? 'কাস্টমার' : m.from === 'admin' ? 'টিম (আপনি)' : 'বট'}: ${String(m.text || '').slice(0, 300)}`);
       // already told after this report (by you or the bot) → don't send the same news again
       const SOLVED = /সমাধান|somadhan|solved|যোগ (?:হয়েছে|করা হয়েছে)|জমা হয়েছে|complete|কমপ্লিট|সম্পন্ন|ফেরত|refund|ওয়ালেটে|wallet/i;
-      const ownLately = (c.log || []).some((m) => (m.from === 'admin' && m.t > Date.now() - 30 * 60e3) || (m.from !== 'customer' && m.t >= (t.createdAt || 0) && SOLVED.test(String(m.text || ''))));
+      const WAITING = /পাবেন|দেখছি|অপেক্ষা|যাচাই করে|একটু সময়|জানাব|জানানো হবে/;
+      const ownLately = (c.log || []).some((m) => m.t >= (t.createdAt || 0) && m.from !== 'customer' && SOLVED.test(String(m.text || '')) && !WAITING.test(String(m.text || '')));
       const added = (store.meta().balanceLog || []).filter((x) => x.ref === t.ref).slice(-1)[0];
       let text = '';
       try {
-        text = await writeSolvedMsg({ দেরি: isLate(t) ? `রিপোর্টের ${Math.round((Date.now() - t.createdAt) / 60000)} মিনিট পর সমাধান — দেরির জন্য দুঃখিত বলবে, আর কথোপকথন দেখে দেরির আসল কারণটা এক লাইনে ভদ্রভাবে বলবে${t.pinFixedFrom ? ' (পিন ভুল ছিল, পরে ঠিক হয়েছে)' : ''}` : 'না', সমস্যা: CATEGORIES[t.category] || t.category, বিস্তারিত: t.problem, TrxID: t.trx_id, টাকা: t.amount, সাজেশন: t.suggest?.title, কী_করা_হয়েছে: added?.ok ? `ওয়ালেটে ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা যোগ করা হয়েছে, এখন ব্যালেন্স ${added.after}` : t.suggest?.title, সাম্প্রতিক_কথা: recent });
+        const ctx = { দেরি: isLate(t) ? `রিপোর্টের ${Math.round((Date.now() - t.createdAt) / 60000)} মিনিট পর সমাধান — দেরির জন্য দুঃখিত বলবে, আর কথোপকথন দেখে দেরির আসল কারণটা এক লাইনে ভদ্রভাবে বলবে${t.pinFixedFrom ? ' (পিন ভুল ছিল, পরে ঠিক হয়েছে)' : ''}` : 'না', সমস্যা: CATEGORIES[t.category] || t.category, বিস্তারিত: t.problem, TrxID: t.trx_id, টাকা: t.amount, সাজেশন: t.suggest?.title, সাজেশনের_ব্যাখ্যা: t.suggest?.why, আগে_ব্যবহার: usedTrx(t.trx_id) ? usedLine(usedTrx(t.trx_id)) : 'না', কী_করা_হয়েছে: added?.ok ? `ওয়ালেটে ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা যোগ করা হয়েছে, এখন ব্যালেন্স ${added.after}` : t.suggest?.title, সাম্প্রতিক_কথা: recent };
+        text = await writeSolvedMsg(ctx).catch(() => writeSolvedMsg(ctx));
       } catch (e) { console.error('[solved msg]', e.message); }
+      if (!text) {
+        const u = usedTrx(t.trx_id);
+        text = u && u.what === 'balance' ? `✅ আপনার TrxID ${t.trx_id} এর ${u.amount || ''} টাকা ${fmtTime(u.at)}-এ আগেই আপনার ওয়ালেটে যোগ করা হয়েছে। ওয়ালেট ব্যালেন্স দেখে নিন। 💜`
+          : added?.ok ? `✅ আপনার ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা ওয়ালেটে যোগ হয়েছে। এখন ব্যালেন্স ${added.after} টাকা। 💜`
+          : `✅ আপনার সমস্যার সমাধান হয়েছে। আর কোনো সমস্যা হলে জানাবেন। 💜`;
+        const sorry = await lateSorry(t).catch(() => '');
+        if (sorry) text += `\n\n${sorry}`;
+      }
       if (text) doneDrafts.set(ref, { text, at: Date.now() });
       return tg.sendMessage(fmt.card(`✅ <b>${ref} সমাধান — কাস্টমারকে কী জানাব?</b>`,
         text ? ['🤖 মিলিয়ে লেখা মেসেজ', tg.esc(text)] : '',
