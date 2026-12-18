@@ -502,6 +502,17 @@ export async function partnerSearch(trx, _retried = false) {
 }
 let lastHit = null;
 let lastHitAt = 0;
+// 🔐 forget the login (the owner asks for a fresh one with a new captcha)
+export function forceLogout() { if (api) api.jwt = null; loggedIn = false; }
+// 💓 is the login still really working? → 'ok' | 'dead' | 'unknown'
+export async function aliveCheck() {
+  if (!api?.jwt) return 'dead';
+  try {
+    const p = await partnerSearchOnce('', { recentDays: 7, timeoutMs: 25000, probe: true });
+    if (!p || p.status >= 400) return 'unknown';
+    return p.rows > 0 ? 'ok' : 'dead';
+  } catch (e) { return e.needLogin ? 'dead' : 'unknown'; }
+}
 async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000, probe = false } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }

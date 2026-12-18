@@ -1395,13 +1395,16 @@ async function epsCheck(trx, chatId) {
       const k = `${offer.trx}`.slice(0, 30);
       epsOffers.set(k, { ...offer, at: Date.now() });
       await tg.editMessage(wait.message_id, body, [[{ text: `💰 ${offer.amount || ''} টাকা যোগ + 🔒 Used`, callback_data: `eb:${k}`, style: 'success' }]]).catch(() => tg.sendMessage(body));
+    } else if (/পাওয়া যায়নি|অনুমতি/.test(text)) {
+      // EPS sometimes says "not found" when its login quietly died → one tap: fresh captcha, then search again
+      await tg.editMessage(wait.message_id, `${body}\n<i>EPS-এ থাকলেও এখানে না দেখালে 👇 নতুন লগইন দিন</i>`, [[{ text: '🔐 নতুন ক্যাপচা দিয়ে আবার খুঁজুন', callback_data: `en:${String(trx).slice(0, 40)}`, style: 'primary' }]]).catch(() => say(body));
     } else await say(body);
     // technical details only when asked (/eps diag on) — not on every "not found"
     if (diag && store.meta().epsDiag && /পাওয়া যায়নি|অনুমতি/.test(text)) await sendChunks('<b>বিস্তারিত:</b>', diag);
   } catch (e) {
     if (e.needLogin) { epsAfterLogin = trx; await say('🔐 EPS সেশন শেষ, আবার লগইন করতে হবে…'); return epsLogin(chatId); }
     const msgT = `⚠️ EPS চেক করা যায়নি: ${tg.esc(e.message)}${e.slow ? '\n<i>EPS-এর নিজের সার্ভার ধীর। একটু পর 🔄 চাপুন।</i>' : ''}`;
-    await tg.editMessage(wait.message_id, msgT, [[{ text: '🔄 আবার চেষ্টা', callback_data: `el:${String(trx).slice(0, 40)}`, style: 'primary' }]]).catch(() => say(msgT));
+    await tg.editMessage(wait.message_id, msgT, [[{ text: '🔄 আবার চেষ্টা', callback_data: `el:${String(trx).slice(0, 40)}`, style: 'primary' }], [{ text: '🔐 নতুন ক্যাপচা দিয়ে খুঁজুন', callback_data: `en:${String(trx).slice(0, 40)}` }]]).catch(() => say(msgT));
   }
 }
 
@@ -1594,6 +1597,7 @@ function suggestButtons(t, sg) {
     checkbal: t.support_pin ? { text: '👤 কাস্টমারের ব্যালেন্স দেখুন', callback_data: `a:${t.ref}:0` } : null,
   };
   const rows = sg.actions.map((a) => b[a]).filter(Boolean).map((x) => [x]);
+  if (sg.kind === 'eps' || sg.kind === 'notfound') rows.push([{ text: '🔐 নতুন ক্যাপচা দিয়ে EPS-এ খুঁজুন', callback_data: `en:${t.ref}` }]);
   // an order that isn't cancelled yet → cancel buttons right in the suggestion
   if (sg.orderId && !/বাতিল/.test(sg.title || '')) {
     rows.push([{ text: `💸 #${sg.orderId} বাতিল + টাকা ফেরত`, callback_data: `cx:${t.ref}:${sg.orderId}`, style: 'danger' }, { text: '❌ শুধু বাতিল', callback_data: `cn:${t.ref}:${sg.orderId}` }]);
@@ -2593,6 +2597,21 @@ async function onTelegramUpdate(u) {
         ['আবার পড়ে দেখা', `🧾 TrxID: <code>${d.trx}</code>\n💰 টাকা: ${tg.esc(String(r.item?.amount || d.amount))}\n📱 নম্বর: ${tg.esc(r.item?.phone_number || d.number)}\n📌 অবস্থা: ${tg.esc(r.status || 'approved')}`],
         '👉 কাস্টমার এখন নিজেও ওয়েবসাইটে এই TrxID দিয়ে টাকা নিতে পারবে — অথবা নিচের বাটনে আপনি যোগ করে দিন (সাথে সাথে Used হবে)।'),
       { replyTo: q.message.message_id, buttons: [[{ text: `💰 ${d.amount} টাকা যোগ + 🔒 Used`, callback_data: `pb:${d.trx}`, style: 'success' }]] });
+    }
+    if (kind === 'en' || kind === 'es') {
+      // 🔐 fresh EPS login now (new captcha), then search again · ⏰ remind later
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      if (kind === 'es') {
+        await tg.answerCallback(q.id, '⏰ ১৫ মিনিট পরে মনে করাব');
+        setTimeout(() => { if (!eps.isLoggedIn() || epsDeadSince) epsAskLogin('⏰ মনে করিয়ে দিচ্ছি'); }, 15 * MIN);
+        return;
+      }
+      await tg.answerCallback(q.id, '🔐 নতুন ক্যাপচা আনছি…');
+      eps.forceLogout();
+      const t = store.getTicket(ref);
+      if (t?.trx_id) { epsAfterLoginRef = t.ref; epsAfterLogin = null; }
+      else if (ref && ref !== '-') { epsAfterLogin = ref; epsAfterLoginRef = null; }
+      return epsLogin(q.message.chat.id);
     }
     if (kind === 'el') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -3975,8 +3994,24 @@ function vaultAdd(id, ch) { if (!id) return; const m = store.meta(); m.emojiVaul
 { const m = store.meta(); for (const [ch, id] of Object.entries(m.emojiMap || {})) vaultAdd(id, ch); for (const id of m.emojiDecor || []) vaultAdd(id, ''); store.save(); }
 setTimeout(() => { try { content.resume(); } catch (e) { console.error('[content resume]', e.message); } }, 5000);
 // EPS login survives restarts
-eps.whenLoggedIn((sess) => { store.meta().epsSession = sess; store.save(); });
 setInterval(() => { const s = eps.getSession(); if (s && s.lastHit && store.meta().epsSession && store.meta().epsSession.lastHit !== s.lastHit) { store.meta().epsSession = s; store.save(); } }, 60e3).unref?.();
+// 💓 every 10 min: is the EPS login still really working? if not → ask for the captcha BEFORE a customer needs it
+let epsDeadSince = 0;
+function epsAskLogin(head) {
+  return tg.sendMessage(`🔐 <b>${head || 'EPS-এর লগইন কাজ করছে না'}</b>\nক্যাপচা দিলে আবার সব ঠিকমতো চলবে।`, { buttons: [[{ text: '🔐 এখন ক্যাপচা দিন', callback_data: 'en:-', style: 'primary' }, { text: '⏰ ১৫ মিনিট পরে', callback_data: 'es:-' }]] }).catch(() => {});
+}
+setInterval(async () => {
+  if (!eps.configured() || eps.waitingForCaptcha?.()) return;
+  if (!eps.isLoggedIn()) return;
+  const st = await eps.aliveCheck().catch(() => 'unknown');
+  if (st === 'ok') { epsDeadSince = 0; return; }
+  if (st === 'dead' && !epsDeadSince) {
+    epsDeadSince = Date.now();
+    eps.forceLogout(); store.meta().epsSession = null; store.save();
+    epsAskLogin('EPS-এর লগইন চুপচাপ শেষ হয়ে গেছে');
+  }
+}, 10 * MIN);
+eps.whenLoggedIn((sess) => { epsDeadSince = 0; store.meta().epsSession = sess; store.save(); });
 eps.whenSessionLost(() => {
   store.meta().epsSession = null; store.save();
   tg.sendMessage('🔐 <b>EPS-এর লগইন শেষ হয়ে গেছে</b>\nEPS-এ পেমেন্ট চেক করতে আবার লগইন লাগবে — নিচের বাটন চাপুন।', { buttons: [[{ text: '🔐 EPS লগইন', callback_data: 'el:-', style: 'primary' }]] }).catch(() => {});
