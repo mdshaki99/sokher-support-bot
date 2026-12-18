@@ -481,9 +481,17 @@ export async function partnerSearch(trx, _retried = false) {
   // EPS sometimes keeps answering "200, 0 records" after its own session quietly died.
   // So an empty answer is double-checked with a TrxID that WAS found before: if that is gone too, the session is dead.
   if (res?.found) { lastHit = String(trx); lastHitAt = Date.now(); }
-  else if (res && !res.authError && !res.notFoundPath && lastHit && lastHit.toUpperCase() !== String(trx).toUpperCase()) {
-    const probe = await partnerSearchOnce(lastHit).catch(() => null);
-    if (probe && !probe.found) {
+  else if (res && !res.authError && !res.notFoundPath) {
+    // 1) a TrxID found before, 2) or simply: does EPS list ANY payment of the last 7 days? 0 → the session is dead
+    let dead = false;
+    if (lastHit && lastHit.toUpperCase() !== String(trx).toUpperCase()) {
+      const probe = await partnerSearchOnce(lastHit, { timeoutMs: 20000 }).catch(() => null);
+      dead = !!probe && !probe.found;
+    } else {
+      const p2 = await partnerSearchOnce('', { recentDays: 7, timeoutMs: 20000, probe: true }).catch(() => null);
+      dead = !!p2 && p2.status < 400 && p2.rows === 0;
+    }
+    if (dead) {
       if (api) api.jwt = null;
       loggedIn = false;
       try { onSessionLost(); } catch {}
@@ -494,7 +502,7 @@ export async function partnerSearch(trx, _retried = false) {
 }
 let lastHit = null;
 let lastHitAt = 0;
-async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000 } = {}) {
+async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000, probe = false } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
@@ -549,6 +557,13 @@ async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransact
     throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
   }
   if (r.status === 404) return { found: false, notFoundPath: true, diag: softHide(`API: POST ${path} → 404 (EPS-এর ঠিকানা বদলেছে?)\nসব TransectionHistory: ${rec.allPaths.join(', ') || '-'}\nউত্তর: ${String(r.text).slice(0, 200)}`) };
+  if (probe) {
+    // how many rows came back at all (biggest list in the answer)
+    let most = 0;
+    const walk = (n) => { if (Array.isArray(n)) { most = Math.max(most, n.length); n.forEach(walk); } else if (n && typeof n === 'object') Object.values(n).forEach(walk); };
+    walk(r.json);
+    return { rows: most, status: r.status };
+  }
   const re = new RegExp(`^${trx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
   const row = findRow(r.json, re);
   const ghDef = (() => { const js = api.js || ''; const a = js.search(/generateHash\(\s*[\w$]+\s*=/); return a >= 0 ? js.slice(a, a + 900).replace(/\s+/g, ' ') : '-'; })();
