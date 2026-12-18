@@ -32,7 +32,7 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   if (url.includes('api.anthropic.com')) {
     calls.ai = calls.ai || [];
-    calls.ai.push(JSON.parse(opts.body));
+    { const b = JSON.parse(opts.body); if (Array.isArray(b.system)) b.system = b.system.map((x) => x.text).join("\n\n"); calls.ai.push(b); }
     const step = aiScript.shift();
     assert.ok(step, 'unexpected AI call');
     return json({ id: 'msg', type: 'message', role: 'assistant', model: 'm', usage: { input_tokens: 1, output_tokens: 1 }, ...step });

@@ -106,7 +106,13 @@ const tools = [
   },
 ];
 
-function systemPrompt(convo, extra = '') {
+function systemPrompt(convo, extra = '', stable = '') {
+  const base = basePrompt() + (stable ? `\n\n${stable}` : '');
+  const own = `${convo.name ? `কাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}${extra ? `\n\n${extra}` : ''}`.trim();
+  // 💸 the long part is identical for every customer → cached by the API (much cheaper on repeat)
+  return [{ type: 'text', text: base, cache_control: { type: 'ephemeral' } }, ...(own ? [{ type: 'text', text: own }] : [])];
+}
+function basePrompt() {
   const s = config.shop;
   return `তুমি ${s.name} (${s.site}) এর হোয়াটসঅ্যাপ সাপোর্ট সহকারী। এটি বাংলাদেশের Free Fire ডায়মন্ড টপ-আপ ওয়েবসাইট।
 
@@ -155,7 +161,7 @@ function systemPrompt(convo, extra = '') {
 - শুধু ${s.name}-এর সমস্যা, অর্ডার, পেমেন্ট, টপ-আপ, কীভাবে কিনবে, আর মালিকের শেখানো তথ্যে থাকা বিষয় নিয়ে কথা বলবে। এর বাইরের যেকোনো প্রশ্ন বা গল্প (যেমন "তুমি কি ফ্রি ফায়ার খেলো", কৌতুক, ব্যক্তিগত প্রশ্ন, AI পরীক্ষা করা) হলে কোনো উত্তর লিখবে না, শুধু off_topic টুল কল করবে।
 - সালাম, "hi", "ধন্যবাদ", "ওকে" এগুলো অফ-টপিক না; এগুলোর ছোট উত্তর দেবে।
 - 🔳 বাংলা QR: কাস্টমারের কথা/স্ক্রিনশট থেকে নিজে বুঝবে পেমেন্টটা বাংলা QR কিনা (QR স্ক্যান, ব্যাংক/কার্ড অ্যাপ, DBBL/City/Brac ইত্যাদি, "Bangla QR")। তাহলে TrxID চাইবে না — যে নম্বর থেকে টাকা দিয়েছে সেই ফোন নম্বর (আর টাকার অঙ্ক) চাইবে, তারপর check_qr_payment দেবে। এর উত্তরে যা বলতে বলা হবে সেটাই কাস্টমারকে বলবে, আর রিপোর্ট লাগলে send_to_admin-এ trx_id হিসেবে ফলাফলের TxnId (না পেলে ফোন নম্বর) আর payment_method "Bangla QR" দেবে।
-${convo.name ? `\nকাস্টমারের হোয়াটসঅ্যাপ নাম: ${convo.name}` : ''}${extra ? `\n\n${extra}` : ''}`;
+`;
 }
 
 /**
@@ -222,17 +228,34 @@ function trimHistory(messages, max = 30) {
  * @param content  Claude content blocks (text + images) from the customer
  * @param handlers { send_to_admin(input), my_reports() } -> JSON-able result
  */
-export async function runTurn(convo, content, handlers, extra = '') {
-  const messages = [...stripImages(convo.history), { role: 'user', content }];
+// 📊 today's AI use (to see what caching saves): /aicost
+export const usage = { day: '', calls: 0, input: 0, cached: 0, written: 0, output: 0 };
+function track(u) {
+  if (!u) return;
+  const day = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+  if (usage.day !== day) Object.assign(usage, { day, calls: 0, input: 0, cached: 0, written: 0, output: 0 });
+  usage.calls++; usage.input += u.input_tokens || 0; usage.cached += u.cache_read_input_tokens || 0; usage.written += u.cache_creation_input_tokens || 0; usage.output += u.output_tokens || 0;
+}
+const KEEP = 14; // 💸 last messages re-sent to the AI (older ones are summarised in the report status anyway)
+function recent(history) {
+  let h = stripImages(history);
+  if (h.length > KEEP) h = h.slice(-KEEP);
+  // start on a plain customer message (never on a tool answer)
+  while (h.length && (h[0].role !== 'user' || (Array.isArray(h[0].content) && h[0].content.some((b) => b.type === 'tool_result')))) h.shift();
+  return h;
+}
+export async function runTurn(convo, content, handlers, extra = '', stable = '') {
+  const messages = [...recent(convo.history), { role: 'user', content }];
   let reply = '';
   for (let i = 0; i < 4; i++) {
     const res = await client.messages.create({
       model: config.ai.model,
       max_tokens: 4000,
-      system: systemPrompt(convo, extra),
+      system: systemPrompt(convo, extra, stable),
       tools,
       messages,
     });
+    track(res.usage);
     messages.push({ role: 'assistant', content: res.content });
     const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     if (text) reply = text;

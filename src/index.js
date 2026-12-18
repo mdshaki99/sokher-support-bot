@@ -4,7 +4,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis, writeSolvedMsg } from './ai.js';
+import { usage as aiUsage, runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis, writeSolvedMsg } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as push from './push.js';
@@ -775,6 +775,17 @@ async function handleParts(waId, parts) {
   const ACK = /^(ok+|okay|oky|okk|k|accha|acha|achha|thik ?ache|thik ase|hm+|hmm+|ji|jee|ha|haa|hae|yes|ty|thx|tnx|thanks?|thank ?you|thank u|tq|dhonnobad|dhonnobaad|ধন্যবাদ|ঠিক আছে|আচ্ছা|ওকে|জি|হুম+|হ্যাঁ|হা|[\s\p{Extended_Pictographic}\u200d\ufe0f!.।]+)$/iu;
   if (!imageIds.length && texts.length && texts.every((t) => ACK.test(t.trim()))) { store.save(); return; }
 
+  // 💸 just a salam / hi and no open report → a fixed answer, no AI needed
+  const GREET = /^(?:as+ala+m+u?\s*[ao]?la[iy]?ku?m|assalamu alaikum|salam|slm|আস্?সালামু? ?আলাইকুম|সালাম|السلام عليكم|hi+|hello|hlw|হাই|হ্যালো)[\s!.।🙏]*$/i;
+  const hasOpen = store.ticketsWhere((t) => t.wa === waId && ['open', 'need_info'].includes(t.status)).length > 0;
+  if (!imageIds.length && texts.length === 1 && GREET.test(texts[0].trim()) && !hasOpen && !infoMode) {
+    const salam = /সালাম|ala|salam|slm|السلام/i.test(texts[0]);
+    const ans = `${salam ? 'ওয়ালাইকুম আসসালাম 🙏' : 'হ্যালো 🙏'} কী সমস্যা হয়েছে লিখুন — সাথে আপনার সাপোর্ট পিন দিন।`;
+    convo.history.push({ role: 'user', content: [{ type: 'text', text: texts[0] }] }, { role: 'assistant', content: [{ type: 'text', text: ans }] });
+    store.save();
+    return sendAs(waId, ans);
+  }
+
   let reply;
   try {
     const recent = store
@@ -789,7 +800,7 @@ async function handleParts(waId, parts) {
       ? `এই মুহূর্তে কাস্টমারের রিপোর্ট ${infoMode}-এ সাপোর্ট টিম আরও তথ্য চেয়েছে। কাস্টমার যা লিখছে/ছবি দিচ্ছে তা সরাসরি টিমের কাছে চলে যাচ্ছে। নতুন রিপোর্ট বানাবে না (send_to_admin কল করবে না)। কাস্টমার প্রশ্ন করলে ছোট করে উত্তর দেবে; তথ্য বা ছবি দিলে এক লাইনে বলবে "পেয়েছি, আমরা যাচাই করে দেখছি, একটু অপেক্ষা করুন"।`
       : '';
     convo._infoMode = infoMode;
-    const out = await runTurn(convo, content, toolHandlers(convo), [kb.promptBlock(), videoPromptBlock(), extra, infoNote].filter(Boolean).join('\n\n')).finally(() => { convo._infoMode = null; });
+    const out = await runTurn(convo, content, toolHandlers(convo), [extra, infoNote].filter(Boolean).join('\n\n'), [kb.promptBlock(), videoPromptBlock()].filter(Boolean).join('\n\n')).finally(() => { convo._infoMode = null; });
     if (out.offTopic) {
       // 1st off-topic message: one short warning. After that: stay silent until a real problem comes.
       convo.offTopic = (convo.offTopic || 0) + 1;
@@ -3197,6 +3208,10 @@ ${fmt.LINE}
       return [{ text: `💰 ${x.amount} টাকা যোগ + 🔒 Used`, callback_data: `pb:${x.txn}`, style: 'success' }];
     });
     return tg.editMessage(wait.message_id, out + (btns.length ? '\n\n<i>বাটন চাপলে বট জিজ্ঞেস করবে কার সাপোর্ট পিনে যোগ হবে।</i>' : ''), btns).catch(() => tg.sendMessage(out, { buttons: btns }));
+  }
+  if (/^\/aicost\b/.test(text)) {
+    const u = aiUsage; const all = u.input + u.cached + u.written;
+    return tg.sendMessage(`📊 <b>আজকের AI ব্যবহার</b> (${u.day || '—'})\n🔁 কল: ${u.calls}\n📥 নতুন পড়া: ${u.input.toLocaleString()} টোকেন\n💾 ক্যাশ থেকে (প্রায় ১০ ভাগের ১ দাম): ${u.cached.toLocaleString()}\n✍️ ক্যাশে রাখা: ${u.written.toLocaleString()}\n📤 লেখা: ${u.output.toLocaleString()}\n\n${all ? `💾 ক্যাশ থেকে এসেছে: <b>${Math.round((u.cached / all) * 100)}%</b>` : ''}\n<i>সার্ভার রিস্টার্ট হলে হিসাব আবার শূন্য থেকে শুরু হয়।</i>`);
   }
   // 👀 /watch TrxID — money given by hand, SMS not in Paymently yet → Used the moment it arrives
   const wM = text.match(/^\/(?:watch|nojor|নজর)(?:@\w+)?\s*(.*)$/i);
