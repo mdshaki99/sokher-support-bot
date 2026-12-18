@@ -1338,7 +1338,7 @@ async function epsCheck(trx, chatId) {
   const say = (t) => tg.editMessage(wait.message_id, t).catch(() => tg.sendMessage(t));
   const t0 = Date.now();
   try {
-    const { text, diag, offer } = await epsSearchText(trx);
+    const { text, diag, offer } = await Promise.race([epsSearchText(trx), new Promise((_, rej) => setTimeout(() => rej(new Error('৯০ সেকেন্ডেও EPS উত্তর দেয়নি — EPS খুব ধীর, একটু পরে আবার চেষ্টা করুন')), 90000))]);
     const body = `${text}\n<i>⏱ ${Math.round((Date.now() - t0) / 1000)} সেকেন্ড</i>`;
     if (offer) {
       const k = `${offer.trx}`.slice(0, 30);
