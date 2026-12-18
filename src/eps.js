@@ -413,8 +413,9 @@ function searchRecipe(js) {
   return { fields, path: tpl, hashArg, allPaths, obj: objStart > 0 ? js.slice(objStart, objStart + 300) : '', callCtx: js.slice(at - 300, at + 200).replace(/\s+/g, ' ') };
 }
 
-function fillValue(key, expr, trx) {
-  if (key === 'partnerTransactionId') return trx;
+function fillValue(key, expr, trx, field = 'partnerTransactionId') {
+  if (key === field) return trx;
+  if (/transaction|trx|refer/i.test(key) && !/date|type|status/i.test(key)) return '';
   if (/^merchantId$/i.test(key)) return api.user?.merchantId ?? api.user?.user?.merchantId ?? api.user?.data?.merchantId ?? '';
   if (/fromDate|toDate/i.test(key)) return '0001-01-01T00:00:00';
   const e = expr.trim();
@@ -468,6 +469,15 @@ export async function partnerSearch(trx, _retried = false) {
   if (!_retried && res?.notFoundPath) {
     if (await refreshAppJs()) return partnerSearch(trx, true);
   }
+  // 🔎 not in the partner box → the same TrxID in the panel's other boxes (customer / bank / merchant transaction, payment reference)
+  if (res && !res.found && !res.authError && !res.notFoundPath) {
+    const rec = searchRecipe(api?.js || '');
+    const others = (rec?.fields || []).map(([k]) => k).filter((k) => k !== 'partnerTransactionId' && /transaction|trx|refer/i.test(k) && !/date|type|status/i.test(k));
+    for (const field of others) {
+      const r2 = await partnerSearchOnce(trx, { field }).catch(() => null);
+      if (r2?.found) { r2.field = field; res = r2; break; }
+    }
+  }
   // EPS sometimes keeps answering "200, 0 records" after its own session quietly died.
   // So an empty answer is double-checked with a TrxID that WAS found before: if that is gone too, the session is dead.
   if (res?.found) { lastHit = String(trx); lastHitAt = Date.now(); }
@@ -484,12 +494,13 @@ export async function partnerSearch(trx, _retried = false) {
 }
 let lastHit = null;
 let lastHitAt = 0;
-async function partnerSearchOnce(trx, { recentDays = 0 } = {}) {
+async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId' } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
   if (!rec?.path) return { found: false, diag: softHide(`সার্চের ঠিকানা পাইনি\nসব TransectionHistory: ${rec?.allPaths?.join(', ') || '-'}\nপরের কোড: ${rec?.callCtx || ''}`) };
-  const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx)]));
+  const body = Object.fromEntries(rec.fields.map(([k, e]) => [k, fillValue(k, e, trx, field)]));
+  if (!(field in body)) return { found: false, noField: true };
   if (recentDays) for (const k of Object.keys(body)) {
     if (/fromDate/i.test(k)) body[k] = new Date(Date.now() - recentDays * 864e5).toISOString().slice(0, 19);
     if (/toDate/i.test(k)) body[k] = new Date(Date.now() + 864e5).toISOString().slice(0, 19);
