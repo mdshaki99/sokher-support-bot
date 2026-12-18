@@ -149,6 +149,7 @@ function reportButtons(t) {
     const r4 = [];
     if (t.support_pin) r4.push({ text: '💰 ব্যালেন্স', callback_data: `a:${t.ref}:0:${String(t.suggest?.trx || t.trx_id || '').slice(0, 30)}` });
     if (t.trx_id) r4.push({ text: '📦 অর্ডার দেখুন', callback_data: `ov:${t.ref}` });
+    r4.push({ text: '✏️ পিন/TrxID বদলান', callback_data: `ed:${t.ref}` });
     if (r4.length) rows.push(r4);
     rows.push([...(t.trx_id ? [{ text: '🔄 আবার চেক', callback_data: `r:${t.ref}` }] : []), { text: '🚫 ব্লক', callback_data: `x:${t.ref}:ask` }]);
   }
@@ -387,6 +388,27 @@ function toolHandlers(convo) {
           `<i>এই কাস্টমারের ${openRecent}টা রিপোর্ট এখনো খোলা। আগেরগুলো সমাধান করলে আবার নতুন রিপোর্ট পাঠাতে পারবে।</i>`),
           { buttons: actionRows(convo.wa, { pin: input.support_pin }) }).catch(() => {});
         return { ok: true, message: CUSTOMER_WAIT_HINT };
+      }
+      const pin = String(input.support_pin || '').trim();
+      // 🔑 is this Support PIN a real account? (only when the website answers; on errors we go on)
+      let pinOk = null;
+      if (pin && site.configured()) {
+        const us = await Promise.race([site.findUsers(pin), new Promise((r) => setTimeout(() => r(null), 15000))]).catch(() => null);
+        if (Array.isArray(us)) pinOk = us.length === 1;
+      }
+      const openMine = store.ticketsWhere((t) => t.wa === convo.wa && ['open', 'need_info'].includes(t.status)).sort((a, b) => b.createdAt - a.createdAt);
+      if (pinOk === false) {
+        convo.badPins = (convo.badPins || 0) + 1;
+        if (convo.badPins < 3) return { ok: false, pin_wrong: true, tell_customer: `আপনার দেওয়া সাপোর্ট পিন (${pin}) দিয়ে কোনো অ্যাকাউন্ট পাওয়া যায়নি। দয়া করে sokhertopup.com-এ লগইন করে প্রোফাইলে ক্লিক করে সঠিক Support PIN টা দেখে আবার দিন।`, note: 'রিপোর্ট বানানো হয়নি — সঠিক পিন পেলে আবার send_to_admin দেবে। অর্ডার নেই / সমস্যা নেই এমন কিছু বলবে না।' };
+        input.problem = `${input.problem || ''} (⚠️ পিনে অ্যাকাউন্ট পাওয়া যায়নি)`.trim();
+      } else if (pinOk) convo.badPins = 0;
+      // the customer now gave the RIGHT PIN for a report that has a wrong one → fix that report, check again
+      if (pinOk && openMine[0] && String(openMine[0].support_pin || '') !== pin) {
+        const t0 = openMine[0];
+        store.updateTicket(t0.ref, { support_pin: pin, pinFixedFrom: t0.support_pin || '' });
+        tg.sendMessage(`🔑 <b>${t0.ref}</b> · কাস্টমার নতুন সাপোর্ট পিন দিয়েছে: <code>${tg.esc(t0.support_pin || '—')}</code> → <code>${tg.esc(pin)}</code> (ঠিক আছে ✅) — আবার চেক করছি`, { replyTo: t0.tgMainId, buttons: reportButtons(store.getTicket(t0.ref)) }).catch(() => {});
+        autoPaymentlyCheck(store.getTicket(t0.ref)).catch(() => {});
+        if (!input.trx_id || String(input.trx_id).toUpperCase() === String(t0.trx_id || '').toUpperCase()) return { ok: true, message: CUSTOMER_WAIT_HINT };
       }
       const dup = store.ticketsWhere(
         (t) => t.wa === convo.wa && t.trx_id && input.trx_id &&
@@ -2342,7 +2364,16 @@ async function onTelegramUpdate(u) {
       const d = postDrafts.get(ref);
       if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
       const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
-      if (kind === 'px') { postDrafts.delete(ref); await lock('❌ বাতিল করা হয়েছে'); return tg.answerCallback(q.id, 'বাতিল'); }
+      if (kind === 'ed') {
+      // ✏️ fix a wrong Support PIN / TrxID on a report
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const t = store.getTicket(ref);
+      if (!t) return tg.answerCallback(q.id, 'রিপোর্ট পাওয়া যায়নি', true);
+      await tg.answerCallback(q.id);
+      adminState.set(q.message.chat.id, { step: 'edit_ticket', ref, at: Date.now() });
+      return tg.sendMessage(`✏️ <b>${t.ref}</b> ঠিক করুন\n🔑 এখন পিন: <code>${tg.esc(t.support_pin || '—')}</code>\n🧾 এখন TrxID: <code>${tg.esc(t.trx_id || '—')}</code>\n\nসঠিকটা লিখে পাঠান — ৬ সংখ্যা হলে পিন বদলাবে, নইলে TrxID।\nদুটোই হলে এক লাইনে: <code>পিন TrxID</code>`, { chatId: q.message.chat.id, keyboard: cancelKeyboard });
+    }
+    if (kind === 'px') { postDrafts.delete(ref); await lock('❌ বাতিল করা হয়েছে'); return tg.answerCallback(q.id, 'বাতিল'); }
       if (kind === 'pr') { await tg.answerCallback(q.id, '🔄'); await lock('🔄 নতুন করে সাজানো হচ্ছে…'); return makePost(q.message.chat.id, d.text, `${d.wish || ''} আগেরটার থেকে অন্য ইমোজি দাও (মানে মিল রেখে)`.trim(), ref); }
       if (kind === 'pw') { adminState.set(q.message.chat.id, { step: 'post_wish', id: ref, at: Date.now() }); await tg.answerCallback(q.id, '✏️'); return tg.sendMessage('✏️ ইমোজি নিয়ে কী বদলাতে চান লিখুন (যেমন: "৩ নম্বর লাইনে 🔥 দাও", "আরও খুশির ইমোজি")।\nলেখা বদলাতে চাইলে ❌ চেপে নতুন করে লিখুন।', { keyboard: cancelKeyboard }); }
       const ch = store.meta().postChannel;
@@ -2905,6 +2936,21 @@ ${fmt.LINE}
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
       if (st.step === 'post_wish') { const d = postDrafts.get(st.id); if (!d) return tg.sendMessage('পুরনো খসড়া — আবার 📢 চাপুন।'); return makePost(msg.chat.id, d.text, text, st.id); }
       return makePost(msg.chat.id, text);
+    }
+    if (st.step === 'edit_ticket') {
+      adminState.delete(msg.chat.id);
+      const t = store.getTicket(st.ref);
+      if (!t) return tg.sendMessage('রিপোর্ট পাওয়া যায়নি', { keyboard: menuKeyboard });
+      const parts = text.trim().split(/\s+/);
+      const ch = {};
+      for (const x of parts) { if (/^\d{4,8}$/.test(x) && !ch.support_pin) ch.support_pin = x; else if (/^[A-Za-z0-9]{6,20}$/.test(x)) ch.trx_id = x.toUpperCase(); }
+      if (!Object.keys(ch).length) return tg.sendMessage('⚠️ বুঝতে পারিনি — পিন (সংখ্যা) বা TrxID লিখুন', { keyboard: menuKeyboard });
+      let pinNote = '';
+      if (ch.support_pin && site.configured()) { const us = await site.findUsers(ch.support_pin).catch(() => null); pinNote = Array.isArray(us) ? (us.length === 1 ? ` ✅ (${tg.esc(us[0].name || '')})` : ' ⚠️ এই পিনেও অ্যাকাউন্ট নেই') : ''; }
+      store.updateTicket(t.ref, { ...ch, ...(ch.trx_id && t.trx_id && ch.trx_id !== t.trx_id ? { extraTrx: [...new Set([...(t.extraTrx || []), t.trx_id])] } : {}) });
+      await tg.sendMessage(`✏️ <b>${t.ref}</b> ঠিক করা হলো${ch.support_pin ? `\n🔑 পিন: <code>${tg.esc(ch.support_pin)}</code>${pinNote}` : ''}${ch.trx_id ? `\n🧾 TrxID: <code>${tg.esc(ch.trx_id)}</code>` : ''}\n🔄 আবার চেক করছি…`, { keyboard: menuKeyboard, buttons: reportButtons(store.getTicket(t.ref)) });
+      autoPaymentlyCheck(store.getTicket(t.ref)).catch(() => {});
+      return;
     }
     if (st.step === 'qrw') {
       adminState.delete(msg.chat.id);
@@ -3908,6 +3954,15 @@ async function onPhoneSms(p) {
 
 mountDashboard(app, {
   onPhoneSms,
+  async editTicket(ref, v) {
+    const t = store.getTicket(ref); if (!t) return;
+    const ch = {};
+    for (const x of v.trim().split(/\s+/)) { if (/^\d{4,8}$/.test(x) && !ch.support_pin) ch.support_pin = x; else if (/^[A-Za-z0-9]{6,20}$/.test(x)) ch.trx_id = x.toUpperCase(); }
+    if (!Object.keys(ch).length) return;
+    store.updateTicket(ref, { ...ch, ...(ch.trx_id && t.trx_id && ch.trx_id !== t.trx_id ? { extraTrx: [...new Set([...(t.extraTrx || []), t.trx_id])] } : {}) });
+    tg.sendMessage(`✏️ <b>${ref}</b> অ্যাপ থেকে ঠিক করা হলো${ch.support_pin ? ` · 🔑 <code>${tg.esc(ch.support_pin)}</code>` : ''}${ch.trx_id ? ` · 🧾 <code>${tg.esc(ch.trx_id)}</code>` : ''} — আবার চেক করছি`, { replyTo: t.tgMainId, buttons: reportButtons(store.getTicket(ref)) }).catch(() => {});
+    autoPaymentlyCheck(store.getTicket(ref)).catch(() => {});
+  },
   onAppEvent: (fn) => { appEvent = fn; },
   appStatus: (info, pushFn) => { appInfo = info; appPush = pushFn; },
   sendToCustomer, sendMediaToCustomer, setLive, isLive, getImage, STATUS, CATEGORIES,

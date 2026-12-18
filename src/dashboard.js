@@ -254,6 +254,11 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   })));
   app.get('/admin/api/push-key', guard, (req, res) => res.json({ key: push.publicKey(), devices: push.subs().length }));
   // 📲 the phone app forwards bKash / Nagad / Rocket SMS here
+  // ✏️ fix a report's PIN / TrxID from the app
+  app.post('/admin/r/:ref/edit', form, guard, async (req, res) => {
+    try { await d.editTicket(req.params.ref, String(req.body.v || '')); } catch (e) { console.error('[edit]', e.message); }
+    res.redirect(req.get('referer') || `/admin?key=${encodeURIComponent(req.body.key)}`);
+  });
   app.post('/admin/api/sms', express.json({ limit: '32kb' }), guard, async (req, res) => {
     try { res.json(await d.onPhoneSms(req.body || {})); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
   });
@@ -556,7 +561,7 @@ ${suggestBox(t, key, backTo)}
 ${t.fraud ? `<div class="alert">🚨 ${esc(t.fraud.replace(/^🚨\s*/, ''))}</div>` : ''}
 <dl class="kv">
 <dt>👤 কাস্টমার</dt><dd>${esc(t.name || '—')}<br>${/^\d{8,15}$/.test(String(t.wa)) ? `<a href="https://wa.me/${esc(t.wa)}">+${esc(t.wa)}</a>` : `<span class="soft">${esc(store.getConvo(t.wa)?.username ? '@' + store.getConvo(t.wa).username : 'ইউজারনেম (নম্বর লুকানো)')}</span>`}</dd>
-<dt>🔑 সাপোর্ট পিন</dt><dd class="mono copy" onclick="cp(this)">${esc(t.support_pin || '—')}</dd>
+<dt>🔑 সাপোর্ট পিন</dt><dd class="mono"><span class="copy" onclick="cp(this)">${esc(t.support_pin || '—')}</span> <form method="post" action="/admin/r/${esc(t.ref)}/edit" style="display:inline" onsubmit="var v=prompt('সঠিক সাপোর্ট পিন / TrxID লিখুন','${esc(t.support_pin || '')}');if(!v)return false;this.v.value=v;"><input type="hidden" name="key" value="${key}"><input type="hidden" name="v"><button style="border:0;background:none;color:#0b6e4f;font-weight:600">✏️ বদলান</button></form></dd>
 <dt>🧾 TrxID</dt><dd class="mono copy" onclick="cp(this)">${esc(t.trx_id || '—')}</dd>
 ${(t.extraTrx || []).length ? `<dt>🧾 আরও TrxID</dt><dd class="mono">${(t.extraTrx || []).map((x) => `<span class="copy" onclick="cp(this)">${esc(x)}</span>`).join(', ')}</dd>` : ''}
 ${t.sender_number ? `<dt>📲 টাকা পাঠানো নম্বর</dt><dd class="mono copy" onclick="cp(this)">${esc(t.sender_number)}</dd>` : ''}
