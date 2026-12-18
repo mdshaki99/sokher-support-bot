@@ -1032,8 +1032,7 @@ export function qrFields(texts) {
 
 async function rawList(term) {
   // learn the panel's own search (Stored Data → All → search box) by searching this very term once
-  if (!recipe) await searchViaRoot(term).catch(() => {});
-  if (!recipe) await lookupNow('ZZZZZZZZ').catch(() => {});
+  if (!recipe && term) await searchViaRoot(term).catch(() => {});
   if (!recipe) {
     // the page itself answers a search (sms-data?search=…&status=all)
     for (const k of ['search', 'q', 'keyword', 's', 'query']) for (const st of ['all', 'All', '']) {
@@ -1115,10 +1114,9 @@ export let lastPoll = null;
 export async function newest(bootTrx = '') {
   const run = queue.then(async () => {
     await ensureLogin();
-    // learn the list search on its own: any word every row has (method / status), or a TrxID seen before
-    for (const t of [bootTrx, 'bKash', 'Nagad', 'approved', 'BDT'].filter(Boolean)) { if (recipe) break; await searchViaRoot(t).catch(() => {}); }
-    if (!recipe) { lastPoll = { at: Date.now(), rows: 0, note: 'Paymently-র তালিকা খোঁজার নিয়ম শেখা যায়নি' }; return []; }
-    const html = await rawList('');
+    // no learned search → the list page itself (Stored Data, All) shows the newest rows
+    const html = await rawList('').catch((e) => { lastPoll = { at: Date.now(), rows: 0, note: e.message }; return ''; });
+    if (!html) return [];
     let data; try { data = JSON.parse(html); } catch { data = html; }
     const rows = Array.isArray(data?.response) ? data.response
       : typeof data === 'string' ? (data.replace(/\\"/g, '"').replace(/\\\//g, '/').match(/<tr[\s\S]*?<\/tr>/gi) || []) : [];
