@@ -5,7 +5,7 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as wa from './whatsapp.js';
 import * as tg from './telegram.js';
-import { usage as aiUsage, runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis, writeSolvedMsg } from './ai.js';
+import { usage as aiUsage, runTurn, CATEGORIES, extractKnowledge, testAnswers, readPayment, designPost, labelEmojis, writeSolvedMsg, delayReason } from './ai.js';
 import * as kb from './knowledge.js';
 import { mountDashboard, dashboardUrl } from './dashboard.js';
 import * as push from './push.js';
@@ -229,16 +229,30 @@ async function askRating(t) {
 }
 
 // 🙏 solved later than 10 minutes → say sorry (with the reason when we know it)
-function lateSorry(t) {
-  const fresh = store.getTicket(t.ref) || t;
-  if (!fresh.createdAt || Date.now() - fresh.createdAt < 10 * MIN) return '';
-  const why = fresh.pinFixedFrom ? 'আপনার দেওয়া সাপোর্ট পিনটা ভুল ছিল, তাই অ্যাকাউন্ট মিলিয়ে দেখতে একটু সময় লেগেছে। ' : '';
-  return `🙏 সমাধান করতে দেরি হওয়ার জন্য আমরা আন্তরিকভাবে দুঃখিত। ${why}`;
+const isLate = (t) => { const f = store.getTicket(t.ref) || t; return f.createdAt && Date.now() - f.createdAt >= 10 * MIN; };
+async function lateSorry(t) {
+  const f = store.getTicket(t.ref) || t;
+  if (!isLate(f)) return '';
+  let why = '';
+  try {
+    const c = store.getConvo(f.wa);
+    const log = (c.log || []).filter((m) => m.t >= (f.createdAt || 0) - 30 * MIN).slice(-16).map((m) => `${m.from === 'customer' ? 'কাস্টমার' : m.from === 'admin' ? 'টিম' : 'বট'}: ${String(m.text || '').slice(0, 200)}`);
+    why = await Promise.race([delayReason({
+      মিনিট_লেগেছে: Math.round((Date.now() - f.createdAt) / 60000),
+      সমস্যা: CATEGORIES[f.category] || f.category, বিস্তারিত: f.problem,
+      পিন_বদলানো_হয়েছে: f.pinFixedFrom ? `${f.pinFixedFrom} (ভুল) → ${f.support_pin}` : 'না',
+      আগের_TrxID: f.extraTrx || [], TrxID: f.trx_id,
+      তথ্য_চাওয়া_হয়েছিল: f.infoAskedAt || /need_info/.test(JSON.stringify(f.history || '')) ? 'হ্যাঁ' : 'জানা নেই',
+      সমাধান: f.autoResolved || '', কথোপকথন: log,
+    }), new Promise((r) => setTimeout(() => r(''), 12000))]);
+  } catch (e) { console.error('[delay reason]', e.message); }
+  if (!why && f.pinFixedFrom) why = 'আপনার দেওয়া সাপোর্ট পিনটা ভুল ছিল, তাই অ্যাকাউন্ট মিলিয়ে দেখতে একটু সময় লেগেছে।';
+  return `🙏 সমাধান করতে দেরি হওয়ার জন্য আমরা আন্তরিকভাবে দুঃখিত।${why ? ' ' + why : ''}`;
 }
 async function notifyCustomer(t, text, templateStatus) {
   const convo = store.getConvo(t.wa);
   if ((store.getTicket(t.ref) || t).status === 'done' && !/দুঃখিত|sorry|ক্ষমা/i.test(text)) {
-    const sorry = lateSorry(t);
+    const sorry = await lateSorry(t);
     if (sorry) text = `${text}\n\n${sorry}`;
   }
   if (Date.now() - convo.lastInbound < WINDOW) {
@@ -2637,7 +2651,7 @@ ${fmt.LINE}
       const added = (store.meta().balanceLog || []).filter((x) => x.ref === t.ref).slice(-1)[0];
       let text = '';
       try {
-        text = await writeSolvedMsg({ দেরি: lateSorry(t) ? `রিপোর্টের ${Math.round((Date.now() - t.createdAt) / 60000)} মিনিট পর সমাধান — দেরির জন্য দুঃখিত বলবে${t.pinFixedFrom ? ' (কারণ: কাস্টমারের দেওয়া পিন ভুল ছিল)' : ''}` : 'না', সমস্যা: CATEGORIES[t.category] || t.category, বিস্তারিত: t.problem, TrxID: t.trx_id, টাকা: t.amount, সাজেশন: t.suggest?.title, কী_করা_হয়েছে: added?.ok ? `ওয়ালেটে ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা যোগ করা হয়েছে, এখন ব্যালেন্স ${added.after}` : t.suggest?.title, সাম্প্রতিক_কথা: recent });
+        text = await writeSolvedMsg({ দেরি: isLate(t) ? `রিপোর্টের ${Math.round((Date.now() - t.createdAt) / 60000)} মিনিট পর সমাধান — দেরির জন্য দুঃখিত বলবে, আর কথোপকথন দেখে দেরির আসল কারণটা এক লাইনে ভদ্রভাবে বলবে${t.pinFixedFrom ? ' (পিন ভুল ছিল, পরে ঠিক হয়েছে)' : ''}` : 'না', সমস্যা: CATEGORIES[t.category] || t.category, বিস্তারিত: t.problem, TrxID: t.trx_id, টাকা: t.amount, সাজেশন: t.suggest?.title, কী_করা_হয়েছে: added?.ok ? `ওয়ালেটে ${Math.round(((added.after || 0) - (added.before || 0)) * 100) / 100} টাকা যোগ করা হয়েছে, এখন ব্যালেন্স ${added.after}` : t.suggest?.title, সাম্প্রতিক_কথা: recent });
       } catch (e) { console.error('[solved msg]', e.message); }
       if (text) doneDrafts.set(ref, { text, at: Date.now() });
       return tg.sendMessage(fmt.card(`✅ <b>${ref} সমাধান — কাস্টমারকে কী জানাব?</b>`,

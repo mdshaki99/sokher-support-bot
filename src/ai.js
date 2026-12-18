@@ -375,6 +375,18 @@ export async function testAnswers(questions, extra) {
 
 // Read payment details from a screenshot (for info the customer sends later)
 /** ✅ a short, fitting "solved" message for this customer — based on what the problem was and what was done */
+// 🙏 why did solving take long? one short polite Bangla line (or '' if not clear)
+export async function delayReason(ctx) {
+  const res = await client.messages.create({
+    model: config.ai.model,
+    max_tokens: 120,
+    system: 'তুমি Sokhertopup সাপোর্ট। রিপোর্ট আর কথোপকথন দেখে বুঝবে সমাধানে দেরি কেন হয়েছে (যেমন: ভুল সাপোর্ট পিন, ভুল/অসম্পূর্ণ TrxID, স্ক্রিনশট বা তথ্য দেরিতে দেওয়া, পেমেন্টের মেসেজ দেরিতে আসা, EPS/ব্যাংক যাচাইয়ে সময়, ওয়েবসাইট/বটের সমস্যা, অনেক রিপোর্টের চাপ)। কাস্টমারকে বলার মতো একটা ছোট ভদ্র বাংলা বাক্য লিখবে, যেমন "আপনার দেওয়া TrxID টা মেলেনি, তাই যাচাই করতে সময় লেগেছে।" — কাস্টমারকে দোষ দেওয়ার সুরে না। কারণ নিশ্চিত না হলে শুধু NONE লিখবে। শুধু বাক্যটা, আর কিছু না।',
+    messages: [{ role: 'user', content: JSON.stringify(ctx) }],
+  });
+  const out = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  return /^NONE\b/i.test(out) ? '' : out.split('\n')[0].slice(0, 200);
+}
+
 export async function writeSolvedMsg(ctx) {
   const res = await client.messages.create({
     model: config.ai.model,
