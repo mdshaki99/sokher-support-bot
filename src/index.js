@@ -3595,6 +3595,22 @@ async function remindOpenReports() {
   for (const t of store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && x.tgMainId)) {
     const age = now - t.createdAt;
     const last = t.remindedAt || 0;
+    // ⏳ 20 min and still open → once, gently tell the customer why it takes time (not our hands: SMS / stock)
+    if (age > 20 * MIN && !t.delayTold && t.status === 'open') {
+      store.updateTicket(t.ref, { delayTold: now });
+      const c = store.getConvo(t.wa);
+      const talkedLately = (c?.log || []).some((m) => m.from !== 'customer' && m.t > now - 10 * MIN);
+      const inWindow = c?.lastInbound && now - c.lastInbound < 23 * HOUR;
+      if (c && inWindow && !isLive(c) && !talkedLately) {
+        const pm = String(t.payment_method || '');
+        const app = /nagad|নগদ/i.test(pm) ? 'নগদ' : /bkash|বিকাশ/i.test(pm) ? 'বিকাশ' : /rocket|রকেট|qr/i.test(pm) ? 'রকেট/বাংলা QR' : 'বিকাশ/নগদ';
+        const orderish = /order_stuck|wrong_uid/.test(t.category || '') || /অর্ডার|order|stock|স্টক/i.test(t.suggest?.title || '');
+        const txt = orderish
+          ? 'আপনার অর্ডারটা নিয়ে আমরা কাজ করছি, দেরির জন্য দুঃখিত 🙏 এই মুহূর্তে কিছু প্যাকেজের স্টক শেষ / বেশি চাপ থাকায় একটু সময় লাগছে। হয়ে গেলেই জানাব — আপনার টাকা নিরাপদ আছে।'
+          : `আপনার পেমেন্টটা আমরা যাচাই করছি, দেরির জন্য দুঃখিত 🙏 অনেক সময় ${app} থেকে টাকা আসার SMS আমাদের কাছে দেরিতে পৌঁছায় — এটা ${app}-এর দিকের সমস্যা, আমাদের হাতে থাকে না। SMS এলেই বা আমরা হাতে মিলিয়ে নিলেই সাথে সাথে সমাধান করে দেব। আপনার টাকা নিরাপদ আছে, একটু অপেক্ষা করুন।`;
+        sendAs(t.wa, txt).catch((e) => console.error('[delay msg]', e.message));
+      }
+    }
     // first reminder after 30 min, then every 2 hours
     if ((age > 30 * MIN && !last) || (last && now - last > 2 * HOUR)) {
       store.updateTicket(t.ref, { remindedAt: now });
