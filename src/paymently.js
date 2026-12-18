@@ -1111,16 +1111,20 @@ export function rowFields(texts) {
   return trx ? { method, phone, trx, amount: amts[0] ? Number(amts[0][1].replace(/,/g, '')) : 0, balance: amts[1] ? Number(amts[1][1].replace(/,/g, '')) : 0, status, when, device } : null;
 }
 /** newest rows of Paymently's list (empty search) — [] when the search isn't learned yet */
+export let lastPoll = null;
 export async function newest(bootTrx = '') {
   const run = queue.then(async () => {
     await ensureLogin();
-    if (!recipe && bootTrx) await searchViaRoot(bootTrx).catch(() => {});
-    if (!recipe) return [];
+    // learn the list search on its own: any word every row has (method / status), or a TrxID seen before
+    for (const t of [bootTrx, 'bKash', 'Nagad', 'approved', 'BDT'].filter(Boolean)) { if (recipe) break; await searchViaRoot(t).catch(() => {}); }
+    if (!recipe) { lastPoll = { at: Date.now(), rows: 0, note: 'Paymently-র তালিকা খোঁজার নিয়ম শেখা যায়নি' }; return []; }
     const html = await rawList('');
     let data; try { data = JSON.parse(html); } catch { data = html; }
     const rows = Array.isArray(data?.response) ? data.response
       : typeof data === 'string' ? (data.replace(/\\"/g, '"').replace(/\\\//g, '/').match(/<tr[\s\S]*?<\/tr>/gi) || []) : [];
-    return rows.map((r) => rowFields(allStrings(r))).filter(Boolean);
+    const out = rows.map((r) => rowFields(allStrings(r))).filter(Boolean);
+    lastPoll = { at: Date.now(), rows: rows.length, parsed: out.length, sample: rows[0] ? allStrings(rows[0]).map((x) => strip(String(x))).filter(Boolean).join(' | ').slice(0, 300) : String(html).slice(0, 200) };
+    return out;
   });
   queue = run.catch(() => {});
   return run;

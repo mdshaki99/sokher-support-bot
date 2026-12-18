@@ -2609,6 +2609,13 @@ ${fmt.LINE}
   const inInbox = inboxChat() && String(msg.chat.id) === String(inboxChat());
   const contentChat = store.meta().contentChat;
   const inContent = Boolean(contentChat) && String(msg.chat.id) === String(contentChat);
+  // 🩺 /smspoll — why Paymently SMS don't show in the SMS group
+  if (/^\/smspoll\b/.test(msg.text || '') && msg.from && isAdmin(msg.from)) {
+    const meta = store.meta();
+    await pollPaymentlySms().catch((e) => tg.sendMessage(`⚠️ ${tg.esc(e.message)}`, { chatId: msg.chat.id }));
+    const lp = paymently.lastPoll;
+    return tg.sendMessage(`🩺 <b>SMS গ্রুপ</b>\nগ্রুপ: ${meta.smsLogChat ? '✅ সেট' : '❌ /smshere দেওয়া হয়নি'}\nশুরু হয়েছে: ${meta.pmPollStarted ? '✅' : '⏳'}\nদেখানো TrxID: ${Object.keys(meta.smsShown || {}).length}টা\n${lp ? `শেষ দেখা: ${fmtTime(lp.at)} · ${lp.rows ?? 0}টা লাইন · পড়া গেছে ${lp.parsed ?? 0}টা${lp.note ? `\n⚠️ ${tg.esc(lp.note)}` : ''}\n<code>${tg.esc(lp.sample || '')}</code>` : 'এখনো দেখা হয়নি'}`, { chatId: msg.chat.id });
+  }
   // 📲 /smshere in a group → all phone SMS go there
   if (/^\/smshere\b/.test(msg.text || '') && msg.from && isAdmin(msg.from)) {
     const meta = store.meta(); meta.smsLogChat = /\boff\b/.test(msg.text) ? null : msg.chat.id; store.save();
