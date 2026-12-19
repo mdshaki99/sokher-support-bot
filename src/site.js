@@ -617,6 +617,27 @@ async function openPopup(pg, comp, click) {
 }
 
 // "Retry on Bot" (inside the order's Details): send the order to the top-up bot again
+// find the "Retry on Bot" button inside a Livewire answer's HTML → its click expression
+function findRetryClick(html) {
+  html = ent(html || '');
+  for (const m of html.matchAll(/<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
+    if (!/retry/i.test(strip(m[3]) + ' ' + m[2])) continue;
+    const c = m[2].match(/wire:click(?:\.[\w.]+)?="([^"]+)"/)?.[1] || m[2].match(/(?:x-on:click|@click)(?:\.[\w.]+)?="[^"]*\$wire\.([^"]+)"/)?.[1];
+    if (c) return c.replace(/^\$wire\./, '');
+  }
+  return null;
+}
+// turn "mountTableAction('retry', '64729', {...})" into a Livewire call
+function asCall(click) {
+  const mm = click.trim().match(/^([\w$.]+)\(([\s\S]*)\)\s*;?$/);
+  if (!mm) return { path: '', method: click.trim().replace(/^\$wire\./, ''), params: [] };
+  let params = [];
+  try { params = mm[2].trim() ? JSON.parse(`[${mm[2].replace(/'/g, '"')}]`) : []; } catch { params = []; }
+  return { path: '', method: mm[1].replace(/^\$wire\./, ''), params };
+}
+const pending = (sn) => { try { const d = unwrap(JSON.parse(sn || '{}').data || {}); return (d.mountedTableActions || []).length + (d.mountedActions || []).length; } catch { return 0; } };
+
+// "Retry on Bot" — it lives inside the order's View popup (orders list → View → Retry on Bot)
 export async function retryBot(id) {
   const sid = String(id).replace(/\D/g, '');
   const before = await order(sid).catch(() => ({}));
@@ -624,25 +645,44 @@ export async function retryBot(id) {
   const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
   if (!comp) throw new Error('অর্ডার তালিকা পাওয়া যায়নি');
   const { json } = await livewireCall(page.html, comp, { tableSearch: sid }, []);
-  const snap = json?.components?.[0]?.snapshot || comp.snapshot;
-  let r = await livewireCall(page.html, { ...comp, snapshot: snap }, {}, [{ path: '', method: 'mountTableAction', params: ['retry_bot', sid] }]);
-  if (r.res.status >= 400) throw new Error(`Retry চাপা যায়নি (HTTP ${r.res.status})`);
-  const sn = r.json?.components?.[0]?.snapshot;
-  // it asked "are you sure?" → confirm
-  try {
-    const d = unwrap(JSON.parse(sn || '{}').data || {});
-    if ((d.mountedTableActions || []).length) {
-      r = await livewireCall(page.html, { ...comp, snapshot: sn }, {}, [{ path: '', method: 'callMountedTableAction', params: [] }]);
-      if (r.res.status >= 400) throw new Error(`Retry নিশ্চিত করা যায়নি (HTTP ${r.res.status})`);
+  let snap = json?.components?.[0]?.snapshot || comp.snapshot;
+  const tried = [];
+  let pressed = false, r = null;
+  // 1) open the View popup, press its own "Retry on Bot" button
+  const listHtml = json?.components?.[0]?.effects?.html || '';
+  const viewClick = [...ent(listHtml).matchAll(/wire:click(?:\.[\w.]+)?="(mountTableAction\(\s*'view'[^"]*)"/g)].map((m) => m[1]).find((c) => c.includes(sid)) || `mountTableAction('view', '${sid}')`;
+  r = await livewireCall(page.html, { ...comp, snapshot: snap }, {}, [asCall(viewClick)]);
+  if (r.res.status < 400 && r.json?.components?.[0]) {
+    const vsnap = r.json.components[0].snapshot;
+    const click = findRetryClick(r.json.components[0].effects?.html);
+    tried.push(`View → ${click || 'Retry বাটন পাওয়া যায়নি'}`);
+    if (click) {
+      r = await livewireCall(page.html, { ...comp, snapshot: vsnap }, {}, [asCall(click)]);
+      if (r.res.status >= 400) throw new Error(`Retry চাপা যায়নি (HTTP ${r.res.status})`);
+      pressed = true;
+      // "are you sure?" → confirm
+      const sn = r.json?.components?.[0]?.snapshot;
+      if (pending(sn) > pending(vsnap)) {
+        const again = findRetryClick(r.json?.components?.[0]?.effects?.html) ;
+        r = await livewireCall(page.html, { ...comp, snapshot: sn }, {}, [again && !/^mount/.test(again) ? asCall(again) : { path: '', method: 'callMountedTableAction', params: [] }]);
+      }
     }
-  } catch (e) { if (/HTTP/.test(e.message)) throw e; }
+  }
+  // 2) older layout: a row action called retry_bot
+  if (!pressed) {
+    r = await livewireCall(page.html, { ...comp, snapshot: snap }, {}, [{ path: '', method: 'mountTableAction', params: ['retry_bot', sid] }]);
+    const sn = r.json?.components?.[0]?.snapshot;
+    if (r.res.status < 400 && pending(sn)) { r = await livewireCall(page.html, { ...comp, snapshot: sn }, {}, [{ path: '', method: 'callMountedTableAction', params: [] }]); pressed = true; }
+    tried.push(`retry_bot সারি-বাটন: ${pressed ? 'চাপা হয়েছে' : 'নেই'}`);
+  }
+  if (!pressed) throw new Error(`"Retry on Bot" বাটন চাপা যায়নি (${tried.join(' · ')})`);
   let errors = {};
   try { errors = JSON.parse(r.json?.components?.[0]?.snapshot || '{}').memo?.errors || {}; } catch {}
   if (Object.keys(errors).length) throw new Error('ওয়েবসাইট নেয়নি: ' + JSON.stringify(errors).slice(0, 200));
-  const notes = JSON.stringify(r.json?.components?.[0]?.effects?.dispatches || r.json?.components?.[0]?.effects || '').match(/"(?:title|body)":"([^"]{3,120})"/g)?.map((x) => x.replace(/^"\w+":"|"$/g, '')).join(' · ') || '';
+  const notes = JSON.stringify(r.json?.components?.[0]?.effects || '').match(/"(?:title|body)":"([^"]{3,120})"/g)?.map((x) => x.replace(/^"\w+":"|"$/g, '')).join(' · ') || '';
   await new Promise((ok) => setTimeout(ok, 6000)); // give the bot a moment
   const after = await order(sid).catch(() => ({}));
-  return { before: before.status || '', after: after.status || '', failure: after.failureReason || '', note: notes };
+  return { before: before.status || '', after: after.status || '', failure: after.failureReason || '', note: notes, how: tried.join(' · ') };
 }
 
 export async function cancelDebug(id) {
