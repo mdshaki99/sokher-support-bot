@@ -196,6 +196,31 @@ async function celebrate(kind, chatId) {
   }
 }
 
+// 👥 the same problem reported from other numbers / again → close those too, with the same answer
+function siblingsOf(t) {
+  const T = (x) => String(x || '').toUpperCase();
+  const trxs = new Set([t.trx_id, t.suggest?.trx, ...(t.extraTrx || [])].filter(Boolean).map(T));
+  return store.ticketsWhere((x) => x.ref !== t.ref && ['open', 'need_info'].includes(x.status) && Math.abs((x.createdAt || 0) - (t.createdAt || 0)) < 3 * 864e5 && (
+    [x.trx_id, x.suggest?.trx, ...(x.extraTrx || [])].filter(Boolean).some((v) => trxs.has(T(v))) ||
+    (x.support_pin && x.support_pin === t.support_pin && x.category === t.category && (!x.amount || !t.amount || String(x.amount) === String(t.amount)))
+  ));
+}
+async function closeSiblings(t, text, who) {
+  const list = siblingsOf(t);
+  if (!list.length) return [];
+  const told = new Set([t.wa]);
+  for (const x of list) {
+    store.updateTicket(x.ref, { status: 'done', handledBy: who || '🤖 অটো', autoResolved: `একই সমস্যা — ${t.ref} সমাধানের সাথে বন্ধ` });
+    if (text && !told.has(x.wa)) { told.add(x.wa); await sendAs(x.wa, text, 'admin').catch((e) => console.error('[sibling]', e.message)); }
+    const f = store.getTicket(x.ref);
+    if (f?.tgMainId) tg.editMessage(f.tgMainId, reportText(f), reportButtons(f)).catch(() => {});
+    closeAutoMsgs(x.ref, `${t.ref}-এর সাথে বন্ধ`).catch(() => {});
+  }
+  store.save();
+  tg.sendMessage(`👥 <b>${t.ref}</b>-এর একই সমস্যার আরও ${list.length}টা রিপোর্ট বন্ধ করা হলো: ${list.map((x) => `<b>${x.ref}</b>`).join(', ')}${told.size > 1 ? `\n📲 ${told.size - 1}টা অন্য নম্বরেও একই উত্তর পাঠানো হয়েছে` : ''}`, { replyTo: t.tgMainId }).catch(() => {});
+  return list;
+}
+
 async function ticketAction(ref, action, who, opt = {}) {
   const t = store.getTicket(ref);
   if (!t || !NEW_STATUS[action]) return { ok: false, msg: 'রিপোর্ট পাওয়া যায়নি' };
@@ -212,6 +237,7 @@ async function ticketAction(ref, action, who, opt = {}) {
   if (action !== 'info') await closeAutoMsgs(ref, `${STATUS[NEW_STATUS[action]]} · ${who}`);
   if (action === 'done') markTrxUsed(t.suggest?.trx || t.trx_id, { what: 'resolved', ref, by: who, wa: t.wa });
   if (action === 'done') celebrate('done').catch(() => {});
+  if (action === 'done') closeSiblings(store.getTicket(ref) || t, opt.text === null ? '' : (opt.text || CUSTOMER_MSG.done(t)), who).catch(() => {});
   if (opt.text === null) return { ok: true, sent: false, msg: '✅ বন্ধ হলো — কাস্টমারকে কিছু পাঠানো হয়নি' };
   return { ok: true, sent, msg: sent ? 'কাস্টমারকে জানানো হয়েছে' : '⚠️ ২৪ ঘণ্টা পার হয়েছে, কাস্টমারকে মেসেজ যায়নি' };
 }
@@ -1236,6 +1262,7 @@ async function balanceApply(p, who) {
         const fresh = store.getTicket(t.ref);
         const msg = `✅ আপনার ${added} টাকা ওয়ালেটে যোগ হয়েছে। এখন ব্যালেন্স ${r.after.toFixed(2)} টাকা। ধন্যবাদ! 💜`;
         const sent = await notifyCustomer(fresh, msg, 'সমাধান হয়েছে').catch(() => false);
+        closeSiblings(fresh, msg, who).catch(() => {});
         if (sent) askRating(fresh).catch(() => {});
         await tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
         await tg.sendMessage(sent ? `📲 কাস্টমারকে জানানো হয়েছে, রিপোর্ট ${t.ref} বন্ধ।` : `⚠️ ২৪ ঘণ্টা পার হয়েছে — কাস্টমারকে মেসেজ যায়নি, রিপোর্ট ${t.ref} বন্ধ করা হয়েছে।`, { replyTo: fresh.tgMainId }).catch(() => {});
@@ -1384,15 +1411,24 @@ async function epsShort(trx, facts) {
 
 // 🔄 after Retry on Bot the top-up bot needs a few minutes (LOOKING = still working).
 // Re-read the order at 2 / 5 / 10 / 20 min and report when it really changes.
-function retryFollow(id, wa, startStatus, replyTo) {
+async function orderDoneClose(id, ref, wa) {
+  const msg = `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। গেমে ডায়মন্ড চেক করে নিন। ধন্যবাদ! 💜`;
+  const tk = /^R\d+$/i.test(ref || '') ? store.getTicket(ref) : null;
+  if (tk && ['open', 'need_info'].includes(tk.status)) { const r = await ticketAction(tk.ref, 'done', '🤖 Retry', { text: msg }).catch(() => null); return r?.ok ? `📲 কাস্টমারকে জানানো হয়েছে · 📕 ${tk.ref} বন্ধ` : ''; }
+  // no report given → close any open report about this order, else just tell the customer
+  const open = store.ticketsWhere((x) => ['open', 'need_info'].includes(x.status) && (String(x.suggest?.orderId || '') === String(id) || (wa && x.wa === wa)))[0];
+  if (open) { const r = await ticketAction(open.ref, 'done', '🤖 Retry', { text: msg }).catch(() => null); return r?.ok ? `📲 কাস্টমারকে জানানো হয়েছে · 📕 ${open.ref} বন্ধ` : ''; }
+  if (wa) return sendAs(wa, msg, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '');
+  return '';
+}
+function retryFollow(id, wa, startStatus, replyTo, ref) {
   const steps = [2, 5, 10, 20];
   let last = String(startStatus || '').toUpperCase();
   const tick = async (i) => {
     let o; try { o = await site.order(id); } catch { o = null; }
     const st = String(o?.status || '').toUpperCase();
     if (st && /COMPLETE/.test(st)) {
-      let told = '';
-      if (wa) told = await sendAs(wa, `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। ধন্যবাদ! 💜`, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '');
+      const told = await orderDoneClose(id, ref, wa);
       celebrate('order').catch(() => {});
       return tg.sendMessage(`✅ <b>#${id} এখন কমপ্লিট</b> (Retry-এর ${steps[i]} মিনিট পর)${told ? `\n${told}` : ''}`, { replyTo }).catch(() => {});
     }
@@ -1698,6 +1734,7 @@ async function autoTellUsed(t, sg) {
   const text = lines.join('\n');
   try { await sendAs(t.wa, text, 'bot'); } catch (e) { return { failed: e.message }; }
   store.updateTicket(t.ref, { status: 'done', handledBy: '🤖 অটো', autoResolved: 'TrxID আগেই ব্যবহার হয়েছে — কাস্টমারকে জানানো হয়েছে' });
+  closeSiblings(t, text, '🤖 অটো').catch(() => {});
   const fresh = store.getTicket(t.ref);
   if (fresh?.tgMainId) tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
   return { ok: true, text, wallet };
@@ -1739,6 +1776,7 @@ async function tryAutoResolve(t, sg, facts) {
   try { await sendAs(t.wa, text, 'bot'); } catch (e) { return { failed: e.message }; }
   store.updateTicket(t.ref, { status: 'done', handledBy: '🤖 অটো', autoResolved: s.order?.id ? `অর্ডার #${s.order.id} আগেই সম্পন্ন — কাস্টমারকে জানানো হয়েছে` : 'টাকা আগেই ওয়ালেটে — কাস্টমারকে জানানো হয়েছে' });
   markTrxUsed(t.trx_id, { what: 'resolved', ref: t.ref, by: '🤖 অটো', wa: t.wa });
+  closeSiblings(t, text, '🤖 অটো').catch(() => {});
   const fresh = store.getTicket(t.ref);
   if (fresh?.tgMainId) tg.editMessage(fresh.tgMainId, reportText(fresh), reportButtons(fresh)).catch(() => {});
   return { ok: true, text, product, wallet, orderId: s.order?.id };
@@ -2353,13 +2391,13 @@ async function onTelegramUpdate(u) {
         const r = await site.retryBot(id);
         const done = /complete/i.test(r.after);
         let told = '';
-        if (done && wa) told = await sendAs(wa, `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। ধন্যবাদ! 💜`, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '⚠️ কাস্টমারকে মেসেজ যায়নি (২৪ ঘণ্টার নিয়ম)');
+        if (done) told = await orderDoneClose(id, ref, wa);
         const why = r.failure ? orderReason(r.failure) : null;
         if (done) celebrate('order').catch(() => {});
         return tg.sendMessage(fmt.card(done ? `✅ <b>#${id} Retry করে কমপ্লিট হয়েছে</b>` : `🔄 <b>#${id} আবার বটে পাঠানো হয়েছে</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 আগে: ${tg.esc(r.before || '?')}\n📦 এখন: <b>${tg.esc(r.after || '?')}</b>${r.note ? `\n💬 ${tg.esc(r.note)}` : ''}${why && !done ? `\n${why.icon} ${tg.esc(why.title)}` : ''}`],
           done ? told : '⏳ LOOKING মানে টপআপ বট এখনো কাজ করছে। আমি ২, ৫, ১০, ২০ মিনিটে নিজে দেখে জানাব — কমপ্লিট হলে কাস্টমারকেও জানাব।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`),
-          { replyTo: q.message.message_id, buttons: done ? undefined : orderActButtons(id, ref) }).then((m) => { if (!done) retryFollow(id, wa, r.after, m?.message_id || q.message.message_id); return m; });
+          { replyTo: q.message.message_id, buttons: done ? undefined : orderActButtons(id, ref) }).then((m) => { if (!done) retryFollow(id, wa, r.after, m?.message_id || q.message.message_id, ref); return m; });
       } catch (e) {
         return tg.sendMessage(`❌ <b>#${id} Retry</b>: ${tg.esc(e.message)}`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
       } finally { orderBusy.delete(id); }
