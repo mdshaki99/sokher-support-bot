@@ -1382,6 +1382,31 @@ async function epsShort(trx, facts) {
   }
 }
 
+// 🔄 after Retry on Bot the top-up bot needs a few minutes (LOOKING = still working).
+// Re-read the order at 2 / 5 / 10 / 20 min and report when it really changes.
+function retryFollow(id, wa, startStatus, replyTo) {
+  const steps = [2, 5, 10, 20];
+  let last = String(startStatus || '').toUpperCase();
+  const tick = async (i) => {
+    let o; try { o = await site.order(id); } catch { o = null; }
+    const st = String(o?.status || '').toUpperCase();
+    if (st && /COMPLETE/.test(st)) {
+      let told = '';
+      if (wa) told = await sendAs(wa, `✅ আপনার অর্ডার #${id} সম্পন্ন হয়েছে। ধন্যবাদ! 💜`, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '');
+      celebrate('order').catch(() => {});
+      return tg.sendMessage(`✅ <b>#${id} এখন কমপ্লিট</b> (Retry-এর ${steps[i]} মিনিট পর)${told ? `\n${told}` : ''}`, { replyTo }).catch(() => {});
+    }
+    if (st && st !== last && !/LOOKING|PROCESS|PENDING|QUEUE|RUNNING/.test(st)) {
+      const why = o?.failureReason ? `\n❗ কারণ: ${tg.esc(o.failureReason)}` : '';
+      return tg.sendMessage(`📦 <b>#${id}</b> এখন: <b>${tg.esc(st)}</b>${why}\nকাস্টমারকে এখনো কিছু জানানো হয়নি।`, { replyTo, buttons: orderActButtons(id, wa ? `w${wa}` : '-') }).catch(() => {});
+    }
+    last = st || last;
+    if (i + 1 < steps.length) return setTimeout(() => tick(i + 1), (steps[i + 1] - steps[i]) * MIN);
+    tg.sendMessage(`⏳ <b>#${id}</b> Retry-এর ২০ মিনিট পরও <b>${tg.esc(st || '?')}</b> — টপআপ বট আটকে আছে মনে হয়। প্যানেলে দেখুন বা আবার Retry দিন।`, { replyTo, buttons: orderActButtons(id, wa ? `w${wa}` : '-') }).catch(() => {});
+  };
+  setTimeout(() => tick(0), steps[0] * MIN);
+}
+
 async function epsCheck(trx, chatId) {
   if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
   if (!eps.isLoggedIn()) { epsAfterLogin = trx; await tg.sendMessage('🔐 আগে EPS-এ লগইন করতে হবে…'); return epsLogin(chatId); }
@@ -2333,8 +2358,8 @@ async function onTelegramUpdate(u) {
         if (done) celebrate('order').catch(() => {});
         return tg.sendMessage(fmt.card(done ? `✅ <b>#${id} Retry করে কমপ্লিট হয়েছে</b>` : `🔄 <b>#${id} আবার বটে পাঠানো হয়েছে</b>`,
           ['ওয়েবসাইট থেকে আবার পড়ে দেখা', `📦 আগে: ${tg.esc(r.before || '?')}\n📦 এখন: <b>${tg.esc(r.after || '?')}</b>${r.note ? `\n💬 ${tg.esc(r.note)}` : ''}${why && !done ? `\n${why.icon} ${tg.esc(why.title)}` : ''}`],
-          done ? told : '👉 কয়েক মিনিট পর 📦 দিয়ে আবার দেখুন। কাস্টমারকে এখনো কিছু জানানো হয়নি।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`),
-          { replyTo: q.message.message_id, buttons: done ? undefined : orderActButtons(id, ref) });
+          done ? told : '⏳ LOOKING মানে টপআপ বট এখনো কাজ করছে। আমি ২, ৫, ১০, ২০ মিনিটে নিজে দেখে জানাব — কমপ্লিট হলে কাস্টমারকেও জানাব।', `🕒 ${fmtTime(Date.now())} · ${tg.esc(adminName(q.from))}`),
+          { replyTo: q.message.message_id, buttons: done ? undefined : orderActButtons(id, ref) }).then((m) => { if (!done) retryFollow(id, wa, r.after, m?.message_id || q.message.message_id); return m; });
       } catch (e) {
         return tg.sendMessage(`❌ <b>#${id} Retry</b>: ${tg.esc(e.message)}`, { replyTo: q.message.message_id, buttons: [[{ text: '🌐 প্যানেলে খুলুন', url: site.panelUrl(`/orders/${id}/edit`) }]] });
       } finally { orderBusy.delete(id); }
