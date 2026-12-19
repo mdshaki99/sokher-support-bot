@@ -64,8 +64,10 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         if (web != null && Prefs.ready(this)) {
+            String link = linkOf(i);
             String path = i.getStringExtra("path");
-            if (path != null) web.loadUrl(Prefs.url(this, path));
+            if (link != null) web.loadUrl(link);
+            else if (path != null) web.loadUrl(Prefs.url(this, path));
         } else if (Prefs.ready(this)) openApp(i);
     }
 
@@ -135,6 +137,17 @@ public class MainActivity extends Activity {
     }
 
     // ---------- the dashboard ----------
+    /** a dashboard link tapped in Telegram (only our own dashboard) → that page, with our key */
+    private String linkOf(Intent i) {
+        if (i == null || i.getData() == null) return null;
+        Uri d = i.getData();
+        if (!"https".equals(d.getScheme()) || d.getPath() == null || !d.getPath().startsWith("/admin")) return null;
+        Uri b = Uri.parse(Prefs.base(this));
+        if (b.getHost() == null || !b.getHost().equalsIgnoreCase(d.getHost())) return null;
+        String q = d.getQuery();
+        return q != null && q.contains("key=") ? d.toString() : Prefs.url(this, d.getPath());
+    }
+
     private void openApp(Intent intent) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -206,8 +219,9 @@ public class MainActivity extends Activity {
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
+        String link = linkOf(intent);
         String path = intent != null ? intent.getStringExtra("path") : null;
-        web.loadUrl(Prefs.url(this, path != null ? path : "/admin"));
+        web.loadUrl(link != null ? link : Prefs.url(this, path != null ? path : "/admin"));
 
         askNotificationPermission();
         WatchService.start(this);
