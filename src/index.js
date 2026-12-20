@@ -2233,6 +2233,7 @@ const MENU = {
   post: '📢 টেলিগ্রাম পোস্ট',
   sms: '📩 SMS বানান',
   content: '🎬 কনটেন্ট',
+  money: '💵 টাকার হিসাব',
   cancel: '❌ বাতিল',
 };
 const menuKeyboard = {
@@ -2245,6 +2246,7 @@ const menuKeyboard = {
     [{ text: MENU.post, style: 'primary' }, { text: MENU.learnFile, style: 'success' }],
     [{ text: MENU.sms, style: 'success' }, { text: MENU.live, style: 'primary' }],
     [{ text: MENU.content, style: 'primary' }, { text: MENU.help, style: 'danger' }],
+    [{ text: MENU.money, style: 'success' }],
   ],
   resize_keyboard: true,
   is_persistent: false,
@@ -2510,6 +2512,18 @@ async function onTelegramUpdate(u) {
       const d = postDrafts.get(ref);
       if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
       const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
+      if (kind === 'hs' || kind === 'hd') {
+        if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+        await tg.answerCallback(q.id);
+        if (kind === 'hs') { const r = ledgerReport(ref); return tg.editMessage(q.message.message_id, r.text, r.buttons, q.message.chat.id).catch(() => tg.sendMessage(r.text, { buttons: r.buttons, chatId: q.message.chat.id })); }
+        const [day, m] = [ref, action];
+        const list = (store.meta().ledger?.[day] || []).filter((x) => x.m === m);
+        const rows = list.map((x) => `${new Date(x.t + 6 * 3600e3).toISOString().slice(11, 16)} · <code>${tg.esc(x.k)}</code> · ${tkn(x.a)}${x.p ? ` · ${tg.esc(x.p)}` : ''}`);
+        const chunks = []; for (let i = 0; i < rows.length; i += 60) chunks.push(rows.slice(i, i + 60));
+        if (!chunks.length) return tg.sendMessage('কিছু নেই', { chatId: q.message.chat.id });
+        for (const [i, c] of chunks.entries()) await tg.sendMessage(`${LEDGER_NAMES[m] || m} · ${day}${chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : ''} — ${list.length}টি · ${tkn(list.reduce((a, x) => a + x.a, 0))} টাকা\n${c.join('\n')}`, { chatId: q.message.chat.id });
+        return;
+      }
       if (kind === 'ed') {
       // ✏️ fix a wrong Support PIN / TrxID on a report
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -3234,6 +3248,11 @@ ${fmt.LINE}
       [{ text: '👀 নজরে থাকা TrxID', callback_data: 'tl:watch', style: 'primary' }, { text: '🏦 EPS লগইন', callback_data: 'tl:eps', style: 'primary' }],
       [{ text: '✨ ইমোজি', callback_data: 'tl:emoji', style: 'primary' }, { text: '🎬 কনটেন্ট', callback_data: 'ct:list', style: 'primary' }],
     ] });
+  }
+  if (text === MENU.money) {
+    adminState.delete(msg.chat.id);
+    const r = ledgerReport(dhakaDay());
+    return tg.sendMessage(r.text, { buttons: [[{ text: '📅 আজ', callback_data: `hs:${dhakaDay()}` }, { text: '📅 গতকাল', callback_data: `hs:${dhakaDay(Date.now() - 864e5)}` }], ...r.buttons] });
   }
   if (text === MENU.sms) {
     adminState.delete(msg.chat.id);
@@ -4130,6 +4149,54 @@ async function smsSetStatus(trx, st, who) {
   await tg.editMessage(e.m, `${e.x}\n━━━━━━━━\n${smsStatusLine(e)}`, undefined, e.c).catch((er) => console.error('[sms edit]', er.message));
   return true;
 }
+// 💵 money-in ledger, one list per Dhaka day (midnight → midnight)
+const dhakaDay = (ts = Date.now()) => new Date(ts + 6 * 3600e3).toISOString().slice(0, 10);
+function ledgerAdd({ trx, method, amount, device, phone, src }) {
+  const amt = Number(amount) || 0; if (!trx || !amt) return;
+  const meta = store.meta(); meta.ledger ||= {};
+  const K = String(trx).toUpperCase();
+  const day = dhakaDay();
+  for (const d of Object.keys(meta.ledger)) if (meta.ledger[d].some((x) => x.k === K)) return; // counted already
+  (meta.ledger[day] ||= []).push({ k: K, m: /nagad/i.test(method) ? 'nagad' : /bkash/i.test(method) ? 'bkash' : /rocket|dbbl/i.test(method) ? 'rocket' : /eps/i.test(method) ? 'eps' : String(method || 'other').toLowerCase(), a: amt, d: String(device || '').slice(0, 30), p: String(phone || '').slice(0, 20), s: src || '', t: Date.now() });
+  for (const d of Object.keys(meta.ledger)) if (d < dhakaDay(Date.now() - 70 * 864e5)) delete meta.ledger[d];
+  store.save();
+}
+const LEDGER_NAMES = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', eps: '💳 EPS' };
+const tkn = (n) => Math.round(n).toLocaleString('en-IN');
+function ledgerReport(day) {
+  const list = store.meta().ledger?.[day] || [];
+  const by = {}; const dev = {};
+  for (const x of list) { (by[x.m] ||= { n: 0, a: 0 }); by[x.m].n++; by[x.m].a += x.a; const dk = x.d || '—'; (dev[dk] ||= {}); dev[dk][x.m] = (dev[dk][x.m] || 0) + x.a; }
+  const total = list.reduce((a, x) => a + x.a, 0);
+  const since = store.meta().ledgerSince;
+  const lines = [`💵 <b>টাকার হিসাব · ${day}</b>`, '<i>রাত ১২টা → রাত ১২টা (বাংলাদেশ সময়)</i>', ''];
+  for (const m of ['bkash', 'nagad', 'rocket', ...Object.keys(by).filter((k) => !['bkash', 'nagad', 'rocket', 'eps'].includes(k))]) {
+    const v = by[m] || { n: 0, a: 0 };
+    lines.push(`${LEDGER_NAMES[m] || `💳 ${tg.esc(m)}`} — ${v.n}টি · <b>${tkn(v.a)}</b> টাকা`);
+  }
+  lines.push('💳 EPS — <i>পরের ধাপে যোগ হবে</i>');
+  lines.push('━━━━━━━━━━', `💰 <b>মোট — ${list.length}টি · ${tkn(total)} টাকা</b>`);
+  const devs = Object.entries(dev);
+  if (devs.length > 1 || (devs[0] && devs[0][0] !== '—')) {
+    lines.push('', '📱 <b>কোন ফোনে কত</b>');
+    for (const [d, v] of devs) lines.push(`${tg.esc(d)} — ${Object.entries(v).map(([m, a]) => `${(LEDGER_NAMES[m] || m).split(' ').pop()} ${tkn(a)}`).join(' · ')}`);
+  }
+  if (since && dhakaDay(since) === day) lines.push('', `<i>⚠️ হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
+  const btn = [Object.keys(by).map((m) => ({ text: `${(LEDGER_NAMES[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  return { text: lines.join('\n'), buttons: btn };
+}
+// 🌙 every night 00:05 → yesterday's report, by itself
+setInterval(() => {
+  const meta = store.meta();
+  const now = new Date(Date.now() + 6 * 3600e3);
+  if (now.getUTCHours() !== 0 || now.getUTCMinutes() < 5) return;
+  const y = dhakaDay(Date.now() - 864e5);
+  if (meta.ledgerSent === y || !meta.ledgerSince) return;
+  meta.ledgerSent = y; store.save();
+  const r = ledgerReport(y);
+  tg.sendMessage(r.text, { buttons: r.buttons }).catch((e) => console.error('[ledger]', e.message));
+}, 60 * 1000).unref?.();
+
 // Paymently "Used" by the bot → the SMS card shows it right away
 const pmMarkUsed = (trx, who) => paymently.markUsed(trx).then((r) => { if (r?.ok) smsSetStatus(trx, 'used', who || '🤖 বট').catch(() => {}); return r; });
 const pmStatus = (s) => (/used/i.test(s) ? 'used' : /approved|success|paid|received/i.test(s) ? 'approved' : /pending|await|review/i.test(s) ? 'pending' : String(s || '').toLowerCase());
@@ -4149,6 +4216,7 @@ async function pollPaymentlySms() {
       if (meta.smsShown[k]) { smsSetStatus(r.trx, pmStatus(r.status)).catch(() => {}); continue; }
       meta.pmBootTrx = r.trx;
       if (first) { meta.smsShown[k] = { m: 0, c: chat, t: Date.now() }; continue; } // old ones: don't flood the group
+      ledgerAdd({ trx: r.trx, method: r.method, amount: r.amount, device: r.device, phone: r.phone, src: 'pm' });
       const kind = /nagad/i.test(r.method) ? 'nagad' : /bkash/i.test(r.method) ? 'bkash' : /rocket/i.test(r.method) ? 'rocket' : '';
       let body = r.message, rebuilt = false;
       if (!body && kind) { try { body = paymently.smsText(kind, { amount: r.amount, number: r.phone, trx: r.trx, balance: r.balance, at: Date.now() }); rebuilt = true; } catch { body = ''; } }
@@ -4162,6 +4230,7 @@ async function pollPaymentlySms() {
     meta.pmPollStarted = true; store.save();
   } finally { pmPollBusy = false; }
 }
+if (!store.meta().ledgerSince) { store.meta().ledgerSince = Date.now(); store.save(); }
 setInterval(() => pollPaymentlySms().catch((e) => console.error("[pm poll]", e.message)), 15 * 1000).unref?.();
 // 🔁 older SMS still "Approved" (no longer on Paymently's first page) → look them up now and then; Used → edit the card
 let pmRecheckBusy = false;
@@ -4198,6 +4267,7 @@ async function onPhoneSms(p) {
   const base = smsBase({ app, from: `📱 ${dev}`, amount: parsed?.amount, phone: parsed?.number, trx, body });
   const m = await tg.sendMessage(`${base}${trx ? '\n━━━━━━━━\n⏳ Paymently-তে খুঁজছি…' : ''}`, { chatId: chat }).catch(() => null);
   if (trx) smsShown(trx, m?.message_id, chat, base, '');
+  if (trx && parsed?.amount) ledgerAdd({ trx, method: kind, amount: parsed.amount, device: dev, phone: parsed.number, src: 'phone' });
   // money in → is it in Paymently? (Paymently's own phone app sometimes misses one)
   if (parsed && trx) setTimeout(async () => {
     const r = await paymently.lookup(trx).catch(() => ({ ok: false }));
