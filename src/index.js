@@ -1181,7 +1181,7 @@ async function watchTick() {
       await tg.sendMessage(`⌛ <code>${trx}</code>: ${WATCH_DAYS} দিনেও SMS Paymently-তে আসেনি — নজর রাখা বন্ধ হলো।`, { chatId: inboxChat() || undefined }).catch(() => {});
       continue;
     }
-    const r = await paymently.markUsed(trx).catch((e) => ({ ok: false, error: e.message }));
+    const r = await pmMarkUsed(trx).catch((e) => ({ ok: false, error: e.message }));
     if (r.notFound || !r.ok) continue;
     delete w[trx]; store.save();
     markTrxUsed(trx, { what: 'resolved', by: 'লেট SMS → Used', ref: '' });
@@ -1192,7 +1192,7 @@ setInterval(() => watchTick().catch((e) => console.error("[watch]", e.message)),
 
 // Save a confirmed balance change, read it back, log it, close the linked report → { ok, text, url }
 async function pmUsedNote(trx) {
-  const m = await paymently.markUsed(trx).catch((e) => ({ ok: false, error: e.message }));
+  const m = await pmMarkUsed(trx).catch((e) => ({ ok: false, error: e.message }));
   if (m.ok) return m.already ? `🔒 Paymently: <code>${tg.esc(trx)}</code> আগেই Used ছিল` : `🔒 Paymently-তে <code>${tg.esc(trx)}</code> <b>Used</b> করা হয়েছে — আর কেউ এটা দিয়ে ভেরিফাই করতে পারবে না`;
   if (m.notFound) { watchTrx(trx, 'auto'); return `ℹ️ Paymently-তে <code>${tg.esc(trx)}</code> এখনো নেই — 👀 ৭ দিন নজরে রাখছি, SMS এলেই নিজে Used করে দেব (EPS পেমেন্ট হলে চিন্তা নেই)`; }
   console.error('[pm used]', m.error, m.diag || '');
@@ -1212,7 +1212,7 @@ async function balanceApply(p, who) {
       meta0.pmLocks ||= {};
       const K = String(lockTrx).toUpperCase();
       const mine = meta0.pmLocks[K];
-      const m = await paymently.markUsed(lockTrx).catch((e) => ({ ok: false, error: e.message }));
+      const m = await pmMarkUsed(lockTrx, p.ticketRef ? `📋 ${p.ticketRef}` : p.userName ? `👤 ${p.userName}` : '').catch((e) => ({ ok: false, error: e.message }));
       if (m.ok && m.already && !(mine && !mine.credited && String(mine.userId) === String(p.userId))) {
         return { ok: false, text: fmt.card('⛔ <b>টাকা যোগ করা হয়নি</b>', `<code>${tg.esc(lockTrx)}</code> Paymently-তে <b>আগেই Used</b> — কাস্টমার সম্ভবত ওয়েবসাইটে এটা দিয়ে টাকা নিয়ে নিয়েছে।`, 'ওয়েবসাইটে কাস্টমারের ডিপোজিট/ব্যালেন্স দেখে নিন। দরকার হলে "মেলেনি" দিন।') };
       }
@@ -3484,7 +3484,7 @@ ${fmt.LINE}
     const wait = await tg.sendMessage('🔎 Paymently-তে দেখছি…');
     const out = [];
     for (const id of ids) {
-      const r = await paymently.markUsed(id).catch((e) => ({ ok: false, error: e.message }));
+      const r = await pmMarkUsed(id).catch((e) => ({ ok: false, error: e.message }));
       if (r.ok) { markTrxUsed(id, { what: 'resolved', by: 'Paymently Used', ref: '' }); out.push(`🔒 <code>${id}</code> — SMS আগেই এসেছে, ${r.already ? 'আগেই Used ছিল' : '<b>Used</b> করে দিলাম'}`); }
       else { watchTrx(id, 'owner'); out.push(`👀 <code>${id}</code> — এখনো আসেনি, ${WATCH_DAYS} দিন নজরে রাখছি। এলেই Used করে জানাব`); }
     }
@@ -4099,12 +4099,40 @@ const SMS_FROM = /bkash|nagad|16216|rocket|dbbl|^16247$|^16167$/i;
 const smsKind = (from, body) => (/nagad/i.test(from) || /Money Received\.[\s\S]*TxnID/i.test(body) ? 'nagad' : /16216|rocket|dbbl/i.test(from) || /received from Ac\.\/Card/i.test(body) ? 'rocket' : /bkash/i.test(from) || /You have received Tk/i.test(body) ? 'bkash' : '');
 const smsSeen = new Map();
 const smsOffers = new Map();
-function smsShown(trx, msgId, chat) {
+function smsShown(trx, msgId, chat, base, st) {
   const meta = store.meta(); meta.smsShown ||= {};
-  meta.smsShown[String(trx).toUpperCase()] = { m: msgId || 0, c: chat, t: Date.now() };
-  for (const [k, v] of Object.entries(meta.smsShown)) if (Date.now() - v.t > 7 * 86400e3) delete meta.smsShown[k];
+  meta.smsShown[String(trx).toUpperCase()] = { m: msgId || 0, c: chat, t: Date.now(), ...(base ? { x: base } : {}), ...(st ? { st } : {}) };
+  for (const [k, v] of Object.entries(meta.smsShown)) {
+    if (Date.now() - v.t > 7 * 86400e3) delete meta.smsShown[k];
+    else if (Date.now() - v.t > 3 * 86400e3) delete v.x; // old ones: keep only the "already shown" mark
+  }
   store.save();
 }
+const smsApp = (m) => (/nagad/i.test(m) ? '🧡 নগদ' : /bkash/i.test(m) ? '🩷 বিকাশ' : /rocket|dbbl/i.test(m) ? '🚀 রকেট' : `💳 ${tg.esc(m || 'SMS')}`);
+// the card: where it came from · amount · the SMS word for word
+function smsBase({ app, from, amount, phone, trx, body, rebuilt }) {
+  return `${app} · ${tg.esc(from || '')}\n💰 <b>${tg.esc(String(amount || '?'))} টাকা</b>${phone ? ` · 📱 ${tg.esc(String(phone))}` : ''}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}`
+    + (body ? `\n<blockquote expandable>${tg.esc(body)}</blockquote>${rebuilt ? '\n<i>(Paymently-র তথ্য থেকে সাজানো — আসল SMS Paymently দেয়নি)</i>' : ''}` : '');
+}
+function smsStatusLine(e) {
+  if (e.st === 'used') return `🔒 <b>Used</b>${e.ut ? ` · ${fmtTime(e.ut)}` : ''}${e.who ? ` · ${tg.esc(e.who)}` : ''}`;
+  if (e.st === 'approved') return '🟡 <b>Approved</b> — এখনো কেউ ব্যবহার করেনি';
+  if (e.st === 'pending') return '⏳ Pending';
+  if (e.st === 'none') return '⚠️ Paymently-তে নেই';
+  return e.st ? `ℹ️ ${tg.esc(e.st)}` : '⏳ Paymently-তে খুঁজছি…';
+}
+// status changed → edit that same message (never a new one)
+async function smsSetStatus(trx, st, who) {
+  const meta = store.meta(); const e = meta.smsShown?.[String(trx).toUpperCase()];
+  if (!e || !e.m || !e.x || !st || e.st === st) { if (e && st && !e.st) { e.st = st; store.save(); } return false; }
+  e.st = st; if (st === 'used') { e.ut = e.ut || Date.now(); if (who) e.who = who; }
+  store.save();
+  await tg.editMessage(e.m, `${e.x}\n━━━━━━━━\n${smsStatusLine(e)}`, undefined, e.c).catch((er) => console.error('[sms edit]', er.message));
+  return true;
+}
+// Paymently "Used" by the bot → the SMS card shows it right away
+const pmMarkUsed = (trx, who) => paymently.markUsed(trx).then((r) => { if (r?.ok) smsSetStatus(trx, 'used', who || '🤖 বট').catch(() => {}); return r; });
+const pmStatus = (s) => (/used/i.test(s) ? 'used' : /approved|success|paid|received/i.test(s) ? 'approved' : /pending|await|review/i.test(s) ? 'pending' : String(s || '').toLowerCase());
 // 🏦 every new SMS that reaches Paymently also goes to the SMS group (once; phone copies are not repeated)
 let pmPollBusy = false;
 async function pollPaymentlySms() {
@@ -4118,18 +4146,39 @@ async function pollPaymentlySms() {
     const first = !meta.pmPollStarted;
     for (const r of rows.slice().reverse()) {
       const k = r.trx.toUpperCase();
-      if (meta.smsShown[k]) continue;
+      if (meta.smsShown[k]) { smsSetStatus(r.trx, pmStatus(r.status)).catch(() => {}); continue; }
       meta.pmBootTrx = r.trx;
       if (first) { meta.smsShown[k] = { m: 0, c: chat, t: Date.now() }; continue; } // old ones: don't flood the group
-      const app = /nagad/i.test(r.method) ? '🧡 নগদ' : /bkash/i.test(r.method) ? '🩷 বিকাশ' : /rocket/i.test(r.method) ? '🚀 রকেট' : `💳 ${r.method}`;
-      const st = /used/.test(r.status) ? '🔒 Used' : /approved/.test(r.status) ? '✅ Approved' : r.status;
-      const m = await tg.sendMessage(`${app} · 🏦 Paymently${r.device ? ` · ${tg.esc(r.device)}` : ''}\n💰 <b>${r.amount} টাকা</b>${r.phone ? ` · 📱 ${tg.esc(r.phone)}` : ''} · 🧾 <code>${tg.esc(r.trx)}</code>${st ? `\n${tg.esc(st)}` : ''}${r.when ? ` · 🕒 ${tg.esc(r.when)}` : ''}`, { chatId: chat }).catch(() => null);
+      const kind = /nagad/i.test(r.method) ? 'nagad' : /bkash/i.test(r.method) ? 'bkash' : /rocket/i.test(r.method) ? 'rocket' : '';
+      let body = r.message, rebuilt = false;
+      if (!body && kind) { try { body = paymently.smsText(kind, { amount: r.amount, number: r.phone, trx: r.trx, balance: r.balance, at: Date.now() }); rebuilt = true; } catch { body = ''; } }
+      const base = smsBase({ app: smsApp(r.method), from: `🏦 Paymently${r.device ? ` · ${r.device}` : ''}`, amount: r.amount, phone: r.phone, trx: r.trx, body, rebuilt });
+      const st = pmStatus(r.status);
+      const m = await tg.sendMessage(`${base}\n━━━━━━━━\n${smsStatusLine({ st })}`, { chatId: chat }).catch(() => null);
+      smsShown(r.trx, m?.message_id, chat, base, st);
+      continue;
       smsShown(r.trx, m?.message_id, chat);
     }
     meta.pmPollStarted = true; store.save();
   } finally { pmPollBusy = false; }
 }
 setInterval(() => pollPaymentlySms().catch((e) => console.error("[pm poll]", e.message)), 15 * 1000).unref?.();
+// 🔁 older SMS still "Approved" (no longer on Paymently's first page) → look them up now and then; Used → edit the card
+let pmRecheckBusy = false;
+setInterval(async () => {
+  if (pmRecheckBusy || !paymently.configured?.()) return;
+  const all = Object.entries(store.meta().smsShown || {}).filter(([, e]) => e.m && e.x && ['approved', 'pending', 'none', ''].includes(e.st || '') && Date.now() - e.t < 3 * 86400e3 && Date.now() - (e.ck || 0) > 15 * MIN);
+  if (!all.length) return;
+  pmRecheckBusy = true;
+  try {
+    for (const [k, e] of all.sort((a, b) => (a[1].ck || 0) - (b[1].ck || 0)).slice(0, 4)) {
+      e.ck = Date.now();
+      const r = await paymently.lookup(k).catch(() => null);
+      if (r?.ok) await smsSetStatus(k, r.found ? (r.mark === '🔁' ? 'used' : r.mark === '⏳' ? 'pending' : 'approved') : 'none').catch(() => {});
+    }
+    store.save();
+  } finally { pmRecheckBusy = false; }
+}, 3 * MIN).unref?.();
 
 async function onPhoneSms(p) {
   const from = String(p.from || '').slice(0, 40); const body = String(p.body || '').slice(0, 2000);
@@ -4146,12 +4195,13 @@ async function onPhoneSms(p) {
   const dev = `${String(p.device || 'ফোন').slice(0, 30)}${p.sim ? ` · SIM ${String(p.sim).slice(0, 3)}` : ''}`;
   const app = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট' }[kind] || '📩 SMS';
   const chat = store.meta().smsLogChat || inboxChat() || config.tg.chatId;
-  const head = `${app} · ${tg.esc(dev)}${parsed ? `\n💰 <b>${tg.esc(String(parsed.amount))} টাকা</b> · 📱 ${tg.esc(String(parsed.number || ''))}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}` : trx ? `\n🧾 <code>${tg.esc(trx)}</code>` : ''}`;
-  const m = await tg.sendMessage(`${head}\n<blockquote expandable>${tg.esc(body)}</blockquote>`, { chatId: chat }).catch(() => null);
-  if (trx) smsShown(trx, m?.message_id, chat);
+  const base = smsBase({ app, from: `📱 ${dev}`, amount: parsed?.amount, phone: parsed?.number, trx, body });
+  const m = await tg.sendMessage(`${base}${trx ? '\n━━━━━━━━\n⏳ Paymently-তে খুঁজছি…' : ''}`, { chatId: chat }).catch(() => null);
+  if (trx) smsShown(trx, m?.message_id, chat, base, '');
   // money in → is it in Paymently? (Paymently's own phone app sometimes misses one)
   if (parsed && trx) setTimeout(async () => {
     const r = await paymently.lookup(trx).catch(() => ({ ok: false }));
+    if (r.ok) smsSetStatus(trx, r.found ? pmStatus(r.mark === '🔁' ? 'used' : r.mark === '⏳' ? 'pending' : 'approved') : 'none').catch(() => {});
     if (!r.ok || r.found) { if (r.found && m) tg.call('setMessageReaction', { chat_id: chat, message_id: m.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {}); return; }
     const id = trx.toUpperCase().slice(0, 30);
     smsOffers.set(id, { kind, body, parsed, at: Date.now() });

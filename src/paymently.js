@@ -591,7 +591,7 @@ function extractMatch(html, trx) {
   return { headers: [], cells: [text.slice(Math.max(0, i - 250), i + 350)] };
 }
 
-function guessStatus(s) {
+export function guessStatus(s) {
   const t = s.toLowerCase();
   if (/\bused\b/.test(t)) return '🔁';
   if (/(awaiting|pending|review|processing|waiting|unpaid|hold)/.test(t)) return '⏳';
@@ -1107,7 +1107,9 @@ export function rowFields(texts) {
   const status = (t.find((x) => /^(approved|used|pending|rejected|cancel\w*)$/i.test(x)) || '').toLowerCase();
   const when = t.find((x) => /^[A-Za-z]{3}\s+\d{1,2}(?:,?\s*\d{4})?\s+\d{1,2}:\d{2}/.test(x)) || '';
   const device = t[0] && t[0] !== method ? t[0] : '';
-  return trx ? { method, phone, trx, amount: amts[0] ? Number(amts[0][1].replace(/,/g, '')) : 0, balance: amts[1] ? Number(amts[1][1].replace(/,/g, '')) : 0, status, when, device } : null;
+  // the SMS itself, when Paymently sends it with the row
+  const message = t.find((x) => x.length > 30 && /received|TrxID|TxnI[dD]|Money Received/i.test(x)) || '';
+  return trx ? { method, phone, trx, amount: amts[0] ? Number(amts[0][1].replace(/,/g, '')) : 0, balance: amts[1] ? Number(amts[1][1].replace(/,/g, '')) : 0, status, when, device, message } : null;
 }
 /** newest rows of Paymently's list (empty search) — [] when the search isn't learned yet */
 export let lastPoll = null;
