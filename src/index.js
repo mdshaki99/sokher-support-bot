@@ -3249,7 +3249,7 @@ ${fmt.LINE}
       [{ text: '✨ ইমোজি', callback_data: 'tl:emoji', style: 'primary' }, { text: '🎬 কনটেন্ট', callback_data: 'ct:list', style: 'primary' }],
     ] });
   }
-  if (text === MENU.money) {
+  if (text === MENU.money || /^\/(hisab|hishab)\b/i.test(text) || /^(আজকের )?(টাকার )?হিসাব$/.test(text.trim())) {
     adminState.delete(msg.chat.id);
     const r = ledgerReport(dhakaDay());
     return tg.sendMessage(r.text, { buttons: [[{ text: '📅 আজ', callback_data: `hs:${dhakaDay()}` }, { text: '📅 গতকাল', callback_data: `hs:${dhakaDay(Date.now() - 864e5)}` }], ...r.buttons] });
