@@ -504,6 +504,49 @@ let lastHit = null;
 let lastHitAt = 0;
 // 🔐 forget the login (the owner asks for a fresh one with a new captcha)
 export function forceLogout() { if (api) api.jwt = null; loggedIn = false; }
+// 📊 EPS dashboard's own "Today's Transactions / Today's Amount" (read-only). Learns which API answers once.
+let dashRecipe = null;
+export let dashDiag = '';
+const findToday = (j) => {
+  let amount = null, count = null;
+  const walk = (o) => {
+    if (!o || typeof o !== 'object') return;
+    for (const [k, v] of Object.entries(o)) {
+      if (v && typeof v === 'object') { walk(v); continue; }
+      const n = Number(v); if (v === null || v === '' || isNaN(n)) continue;
+      if (/today/i.test(k) && /amount|total|sum|balance/i.test(k) && amount === null) amount = n;
+      else if (/today/i.test(k) && /trans|count|txn|number/i.test(k) && count === null) count = n;
+    }
+  };
+  walk(j);
+  return amount === null && count === null ? null : { amount, count };
+};
+export async function dashboardToday() {
+  if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
+  if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
+  const js = api.js || '';
+  const u = api.user || {};
+  const fill = (p) => p.replace(/\$\{([^}]*)\}/g, (_, e) => encodeURIComponent(/merchant/i.test(e) ? u.merchantId ?? '' : /user/i.test(e) ? u.userId ?? '' : ''));
+  const tryOne = async (rec) => {
+    const r = await jsonReq(api.base + fill(rec.path), { method: rec.method, ...(rec.method === 'POST' ? { body: JSON.stringify(rec.body || {}) } : {}), headers: { 'x-hash': rec.hash }, timeoutMs: 20000 });
+    if (r.status === 401 && !/hash/i.test(r.text)) throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
+    return r.status < 400 ? findToday(r.json) : null;
+  };
+  if (dashRecipe) { const got = await tryOne(dashRecipe).catch((e) => { if (e.needLogin) throw e; return null; }); if (got) return got; dashRecipe = null; }
+  const paths = [...new Set([...js.matchAll(/["'`]((?:[\w-]+\/)*[\w-]*(?:Dashboard|Summary|Statistic)[\w-]*(?:\/[\w${}.-]+)*)["'`]/gi)].map((m) => m[1]).filter((p) => p.length < 120 && !/\.(js|css|png|svg)$/i.test(p)))].slice(0, 10);
+  const key = defaultHashKey(js);
+  const datas = ['Default Payload', u.merchantId, u.userId, u.userName || USER].filter((x) => x !== undefined && x !== null && x !== '').map(String);
+  const tried = [];
+  for (const path of paths) for (const method of ['GET', 'POST']) for (const d of datas) {
+    const rec = { path, method, hash: hmac(js, d, key), body: method === 'POST' ? { merchantId: u.merchantId } : null };
+    const got = await tryOne(rec).catch((e) => { if (e.needLogin) throw e; return null; });
+    tried.push(`${method} ${path} [${d === 'Default Payload' ? 'default' : d.length > 6 ? 'id' : d}] → ${got ? 'পেয়েছি' : '–'}`);
+    if (got) { dashRecipe = rec; dashDiag = tried.join('\n'); return got; }
+  }
+  dashDiag = `ড্যাশবোর্ডের ঠিকানা: ${paths.join(', ') || 'পাওয়া যায়নি'}\n${tried.slice(-12).join('\n')}`;
+  return null;
+}
+
 // 💵 every EPS payment between two Dhaka times (read-only, page by page) → [{ trx, amount, status, at }]
 export async function transactionsBetween(fromMs, toMs) {
   const loc = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19); // EPS works in Bangladesh time

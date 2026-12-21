@@ -3627,6 +3627,10 @@ ${fmt.LINE}
     if (!orderM[1]) { adminState.set(msg.chat.id, { step: 'order', at: Date.now() }); return tg.sendMessage('📦 অর্ডার আইডি লিখুন', { keyboard: cancelKeyboard }); }
     return orderView(orderM[1]);
   }
+  if (/^\/epsdash\b/.test(text)) {
+    const r = await eps.dashboardToday().catch((e) => ({ err: e.message }));
+    return tg.sendMessage(`📊 <b>EPS ড্যাশবোর্ড</b>\n${r?.err ? `⚠️ ${tg.esc(r.err)}` : r ? `আজ: ${r.count ?? '?'}টি · ${r.amount ?? '?'} টাকা` : '❌ পড়া যায়নি'}\n<pre>${tg.esc(String(eps.dashDiag || '').slice(0, 3000))}</pre>`);
+  }
   const siteM = text.match(/^\/site(?:@\w+)?\s*(\S*)/);
   if (siteM) {
     const wait = await tg.sendMessage('🌐 ওয়েবসাইটের অ্যাডমিন প্যানেল দেখছি…');
@@ -4239,7 +4243,11 @@ async function epsDay(day) {
     const list = await Promise.race([eps.transactionsBetween(from, from + 864e5), new Promise((_, no) => setTimeout(() => no(new Error('৬০ সেকেন্ডে উত্তর আসেনি')), 60000))]);
     const ok = list.filter((x) => x.ok);
     const gross = ok.reduce((a, x) => a + x.amount, 0);
-    const r = { n: ok.length, gross, net: Math.round(gross * (100 - EPS_FEE)) / 100, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
+    // today: the dashboard's own numbers are the truth when we can read them
+    let dash = null;
+    if (!done) dash = await eps.dashboardToday().catch((e) => { if (e.needLogin) throw e; return null; });
+    const G = dash?.amount ?? gross;
+    const r = { n: dash?.count ?? ok.length, gross: G, fee: Math.round(G * EPS_FEE) / 100, back: Math.round(G * EPS_BANK_BONUS) / 100, net: Math.round(G * (100 - EPS_FEE + EPS_BANK_BONUS)) / 100, src: dash ? 'dash' : 'list', listN: ok.length, listSum: gross, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
     meta.epsDay[day] = r;
     for (const d of Object.keys(meta.epsDay)) if (d < dhakaDay(Date.now() - 70 * 864e5)) delete meta.epsDay[d];
     store.save();
@@ -4259,7 +4267,7 @@ async function ledgerReport(day) {
     lines.push(`${LEDGER_NAMES[m] || `💳 ${tg.esc(m)}`} — ${v.n}টি · <b>${tkn(v.a)}</b> টাকা`);
   }
   if (ep.err) lines.push(`${PE.eps()} EPS — <i>${tg.esc(ep.err)}</i>`);
-  else lines.push(`${PE.eps()} EPS — ${ep.n}টি · ${tkn(ep.gross)} → ${EPS_FEE}% কেটে <b>${tkn(ep.net)}</b> টাকা`);
+  else lines.push(`${PE.eps()} EPS — ${ep.n}টি · ${tkn(ep.gross)}`, `   ➖ EPS চার্জ ${EPS_FEE}%: −${tkn(ep.fee ?? ep.gross * EPS_FEE / 100)} · 🔙 ব্যাংক→সাপ্লায়ার ${EPS_BANK_BONUS}%: +${tkn(ep.back ?? ep.gross * EPS_BANK_BONUS / 100)}`, `   ✅ EPS আসলে: <b>${tkn(ep.net)}</b> টাকা${ep.src === 'dash' ? ' <i>(EPS ড্যাশবোর্ড থেকে)</i>' : ''}`);
   lines.push('━━━━━━━━━━', `${PE.bag()} <b>মোট — ${list.length + (ep.n || 0)}টি · ${tkn(total)} টাকা</b>`);
   const outs = outList(day);
   if (outs.length) {
@@ -4283,7 +4291,7 @@ async function ledgerReport(day) {
 // ➖ money paid out (supplier, send money, cash-out…) — the owner writes it with buttons
 const OUT_SRC = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', bank: '🏦 ব্যাংক', cash: '💵 ক্যাশ' };
 const OUT_WHY = { sup: '💎 সাপ্লায়ার', send: '📤 সেন্ড মানি', cashout: '🏧 ক্যাশআউট', other: '📝 অন্যান্য' };
-const EPS_BANK_BONUS = Number(process.env.EPS_BANK_BONUS || 1.2); // % extra when the supplier is paid from the bank (EPS money)
+const EPS_BANK_BONUS = Number(process.env.EPS_BANK_BONUS || 1.2); // % back when EPS money goes bank → supplier (counted on the EPS income)
 function outList(day) { return store.meta().ledgerOut?.[day] || []; }
 function outAdd(day, x) {
   const meta = store.meta(); meta.ledgerOut ||= {};
@@ -4291,7 +4299,7 @@ function outAdd(day, x) {
   for (const d of Object.keys(meta.ledgerOut)) if (d < dhakaDay(Date.now() - 400 * 864e5)) delete meta.ledgerOut[d];
   store.save();
 }
-const outBonus = (x) => (x.src === 'bank' && x.why === 'sup' ? Math.round(x.a * EPS_BANK_BONUS) / 100 : 0);
+const outBonus = () => 0; // the 1.2% is already counted on the EPS income
 
 // 🌙 every night 00:05 → yesterday's report, by itself
 setInterval(() => {
