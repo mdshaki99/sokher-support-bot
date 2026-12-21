@@ -2537,6 +2537,14 @@ async function onTelegramUpdate(u) {
           return tg.sendMessage(`🗑 মুছে দিলাম: ${tkn(x.a)} টাকা · ${OUT_WHY[x.why] || ''}${x.note ? ` · ${tg.esc(x.note)}` : ''}`, { chatId: chat, buttons: [[{ text: '💵 হিসাব দেখুন', callback_data: `hs:${ref}` }]] });
         }
       }
+      if (kind === 'kx') {
+        if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+        if (ref !== 'all') { await tg.answerCallback(q.id, 'বাতিল'); return tg.editMessage(q.message.message_id, '✖️ কিছু মোছা হয়নি।', undefined, q.message.chat.id).catch(() => {}); }
+        await tg.answerCallback(q.id, 'মুছছি…');
+        const n = await kb.removeAll().catch((e) => { tg.sendMessage(`⚠️ ${tg.esc(e.message)}`); return -1; });
+        if (n >= 0) return tg.editMessage(q.message.message_id, `🗑 শেখানো সব ${n}টি তথ্য মুছে দিয়েছি।\n🗂 ব্যাকআপ ফাইল উপরে পাঠানো হয়েছে — ফেরত আনতে ফাইলটা আবার পাঠান, ক্যাপশনে <code>/restore</code>।`, undefined, q.message.chat.id).catch(() => {});
+        return;
+      }
       if (kind === 'hw') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id, '👛 গুনছি… এক-দুই মিনিট লাগতে পারে');
@@ -2979,6 +2987,13 @@ ${fmt.LINE}
 
   // A file (or photo) to learn from: after "📎 ফাইল থেকে শেখান", in learn mode, or with caption /learn
   const learnStep = adminState.get(msg.chat.id)?.step;
+  if (msg.document && /^\/restore\b/.test(msg.caption || '') && isAdmin(msg.from)) {
+    try {
+      const buf = await kb.downloadTelegramFile(msg.document.file_id);
+      const n = await kb.restore(JSON.parse(buf.toString('utf8')));
+      return tg.sendMessage(`♻️ ব্যাকআপ থেকে ${n}টি শেখানো তথ্য ফেরত আনা হলো।`);
+    } catch (e) { return tg.sendMessage(`⚠️ ফেরত আনা যায়নি: ${tg.esc(e.message)}`); }
+  }
   if ((msg.document || msg.photo) && (/^\/learn\b/.test(msg.caption || '') || learnStep === 'learn' || learnStep === 'learn_file')) {
     if (!inOurChat || (msg.from && !isAdmin(msg.from))) return;
     adminState.delete(msg.chat.id);
@@ -3705,6 +3720,11 @@ ${fmt.LINE}
       chunk += line;
     }
     return tg.sendMessage(chunk + '\nমুছতে: <code>/forget নম্বর</code>');
+  }
+  if (/^\/forget\s+(all|সব)\s*$/i.test(text)) {
+    const n = kb.list().length;
+    if (!n) return tg.sendMessage('শেখানো কোনো তথ্য নেই।');
+    return tg.sendMessage(`⚠️ <b>শেখানো সব ${n}টি তথ্য মুছে দেব?</b>\nমোছার আগে একটা ব্যাকআপ ফাইল এখানে পাঠাব — দরকার হলে সেটা দিয়ে ফেরত আনা যাবে।`, { buttons: [[{ text: `🗑 হ্যাঁ, সব ${n}টি মুছুন`, callback_data: 'kx:all', style: 'danger' }, { text: '✖️ না', callback_data: 'kx:no' }]] });
   }
   const forgetM = text.match(/^\/forget\s+#?(\d+)/);
   if (forgetM) {

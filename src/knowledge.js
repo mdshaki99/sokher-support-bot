@@ -103,6 +103,27 @@ export async function remove(id) {
   return true;
 }
 
+/** Remove everything — a backup file is sent first so it can be brought back. */
+export async function removeAll() {
+  if (!items.length) return 0;
+  const n = items.length;
+  const fd = new FormData();
+  fd.append('chat_id', config.tg.chatId);
+  fd.append('caption', `🗂 শেখানো তথ্যের ব্যাকআপ (${n}টি) — ফেরত আনতে এই ফাইলটা আবার পাঠান, ক্যাপশনে লিখুন /restore`);
+  fd.append('document', new Blob([JSON.stringify({ items }, null, 1)], { type: 'application/json' }), `sokher-bot-backup-${new Date().toISOString().slice(0, 10)}.json`);
+  await tg.call('sendDocument', fd);
+  items = [];
+  await persist();
+  return n;
+}
+/** Bring back a backup file's items (replaces the current list). */
+export async function restore(data) {
+  if (!Array.isArray(data?.items)) throw new Error('ফাইলে শেখানো তথ্য পাইনি');
+  items = data.items.filter((k) => k && k.id && k.text);
+  await persist();
+  return items.length;
+}
+
 /** Read a .txt/.md file the owner sent on Telegram. */
 export async function readTelegramFile(fileId) {
   return (await downloadTelegramFile(fileId)).toString('utf8');
