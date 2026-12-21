@@ -3608,7 +3608,7 @@ ${fmt.LINE}
     return tg.sendMessage(`🗑 ভিডিও মুছে ফেলা হয়েছে: ${tg.esc(gone.title)}`);
   }
 
-  const epsM = text.match(/^\/eps(?:@\w+)?\s*(\S*)/);
+  const epsM = text.match(/^\/eps(?:@\w+)?(?:\s+(\S*)|$)/);
   if (epsM) {
     if (!eps.configured()) return tg.sendMessage('Render-এ <code>EPS_URL</code>, <code>EPS_USERNAME</code>, <code>EPS_PASSWORD</code> দেওয়া হয়নি।');
     if (epsM[1] === 'used') {
