@@ -519,6 +519,13 @@ const findToday = (j) => {
     }
   };
   walk(j);
+  if (amount === null && count === null) {
+    // a list of days [{date, amount, count}] → today's row
+    const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    const find = (o) => { if (Array.isArray(o)) { for (const x of o) { if (x && typeof x === 'object' && Object.entries(x).some(([k, v]) => /date|day/i.test(k) && String(v).slice(0, 10) === today)) return x; const f = find(x); if (f) return f; } } else if (o && typeof o === 'object') for (const v of Object.values(o)) { const f = find(v); if (f) return f; } return null; };
+    const row = find(j);
+    if (row) for (const [k, v] of Object.entries(row)) { const n = Number(v); if (isNaN(n) || v === '' || v === null) continue; if (/amount|total|sum/i.test(k) && amount === null) amount = n; else if (/count|trans|txn|number/i.test(k) && count === null) count = n; }
+  }
   return amount === null && count === null ? null : { amount, count };
 };
 export async function dashboardToday() {
@@ -533,17 +540,23 @@ export async function dashboardToday() {
     return r.status < 400 ? findToday(r.json) : null;
   };
   if (dashRecipe) { const got = await tryOne(dashRecipe).catch((e) => { if (e.needLogin) throw e; return null; }); if (got) return got; dashRecipe = null; }
-  const paths = [...new Set([...js.matchAll(/["'`]((?:[\w-]+\/)*[\w-]*(?:Dashboard|Summary|Statistic)[\w-]*(?:\/[\w${}.-]+)*)["'`]/gi)].map((m) => m[1]).filter((p) => p.length < 120 && !/\.(js|css|png|svg)$/i.test(p)))].slice(0, 10);
-  const key = defaultHashKey(js);
-  const datas = ['Default Payload', u.merchantId, u.userId, u.userName || USER].filter((x) => x !== undefined && x !== null && x !== '').map(String);
+  // real API paths look like "TransectionHistory/GetDashboardGraph" (folder/Name), not css names
+  const paths = [...new Set([...js.matchAll(/["'`]((?:[A-Z]\w*\/)+\w*(?:Dashboard|Summary|Today|Balance|Graph|Count|Statistic|Overview|Report)\w*)["'`]/g)].map((m) => m[1]))].slice(0, 12);
   const tried = [];
-  for (const path of paths) for (const method of ['GET', 'POST']) for (const d of datas) {
-    const rec = { path, method, hash: hmac(js, d, key), body: method === 'POST' ? { merchantId: u.merchantId } : null };
-    const got = await tryOne(rec).catch((e) => { if (e.needLogin) throw e; return null; });
-    tried.push(`${method} ${path} [${d === 'Default Payload' ? 'default' : d.length > 6 ? 'id' : d}] → ${got ? 'পেয়েছি' : '–'}`);
-    if (got) { dashRecipe = rec; dashDiag = tried.join('\n'); return got; }
+  for (const path of paths) for (const method of ['GET', 'POST']) {
+    const body = method === 'POST' ? { merchantId: u.merchantId } : null;
+    const hc = hashCandidates(js, path, body || {});
+    for (const h of hc.list.slice(0, 4)) {
+      const rec = { path, method, hash: h.value, body };
+      let r;
+      try { r = await jsonReq(api.base + fill(path), { method, ...(body ? { body: JSON.stringify(body) } : {}), headers: { 'x-hash': h.value }, timeoutMs: 20000 }); } catch { continue; }
+      const got = r.status < 400 ? findToday(r.json) : null;
+      tried.push(`${method} ${path} [${h.label}] → ${r.status}${got ? ' ✅' : r.status < 400 ? ` ${String(r.text).replace(/\d{6,}/g, '•').slice(0, 160)}` : ''}`);
+      if (got) { dashRecipe = rec; dashDiag = tried.join('\n'); return got; }
+      if (r.status < 400 || r.status === 404 || r.status === 405) break; // answered (or no such way) → next method
+    }
   }
-  dashDiag = `ড্যাশবোর্ডের ঠিকানা: ${paths.join(', ') || 'পাওয়া যায়নি'}\n${tried.slice(-12).join('\n')}`;
+  dashDiag = `ঠিকানা: ${paths.join(', ') || 'পাওয়া যায়নি'}\n${tried.slice(-16).join('\n')}`;
   return null;
 }
 
