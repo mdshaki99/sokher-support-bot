@@ -2507,11 +2507,6 @@ async function onTelegramUpdate(u) {
       adminState.set(q.message.chat.id, { step: 'eps_bal', trx: o.trx, amount: o.amount, epsIds: o.epsIds, at: Date.now() });
       return tg.sendMessage(`💰 <b>${o.amount} টাকা কার অ্যাকাউন্টে যোগ হবে?</b>\nকাস্টমারের <b>সাপোর্ট পিন</b> বা <b>Gmail</b> লিখুন।`, { keyboard: cancelKeyboard });
     }
-    if (['pp', 'pr', 'pw', 'px'].includes(kind)) {
-      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
-      const d = postDrafts.get(ref);
-      if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
-      const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
       if (['lo', 'ls', 'lp', 'lz', 'lx'].includes(kind)) {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id);
@@ -2581,6 +2576,11 @@ async function onTelegramUpdate(u) {
       adminState.set(q.message.chat.id, { step: 'edit_ticket', ref, at: Date.now() });
       return tg.sendMessage(`✏️ <b>${t.ref}</b> ঠিক করুন\n🔑 এখন পিন: <code>${tg.esc(t.support_pin || '—')}</code>\n🧾 এখন TrxID: <code>${tg.esc(t.trx_id || '—')}</code>\n\nসঠিকটা লিখে পাঠান — ৬ সংখ্যা হলে পিন বদলাবে, নইলে TrxID।\nদুটোই হলে এক লাইনে: <code>পিন TrxID</code>`, { chatId: q.message.chat.id, keyboard: cancelKeyboard });
     }
+    if (['pp', 'pr', 'pw', 'px'].includes(kind)) {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const d = postDrafts.get(ref);
+      if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
+      const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
     if (kind === 'px') { postDrafts.delete(ref); await lock('❌ বাতিল করা হয়েছে'); return tg.answerCallback(q.id, 'বাতিল'); }
       if (kind === 'pr') { await tg.answerCallback(q.id, '🔄'); await lock('🔄 নতুন করে সাজানো হচ্ছে…'); return makePost(q.message.chat.id, d.text, `${d.wish || ''} আগেরটার থেকে অন্য ইমোজি দাও (মানে মিল রেখে)`.trim(), ref); }
       if (kind === 'pw') { adminState.set(q.message.chat.id, { step: 'post_wish', id: ref, at: Date.now() }); await tg.answerCallback(q.id, '✏️'); return tg.sendMessage('✏️ ইমোজি নিয়ে কী বদলাতে চান লিখুন (যেমন: "৩ নম্বর লাইনে 🔥 দাও", "আরও খুশির ইমোজি")।\nলেখা বদলাতে চাইলে ❌ চেপে নতুন করে লিখুন।', { keyboard: cancelKeyboard }); }
