@@ -504,6 +504,32 @@ let lastHit = null;
 let lastHitAt = 0;
 // 🔐 forget the login (the owner asks for a fresh one with a new captcha)
 export function forceLogout() { if (api) api.jwt = null; loggedIn = false; }
+// 💵 every EPS payment between two Dhaka times (read-only, page by page) → [{ trx, amount, status, at }]
+export async function transactionsBetween(fromMs, toMs) {
+  const loc = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19); // EPS works in Bangladesh time
+  const out = []; const seen = new Set();
+  const pickNum = (o, re) => { for (const [k, v] of Object.entries(o)) if (re.test(k) && v !== null && v !== '' && !isNaN(Number(v))) return Number(v); return null; };
+  const pickStr = (o, re) => { for (const [k, v] of Object.entries(o)) if (re.test(k) && typeof v === 'string' && v) return v; return ''; };
+  for (let page = 1; page <= 40; page++) {
+    const r = await partnerSearchOnce('', { from: loc(fromMs - 3600e3), to: loc(toMs + 3600e3), page, size: 50, raw: true, timeoutMs: 30000 });
+    if (!r || r.status >= 400) throw new Error(`EPS উত্তর দেয়নি (${r?.status || '?'})`);
+    let fresh = 0;
+    for (const x of r.rows) {
+      const amount = pickNum(x, /^(totalAmount|amount|transactionAmount|paidAmount|orderAmount)$/i) ?? pickNum(x, /amount/i);
+      const status = pickStr(x, /^(status|transactionStatus|paymentStatus)$/i) || pickStr(x, /status/i);
+      const id = pickStr(x, /^(transactionId|epsTransactionId|id)$/i) || pickStr(x, /transactionId/i) || JSON.stringify(x).slice(0, 80);
+      const partner = pickStr(x, /partner/i);
+      const dt = pickStr(x, /^(transactionDate|createdDate|createDate|date|paymentDate)$/i) || pickStr(x, /date|time/i);
+      const at = dt ? (/Z|[+-]\d\d:?\d\d$/.test(dt) ? Date.parse(dt) : Date.parse(dt.replace(' ', 'T') + '+06:00')) : NaN;
+      if (seen.has(id)) continue; seen.add(id); fresh++;
+      if (!isNaN(at) && (at < fromMs || at >= toMs)) continue;
+      out.push({ id, trx: partner, amount: amount || 0, status, at, ok: /success|paid|complete/i.test(status) });
+    }
+    if (r.rows.length < 50 || !fresh) break;
+  }
+  return out;
+}
+
 // 💓 is the login still really working? → 'ok' | 'dead' | 'unknown'
 export async function aliveCheck() {
   if (!api?.jwt) return 'dead';
@@ -513,7 +539,7 @@ export async function aliveCheck() {
     return p.rows > 0 ? 'ok' : 'dead';
   } catch (e) { return e.needLogin ? 'dead' : 'unknown'; }
 }
-async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000, probe = false } = {}) {
+async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransactionId', timeoutMs = 40000, probe = false, raw = false, page = 1, size = 50, from = '', to = '' } = {}) {
   if (!api?.jwt) throw Object.assign(new Error('EPS-এ লগইন করা নেই'), { needLogin: true });
   if (!api.js) { if (jsCache?.js) api.js = jsCache.js; else await refreshAppJs().catch(() => false); }
   const rec = searchRecipe(api.js || '');
@@ -524,8 +550,10 @@ async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransact
     if (/fromDate/i.test(k)) body[k] = new Date(Date.now() - recentDays * 864e5).toISOString().slice(0, 19);
     if (/toDate/i.test(k)) body[k] = new Date(Date.now() + 864e5).toISOString().slice(0, 19);
   }
+  if (from || to) for (const k of Object.keys(body)) { if (/fromDate/i.test(k) && from) body[k] = from; if (/toDate/i.test(k) && to) body[k] = to; }
+  for (const k of Object.keys(body)) { if (/^page(Number|No|Index)?$/i.test(k)) body[k] = page; if (/pageSize|^rows$|limit|take/i.test(k)) body[k] = size; }
   const u = api.user || {};
-  const PAGE = 1, SIZE = 50;
+  const PAGE = page, SIZE = size;
   const tplVal = (expr) => (/page(Index|Number|No)?\b/i.test(expr) && !/size/i.test(expr) ? PAGE : /size|rows|limit|take/i.test(expr) ? SIZE : /userId/i.test(expr) ? u.userId : /merchantId/i.test(expr) ? u.merchantId : '');
   const path = rec.path.replace(/\$\{([^}]*)\}/g, (_, e) => encodeURIComponent(tplVal(e) ?? ''));
   const url = api.base + path;
@@ -568,6 +596,12 @@ async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransact
     throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
   }
   if (r.status === 404) return { found: false, notFoundPath: true, diag: softHide(`API: POST ${path} → 404 (EPS-এর ঠিকানা বদলেছে?)\nসব TransectionHistory: ${rec.allPaths.join(', ') || '-'}\nউত্তর: ${String(r.text).slice(0, 200)}`) };
+  if (raw) {
+    let big = [];
+    const walk = (n) => { if (Array.isArray(n)) { if (n.length > big.length && n.some((x) => x && typeof x === 'object')) big = n; n.forEach(walk); } else if (n && typeof n === 'object') Object.values(n).forEach(walk); };
+    walk(r.json);
+    return { rows: big, status: r.status };
+  }
   if (probe) {
     // how many rows came back at all (biggest list in the answer)
     let most = 0;

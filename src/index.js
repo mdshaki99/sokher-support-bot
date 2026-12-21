@@ -2540,9 +2540,9 @@ async function onTelegramUpdate(u) {
       if (kind === 'hs' || kind === 'hd') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id);
-        if (kind === 'hs') { const r = ledgerReport(ref); return tg.editMessage(q.message.message_id, r.text, r.buttons, q.message.chat.id).catch(() => tg.sendMessage(r.text, { buttons: r.buttons, chatId: q.message.chat.id })); }
+        if (kind === 'hs') { const r = await ledgerReport(ref); return tg.editMessage(q.message.message_id, r.text, r.buttons, q.message.chat.id).catch(() => tg.sendMessage(r.text, { buttons: r.buttons, chatId: q.message.chat.id })); }
         const [day, m] = [ref, action];
-        const list = (store.meta().ledger?.[day] || []).filter((x) => x.m === m);
+        const list = m === 'eps' ? (store.meta().epsDay?.[day]?.list || []) : (store.meta().ledger?.[day] || []).filter((x) => x.m === m);
         const rows = list.map((x) => `${new Date(x.t + 6 * 3600e3).toISOString().slice(11, 16)} · <code>${tg.esc(x.k)}</code> · ${tkn(x.a)}${x.p ? ` · ${tg.esc(x.p)}` : ''}`);
         const chunks = []; for (let i = 0; i < rows.length; i += 60) chunks.push(rows.slice(i, i + 60));
         if (!chunks.length) return tg.sendMessage('কিছু নেই', { chatId: q.message.chat.id });
@@ -3287,7 +3287,7 @@ ${fmt.LINE}
   }
   if (text === MENU.money || /^\/(hisab|hishab)\b/i.test(text) || /^(আজকের )?(টাকার )?হিসাব$/.test(text.trim())) {
     adminState.delete(msg.chat.id);
-    const r = ledgerReport(dhakaDay());
+    const r = await ledgerReport(dhakaDay());
     return tg.sendMessage(r.text, { buttons: [[{ text: '📅 আজ', callback_data: `hs:${dhakaDay()}` }, { text: '📅 গতকাল', callback_data: `hs:${dhakaDay(Date.now() - 864e5)}` }], ...r.buttons] });
   }
   if (text === MENU.sms) {
@@ -4226,19 +4226,41 @@ function ledgerAdd({ trx, method, amount, device, phone, src }) {
 const LEDGER_NAMES = new Proxy({}, { get: (_, k) => ({ bkash: `${PE.bkash()} বিকাশ`, nagad: `${PE.nagad()} নগদ`, rocket: `${PE.rocket()} রকেট`, eps: `${PE.eps()} EPS` })[k] });
 const LEDGER_PLAIN = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', eps: '💳 EPS' };
 const tkn = (n) => Math.round(n).toLocaleString('en-IN');
-function ledgerReport(day) {
+// 💳 EPS money of one Dhaka day (from EPS's own list; 2% fee taken off). Cached: today 5 min, past days for good.
+const EPS_FEE = Number(process.env.EPS_FEE || 2);
+async function epsDay(day) {
+  const meta = store.meta(); meta.epsDay ||= {};
+  const c = meta.epsDay[day];
+  const done = day < dhakaDay();
+  if (c && !c.err && (done ? c.final : Date.now() - c.at < 5 * MIN)) return c;
+  if (!eps.configured() || !eps.isLoggedIn()) return { err: 'EPS-এ লগইন নেই — 🔐 ক্যাপচা দিয়ে লগইন করুন', at: Date.now() };
+  try {
+    const from = Date.parse(`${day}T00:00:00+06:00`);
+    const list = await Promise.race([eps.transactionsBetween(from, from + 864e5), new Promise((_, no) => setTimeout(() => no(new Error('৬০ সেকেন্ডে উত্তর আসেনি')), 60000))]);
+    const ok = list.filter((x) => x.ok);
+    const gross = ok.reduce((a, x) => a + x.amount, 0);
+    const r = { n: ok.length, gross, net: Math.round(gross * (100 - EPS_FEE)) / 100, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
+    meta.epsDay[day] = r;
+    for (const d of Object.keys(meta.epsDay)) if (d < dhakaDay(Date.now() - 70 * 864e5)) delete meta.epsDay[d];
+    store.save();
+    return r;
+  } catch (e) { return { err: e.message, at: Date.now() }; }
+}
+async function ledgerReport(day) {
+  const ep = await epsDay(day);
   const list = store.meta().ledger?.[day] || [];
   const by = {}; const dev = {};
   for (const x of list) { (by[x.m] ||= { n: 0, a: 0 }); by[x.m].n++; by[x.m].a += x.a; const dk = x.d || '—'; (dev[dk] ||= {}); dev[dk][x.m] = (dev[dk][x.m] || 0) + x.a; }
-  const total = list.reduce((a, x) => a + x.a, 0);
+  const total = list.reduce((a, x) => a + x.a, 0) + (ep.net || 0);
   const since = store.meta().ledgerSince;
   const lines = [`${PE.money()} <b>টাকার হিসাব · ${day}</b>`, '<i>রাত ১২টা → রাত ১২টা (বাংলাদেশ সময়)</i>', ''];
   for (const m of ['bkash', 'nagad', 'rocket', ...Object.keys(by).filter((k) => !['bkash', 'nagad', 'rocket', 'eps'].includes(k))]) {
     const v = by[m] || { n: 0, a: 0 };
     lines.push(`${LEDGER_NAMES[m] || `💳 ${tg.esc(m)}`} — ${v.n}টি · <b>${tkn(v.a)}</b> টাকা`);
   }
-  lines.push(`${PE.eps()} EPS — <i>পরের ধাপে যোগ হবে</i>`);
-  lines.push('━━━━━━━━━━', `${PE.bag()} <b>মোট — ${list.length}টি · ${tkn(total)} টাকা</b>`);
+  if (ep.err) lines.push(`${PE.eps()} EPS — <i>${tg.esc(ep.err)}</i>`);
+  else lines.push(`${PE.eps()} EPS — ${ep.n}টি · ${tkn(ep.gross)} → ${EPS_FEE}% কেটে <b>${tkn(ep.net)}</b> টাকা`);
+  lines.push('━━━━━━━━━━', `${PE.bag()} <b>মোট — ${list.length + (ep.n || 0)}টি · ${tkn(total)} টাকা</b>`);
   const outs = outList(day);
   if (outs.length) {
     const outTotal = outs.reduce((a, x) => a + x.a, 0);
@@ -4253,8 +4275,9 @@ function ledgerReport(day) {
     lines.push('', `${PE.phone()} <b>কোন ফোনে কত</b>`);
     for (const [d, v] of devs) lines.push(`${tg.esc(d)} — ${Object.entries(v).map(([m, a]) => `${(LEDGER_PLAIN[m] || m).split(' ').pop()} ${tkn(a)}`).join(' · ')}`);
   }
+  if (ep.err) lines.push('', `<i>${PE.warn()} EPS যোগ হয়নি, তাই মোট থেকে EPS বাদ আছে।</i>`);
   if (since && dhakaDay(since) === day) lines.push('', `<i>${PE.warn()} হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
-  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), Object.keys(by).map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), [...Object.keys(by), ...(ep.n ? ['eps'] : [])].map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
   return { text: lines.join('\n'), buttons: btn };
 }
 // ➖ money paid out (supplier, send money, cash-out…) — the owner writes it with buttons
@@ -4278,8 +4301,7 @@ setInterval(() => {
   const y = dhakaDay(Date.now() - 864e5);
   if (meta.ledgerSent === y || !meta.ledgerSince) return;
   meta.ledgerSent = y; store.save();
-  const r = ledgerReport(y);
-  tg.sendMessage(r.text, { buttons: r.buttons }).catch((e) => console.error('[ledger]', e.message));
+  ledgerReport(y).then((r) => tg.sendMessage(r.text, { buttons: r.buttons })).catch((e) => console.error('[ledger]', e.message));
 }, 60 * 1000).unref?.();
 
 // Paymently "Used" by the bot → the SMS card shows it right away
