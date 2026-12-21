@@ -615,28 +615,38 @@ export async function dashboardToday() {
 }
 
 // 💵 every EPS payment between two Dhaka times (read-only, page by page) → [{ trx, amount, status, at }]
+export let txDiag = '';
 export async function transactionsBetween(fromMs, toMs) {
   const loc = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19); // EPS works in Bangladesh time
   const out = []; const seen = new Set();
   const pickNum = (o, re) => { for (const [k, v] of Object.entries(o)) if (re.test(k) && v !== null && v !== '' && !isNaN(Number(v))) return Number(v); return null; };
   const pickStr = (o, re) => { for (const [k, v] of Object.entries(o)) if (re.test(k) && typeof v === 'string' && v) return v; return ''; };
-  for (let page = 1; page <= 40; page++) {
+  const d = { pages: 0, rows: 0, statuses: {}, outside: 0, noDate: 0, keys: '' };
+  for (let page = 1; page <= 60; page++) {
     const r = await partnerSearchOnce('', { from: loc(fromMs - 3600e3), to: loc(toMs + 3600e3), page, size: 50, raw: true, timeoutMs: 30000 });
     if (!r || r.status >= 400) throw new Error(`EPS উত্তর দেয়নি (${r?.status || '?'})`);
-    let fresh = 0;
+    d.pages++;
+    if (!r.rows.length) break;
+    if (!d.keys) d.keys = Object.keys(r.rows[0] || {}).join(',');
+    let fresh = 0, older = 0;
     for (const x of r.rows) {
       const amount = pickNum(x, /^(totalAmount|amount|transactionAmount|paidAmount|orderAmount)$/i) ?? pickNum(x, /amount/i);
       const status = pickStr(x, /^(status|transactionStatus|paymentStatus)$/i) || pickStr(x, /status/i);
-      const id = pickStr(x, /^(transactionId|epsTransactionId|id)$/i) || pickStr(x, /transactionId/i) || JSON.stringify(x).slice(0, 80);
+      const id = pickStr(x, /^(transactionId|epsTransactionId|id)$/i) || pickStr(x, /transactionId/i) || JSON.stringify(x).slice(0, 120);
       const partner = pickStr(x, /partner/i);
-      const dt = pickStr(x, /^(transactionDate|createdDate|createDate|date|paymentDate)$/i) || pickStr(x, /date|time/i);
-      const at = dt ? (/Z|[+-]\d\d:?\d\d$/.test(dt) ? Date.parse(dt) : Date.parse(dt.replace(' ', 'T') + '+06:00')) : NaN;
-      if (seen.has(id)) continue; seen.add(id); fresh++;
-      if (!isNaN(at) && (at < fromMs || at >= toMs)) continue;
+      const dt = pickStr(x, /^(transactionDate|createdDate|createDate|date|paymentDate|createdAt)$/i) || pickStr(x, /date|time/i);
+      const at = dt ? (/Z$|[+-]\d\d:?\d\d$/.test(dt) ? Date.parse(dt) : Date.parse(dt.replace(' ', 'T') + '+06:00')) : NaN;
+      if (seen.has(id)) continue; seen.add(id); fresh++; d.rows++;
+      d.statuses[status || '?'] = (d.statuses[status || '?'] || 0) + 1;
+      if (isNaN(at)) d.noDate++;
+      else if (at < fromMs) { d.outside++; older++; continue; }
+      else if (at >= toMs) { d.outside++; continue; }
       out.push({ id, trx: partner, amount: amount || 0, status, at, ok: /success|paid|complete/i.test(status) });
     }
-    if (r.rows.length < 50 || !fresh) break;
+    // a page with nothing new, or a page that is all older than the day (list is newest first) → done
+    if (!fresh || (older && older === fresh)) break;
   }
+  txDiag = `পাতা ${d.pages} · সারি ${d.rows} · দিনের বাইরে ${d.outside} · তারিখ বোঝা যায়নি ${d.noDate}\nঅবস্থা: ${Object.entries(d.statuses).map(([k, v]) => `${k} ${v}`).join(', ')}\nঘর: ${d.keys.slice(0, 300)}`;
   return out;
 }
 

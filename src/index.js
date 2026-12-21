@@ -2537,6 +2537,13 @@ async function onTelegramUpdate(u) {
           return tg.sendMessage(`🗑 মুছে দিলাম: ${tkn(x.a)} টাকা · ${OUT_WHY[x.why] || ''}${x.note ? ` · ${tg.esc(x.note)}` : ''}`, { chatId: chat, buttons: [[{ text: '💵 হিসাব দেখুন', callback_data: `hs:${ref}` }]] });
         }
       }
+      if (kind === 'he') {
+        if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+        await tg.answerCallback(q.id, 'EPS থেকে আবার পড়ছি…');
+        const m = store.meta(); if (m.epsDay?.[ref]) delete m.epsDay[ref];
+        const ep = await epsDay(ref);
+        return tg.sendMessage(`🔍 <b>EPS · ${ref}</b>\n${ep.err ? `⚠️ ${tg.esc(ep.err)}` : `Success: ${ep.n}টি · ${tkn(ep.gross)} টাকা`}\n<pre>${tg.esc(String(ep.diag || eps.txDiag || '').slice(0, 1500))}</pre>`, { chatId: q.message.chat.id });
+      }
       if (kind === 'hs' || kind === 'hd') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id);
@@ -4247,7 +4254,7 @@ async function epsDay(day) {
     let dash = null;
     // (the dashboard's API gives only monthly counts, no amounts → the day's list is the source)
     const G = dash?.amount ?? gross;
-    const r = { n: dash?.count ?? ok.length, gross: G, fee: Math.round(G * EPS_FEE) / 100, back: Math.round(G * EPS_BANK_BONUS) / 100, net: Math.round(G * (100 - EPS_FEE + EPS_BANK_BONUS)) / 100, src: dash ? 'dash' : 'list', listN: ok.length, listSum: gross, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
+    const r = { diag: eps.txDiag, n: dash?.count ?? ok.length, gross: G, fee: Math.round(G * EPS_FEE) / 100, back: Math.round(G * EPS_BANK_BONUS) / 100, net: Math.round(G * (100 - EPS_FEE + EPS_BANK_BONUS)) / 100, src: dash ? 'dash' : 'list', listN: ok.length, listSum: gross, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
     meta.epsDay[day] = r;
     for (const d of Object.keys(meta.epsDay)) if (d < dhakaDay(Date.now() - 70 * 864e5)) delete meta.epsDay[d];
     store.save();
@@ -4285,7 +4292,7 @@ async function ledgerReport(day) {
   }
   if (ep.err) lines.push('', `<i>${PE.warn()} EPS যোগ হয়নি, তাই মোট থেকে EPS বাদ আছে।</i>`);
   if (since && dhakaDay(since) === day) lines.push('', `<i>${PE.warn()} হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
-  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), [...Object.keys(by), ...(ep.n ? ['eps'] : [])].map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], [{ text: '🔍 EPS-এর হিসাব যাচাই', callback_data: `he:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), [...Object.keys(by), ...(ep.n ? ['eps'] : [])].map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
   return { text: lines.join('\n'), buttons: btn };
 }
 // ➖ money paid out (supplier, send money, cash-out…) — the owner writes it with buttons
