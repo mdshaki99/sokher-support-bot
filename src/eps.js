@@ -560,7 +560,14 @@ export async function dashboardToday() {
   const fillBody = (fields) => Object.fromEntries(fields.map(([k, e]) => [k, /fromDate|startDate/i.test(k) ? dayIso(midnight) : /toDate|endDate/i.test(k) ? dayIso(Date.now()) : /userId/i.test(k) || /\.userId$/.test(e) ? u.userId : /merchantId/i.test(k) || /\.merchantId$/.test(e) ? u.merchantId : /storeId/i.test(k) || /\.storeId$/.test(e) ? (u.storeId ?? u.user?.storeId ?? 0) : fillValue(k, e, '', '__none__')]));
   for (const path of paths) {
     const ab = appBody(path);
+    const today10 = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+    const sid = u.storeId ?? u.user?.storeId ?? u.data?.storeId ?? u.stores?.[0]?.storeId ?? u.stores?.[0]?.id;
+    const appLike = (from, to) => ({ UserId: u.userId, MerchantId: u.merchantId, StoreId: sid ?? 0, FromDate: from, ToDate: to });
+    tried.push(`👤 লগইনের তথ্যে আছে: ${Object.keys(u).join(', ').slice(0, 300)} · storeId ${sid === undefined ? 'নেই' : 'আছে'}`);
     const bodies = [
+      { label: 'app·date', b: appLike(today10, today10) },
+      { label: 'app·iso', b: appLike(`${today10}T00:00:00`, dayIso(Date.now())) },
+      { label: 'app·null', b: { ...appLike(null, null), FromDate: null, ToDate: null } },
       ...(ab ? [{ label: 'app', b: fillBody(ab.fields) }] : []),
       { label: 'm+dates', b: { merchantId: u.merchantId, fromDate: dayIso(midnight), toDate: dayIso(Date.now()) } },
       { label: 'm', b: { merchantId: u.merchantId } },
@@ -571,7 +578,8 @@ export async function dashboardToday() {
       // generateHash(obj) with the app's default key: the JSON text, or what JS makes of an object
       const dk = defaultHashKey(js);
       const extra = [{ label: 'body+key', value: hmac(js, JSON.stringify(b), dk) }, { label: 'object', value: hmac(js, '[object Object]', dk) }, { label: 'body', value: hmac(js, JSON.stringify(b), hc.key) }];
-      for (const h of [...extra, ...hc.list].slice(0, 7)) {
+      const uid = hc.list.find((x) => x.label === 'userId');
+      for (const h of [...(uid ? [uid] : []), ...extra, ...hc.list.filter((x) => x !== uid)].slice(0, 7)) {
         let r;
         const hashOf = () => (h.label === 'object' ? h.value : hmac(js, JSON.stringify(b), h.label === 'body' ? hc.key : dk));
         try {
