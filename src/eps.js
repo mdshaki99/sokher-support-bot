@@ -557,7 +557,7 @@ export async function dashboardToday() {
   };
   const dayIso = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19);
   const midnight = Date.parse(`${new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10)}T00:00:00+06:00`);
-  const fillBody = (fields) => Object.fromEntries(fields.map(([k, e]) => [k, /fromDate|startDate/i.test(k) ? dayIso(midnight) : /toDate|endDate/i.test(k) ? dayIso(Date.now()) : fillValue(k, e, '', '__none__')]));
+  const fillBody = (fields) => Object.fromEntries(fields.map(([k, e]) => [k, /fromDate|startDate/i.test(k) ? dayIso(midnight) : /toDate|endDate/i.test(k) ? dayIso(Date.now()) : /userId/i.test(k) || /\.userId$/.test(e) ? u.userId : /merchantId/i.test(k) || /\.merchantId$/.test(e) ? u.merchantId : /storeId/i.test(k) || /\.storeId$/.test(e) ? (u.storeId ?? u.user?.storeId ?? 0) : fillValue(k, e, '', '__none__')]));
   for (const path of paths) {
     const ab = appBody(path);
     const bodies = [
@@ -568,7 +568,10 @@ export async function dashboardToday() {
     if (ab) tried.push(`📎 অ্যাপ পাঠায়: ${ab.snip.replace(/\d{6,}/g, '•')}`);
     for (const { label, b } of bodies) {
       const hc = hashCandidates(js, path, b);
-      for (const h of hc.list.slice(0, 5)) {
+      // generateHash(obj) with the app's default key: the JSON text, or what JS makes of an object
+      const dk = defaultHashKey(js);
+      const extra = [{ label: 'body+key', value: hmac(js, JSON.stringify(b), dk) }, { label: 'object', value: hmac(js, '[object Object]', dk) }, { label: 'body', value: hmac(js, JSON.stringify(b), hc.key) }];
+      for (const h of [...extra, ...hc.list].slice(0, 7)) {
         let r;
         try { r = await jsonReq(api.base + fill(path), { method: 'POST', body: JSON.stringify(b), headers: { 'x-hash': h.value }, timeoutMs: 20000 }); } catch { continue; }
         const got = r.status < 400 ? findToday(r.json) : null;
