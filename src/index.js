@@ -4245,7 +4245,7 @@ async function epsDay(day) {
     const gross = ok.reduce((a, x) => a + x.amount, 0);
     // today: the dashboard's own numbers are the truth when we can read them
     let dash = null;
-    if (!done) dash = await eps.dashboardToday().catch((e) => { if (e.needLogin) throw e; return null; });
+    // (the dashboard's API gives only monthly counts, no amounts → the day's list is the source)
     const G = dash?.amount ?? gross;
     const r = { n: dash?.count ?? ok.length, gross: G, fee: Math.round(G * EPS_FEE) / 100, back: Math.round(G * EPS_BANK_BONUS) / 100, net: Math.round(G * (100 - EPS_FEE + EPS_BANK_BONUS)) / 100, src: dash ? 'dash' : 'list', listN: ok.length, listSum: gross, failed: list.length - ok.length, at: Date.now(), final: done && Date.now() - from > 864e5 + 30 * MIN, list: ok.map((x) => ({ k: x.trx || x.id, a: x.amount, t: x.at })) };
     meta.epsDay[day] = r;
