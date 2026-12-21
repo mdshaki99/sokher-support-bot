@@ -573,7 +573,28 @@ export async function dashboardToday() {
       const extra = [{ label: 'body+key', value: hmac(js, JSON.stringify(b), dk) }, { label: 'object', value: hmac(js, '[object Object]', dk) }, { label: 'body', value: hmac(js, JSON.stringify(b), hc.key) }];
       for (const h of [...extra, ...hc.list].slice(0, 7)) {
         let r;
-        try { r = await jsonReq(api.base + fill(path), { method: 'POST', body: JSON.stringify(b), headers: { 'x-hash': h.value }, timeoutMs: 20000 }); } catch { continue; }
+        const hashOf = () => (h.label === 'object' ? h.value : hmac(js, JSON.stringify(b), h.label === 'body' ? hc.key : dk));
+        try {
+          for (let fix = 0; fix < 6; fix++) {
+            r = await jsonReq(api.base + fill(path), { method: 'POST', body: JSON.stringify(b), headers: { 'x-hash': /body|object/.test(h.label) ? hashOf() : h.value }, timeoutMs: 20000 });
+            if (r.status !== 400 || !r.json?.errors) break;
+            // EPS says which field has the wrong type → fix it like the app would send it
+            let changed = false;
+            for (const [k0, msgs] of Object.entries(r.json.errors)) {
+              const key = Object.keys(b).find((k) => k.toLowerCase() === k0.replace(/^\$\./, '').split('.')[0].toLowerCase()) || k0.replace(/^\$\./, '').split('.')[0];
+              const m = String(msgs);
+              const t = m.match(/System\.(\w+)/)?.[1] || '';
+              let want;
+              if (/Int|Long|Decimal|Double/.test(t)) want = Number(b[key]) || 0;
+              else if (/DateTime/.test(t)) want = String(b[key] || '').slice(0, 19) || dayIso(midnight);
+              else if (/String/.test(t) || /required/i.test(m)) want = b[key] == null ? '' : String(b[key]);
+              else if (/Boolean/.test(t)) want = false;
+              if (want !== undefined && want !== b[key]) { b[key] = want; changed = true; }
+            }
+            if (!changed) break;
+          }
+        } catch { continue; }
+        if (r.status === 400) tried.push(`↳ EPS বলছে: ${JSON.stringify(r.json?.errors || r.text).replace(/\d{6,}/g, '•').slice(0, 300)} · পাঠানো: ${Object.keys(b).join(',')}`);
         const got = r.status < 400 ? findToday(r.json) : null;
         tried.push(`POST ${path} {${label}} [${h.label}] → ${r.status} ${got ? '✅' : String(r.text).replace(/\d{6,}/g, '•').slice(0, 140)}`);
         if (got) { dashRecipe = { path, method: 'POST', hash: h.value, body: b }; dashDiag = tried.join('\n'); return got; }
