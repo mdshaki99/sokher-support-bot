@@ -4127,17 +4127,17 @@ function smsShown(trx, msgId, chat, base, st) {
   }
   store.save();
 }
-const smsApp = (m) => (/nagad/i.test(m) ? '🧡 নগদ' : /bkash/i.test(m) ? '🩷 বিকাশ' : /rocket|dbbl/i.test(m) ? '🚀 রকেট' : `💳 ${tg.esc(m || 'SMS')}`);
+const smsApp = (m) => (/nagad/i.test(m) ? `${PE.nagad()} নগদ` : /bkash/i.test(m) ? `${PE.bkash()} বিকাশ` : /rocket|dbbl/i.test(m) ? `${PE.rocket()} রকেট` : `${PE.eps()} ${tg.esc(m || 'SMS')}`);
 // the card: where it came from · amount · the SMS word for word
 function smsBase({ app, from, amount, phone, trx, body, rebuilt }) {
-  return `${app} · ${tg.esc(from || '')}\n💰 <b>${tg.esc(String(amount || '?'))} টাকা</b>${phone ? ` · 📱 ${tg.esc(String(phone))}` : ''}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}`
+  return `${app} · ${tg.esc(from || '')}\n${PE.bag()} <b>${tg.esc(String(amount || '?'))} টাকা</b>${phone ? ` · 📱 ${tg.esc(String(phone))}` : ''}${trx ? ` · 🧾 <code>${tg.esc(trx)}</code>` : ''}`
     + (body ? `\n<blockquote expandable>${tg.esc(body)}</blockquote>${rebuilt ? '\n<i>(Paymently-র তথ্য থেকে সাজানো — আসল SMS Paymently দেয়নি)</i>' : ''}` : '');
 }
 function smsStatusLine(e) {
-  if (e.st === 'used') return `🔒 <b>Used</b>${e.ut ? ` · ${fmtTime(e.ut)}` : ''}${e.who ? ` · ${tg.esc(e.who)}` : ''}`;
-  if (e.st === 'approved') return '🟡 <b>Approved</b> — এখনো কেউ ব্যবহার করেনি';
+  if (e.st === 'used') return `${PE.lock()} <b>Used</b>${e.ut ? ` · ${fmtTime(e.ut)}` : ''}${e.who ? ` · ${tg.esc(e.who)}` : ''}`;
+  if (e.st === 'approved') return `${PE.wait()} <b>Approved</b> — এখনো কেউ ব্যবহার করেনি`;
   if (e.st === 'pending') return '⏳ Pending';
-  if (e.st === 'none') return '⚠️ Paymently-তে নেই';
+  if (e.st === 'none') return `${PE.warn()} Paymently-তে নেই`;
   return e.st ? `ℹ️ ${tg.esc(e.st)}` : '⏳ Paymently-তে খুঁজছি…';
 }
 // status changed → edit that same message (never a new one)
@@ -4149,6 +4149,32 @@ async function smsSetStatus(trx, st, who) {
   await tg.editMessage(e.m, `${e.x}\n━━━━━━━━\n${smsStatusLine(e)}`, undefined, e.c).catch((er) => console.error('[sms edit]', er.message));
   return true;
 }
+// ✨ premium emoji by meaning: the saved one for this emoji, else one whose picture label fits, else the plain one
+function pe(plain, re) {
+  const meta = store.meta();
+  if (meta.emojiMap?.[plain]) return plain; // the premium layer swaps it
+  if (re) {
+    const hit = Object.entries(meta.emojiLabels || {}).find(([id, l]) => l && l !== '-' && re.test(l) && meta.emojiVault?.[id] !== undefined);
+    if (hit) return `<tg-emoji emoji-id="${hit[0]}">${plain}</tg-emoji>`;
+  }
+  return plain;
+}
+const PE = {
+  money: () => pe('💵', /money|cash|taka|টাকা|dollar|banknote|নোট/i),
+  bag: () => pe('💰', /money ?bag|coin|gold|টাকার থলি|ধন|rich/i),
+  bkash: () => pe('🩷', /bkash|বিকাশ|pink|গোলাপি/i),
+  nagad: () => pe('🧡', /nagad|নগদ|orange|কমলা/i),
+  rocket: () => pe('🚀', /rocket|রকেট/i),
+  eps: () => pe('💳', /card|bank|কার্ড|ব্যাংক|credit/i),
+  phone: () => pe('📱', /phone|mobile|ফোন|মোবাইল/i),
+  warn: () => pe('⚠️', /warn|alert|সতর্ক|danger/i),
+  ok: () => pe('✅', /check|tick|done|ঠিক|সঠিক|✅/i),
+  lock: () => pe('🔒', /lock|তালা/i),
+  wait: () => pe('🟡', /yellow|clock|wait|অপেক্ষা|সময়/i),
+  cal: () => pe('📅', /calendar|date|তারিখ|ক্যালেন্ডার/i),
+  list: () => pe('📋', /list|clipboard|তালিকা|note/i),
+};
+
 // 💵 money-in ledger, one list per Dhaka day (midnight → midnight)
 const dhakaDay = (ts = Date.now()) => new Date(ts + 6 * 3600e3).toISOString().slice(0, 10);
 function ledgerAdd({ trx, method, amount, device, phone, src }) {
@@ -4161,7 +4187,8 @@ function ledgerAdd({ trx, method, amount, device, phone, src }) {
   for (const d of Object.keys(meta.ledger)) if (d < dhakaDay(Date.now() - 70 * 864e5)) delete meta.ledger[d];
   store.save();
 }
-const LEDGER_NAMES = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', eps: '💳 EPS' };
+const LEDGER_NAMES = new Proxy({}, { get: (_, k) => ({ bkash: `${PE.bkash()} বিকাশ`, nagad: `${PE.nagad()} নগদ`, rocket: `${PE.rocket()} রকেট`, eps: `${PE.eps()} EPS` })[k] });
+const LEDGER_PLAIN = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', eps: '💳 EPS' };
 const tkn = (n) => Math.round(n).toLocaleString('en-IN');
 function ledgerReport(day) {
   const list = store.meta().ledger?.[day] || [];
@@ -4169,20 +4196,20 @@ function ledgerReport(day) {
   for (const x of list) { (by[x.m] ||= { n: 0, a: 0 }); by[x.m].n++; by[x.m].a += x.a; const dk = x.d || '—'; (dev[dk] ||= {}); dev[dk][x.m] = (dev[dk][x.m] || 0) + x.a; }
   const total = list.reduce((a, x) => a + x.a, 0);
   const since = store.meta().ledgerSince;
-  const lines = [`💵 <b>টাকার হিসাব · ${day}</b>`, '<i>রাত ১২টা → রাত ১২টা (বাংলাদেশ সময়)</i>', ''];
+  const lines = [`${PE.money()} <b>টাকার হিসাব · ${day}</b>`, '<i>রাত ১২টা → রাত ১২টা (বাংলাদেশ সময়)</i>', ''];
   for (const m of ['bkash', 'nagad', 'rocket', ...Object.keys(by).filter((k) => !['bkash', 'nagad', 'rocket', 'eps'].includes(k))]) {
     const v = by[m] || { n: 0, a: 0 };
     lines.push(`${LEDGER_NAMES[m] || `💳 ${tg.esc(m)}`} — ${v.n}টি · <b>${tkn(v.a)}</b> টাকা`);
   }
-  lines.push('💳 EPS — <i>পরের ধাপে যোগ হবে</i>');
-  lines.push('━━━━━━━━━━', `💰 <b>মোট — ${list.length}টি · ${tkn(total)} টাকা</b>`);
+  lines.push(`${PE.eps()} EPS — <i>পরের ধাপে যোগ হবে</i>`);
+  lines.push('━━━━━━━━━━', `${PE.bag()} <b>মোট — ${list.length}টি · ${tkn(total)} টাকা</b>`);
   const devs = Object.entries(dev);
   if (devs.length > 1 || (devs[0] && devs[0][0] !== '—')) {
-    lines.push('', '📱 <b>কোন ফোনে কত</b>');
-    for (const [d, v] of devs) lines.push(`${tg.esc(d)} — ${Object.entries(v).map(([m, a]) => `${(LEDGER_NAMES[m] || m).split(' ').pop()} ${tkn(a)}`).join(' · ')}`);
+    lines.push('', `${PE.phone()} <b>কোন ফোনে কত</b>`);
+    for (const [d, v] of devs) lines.push(`${tg.esc(d)} — ${Object.entries(v).map(([m, a]) => `${(LEDGER_PLAIN[m] || m).split(' ').pop()} ${tkn(a)}`).join(' · ')}`);
   }
-  if (since && dhakaDay(since) === day) lines.push('', `<i>⚠️ হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
-  const btn = [Object.keys(by).map((m) => ({ text: `${(LEDGER_NAMES[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  if (since && dhakaDay(since) === day) lines.push('', `<i>${PE.warn()} হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
+  const btn = [Object.keys(by).map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
   return { text: lines.join('\n'), buttons: btn };
 }
 // 🌙 every night 00:05 → yesterday's report, by itself
@@ -4262,7 +4289,7 @@ async function onPhoneSms(p) {
   const trx = parsed?.trx || body.match(/(?:TrxID|TxnID|TxnId)[:\s]*([A-Za-z0-9]{6,20})/i)?.[1] || '';
   if (trx && store.meta().smsShown?.[trx.toUpperCase()]) return { ok: true, dup: true }; // already shown (from Paymently or another phone)
   const dev = `${String(p.device || 'ফোন').slice(0, 30)}${p.sim ? ` · SIM ${String(p.sim).slice(0, 3)}` : ''}`;
-  const app = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট' }[kind] || '📩 SMS';
+  const app = kind ? smsApp(kind) : `${pe('📩', /sms|message|mail|চিঠি|মেসেজ/i)} SMS`;
   const chat = store.meta().smsLogChat || inboxChat() || config.tg.chatId;
   const base = smsBase({ app, from: `📱 ${dev}`, amount: parsed?.amount, phone: parsed?.number, trx, body });
   const m = await tg.sendMessage(`${base}${trx ? '\n━━━━━━━━\n⏳ Paymently-তে খুঁজছি…' : ''}`, { chatId: chat }).catch(() => null);
