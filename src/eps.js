@@ -535,6 +535,7 @@ export async function dashboardToday() {
   const u = api.user || {};
   const fill = (p) => p.replace(/\$\{([^}]*)\}/g, (_, e) => encodeURIComponent(/merchant/i.test(e) ? u.merchantId ?? '' : /user/i.test(e) ? u.userId ?? '' : ''));
   const tryOne = async (rec) => {
+    if (rec.body) { const m0 = Date.parse(`${new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10)}T00:00:00+06:00`); const iso = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19); for (const k of Object.keys(rec.body)) { if (/fromDate|startDate/i.test(k)) rec.body[k] = iso(m0); if (/toDate|endDate/i.test(k)) rec.body[k] = iso(Date.now()); } }
     const r = await jsonReq(api.base + fill(rec.path), { method: rec.method, ...(rec.method === 'POST' ? { body: JSON.stringify(rec.body || {}) } : {}), headers: { 'x-hash': rec.hash }, timeoutMs: 20000 });
     if (r.status === 401 && !/hash/i.test(r.text)) throw Object.assign(new Error('EPS সেশন শেষ'), { needLogin: true });
     return r.status < 400 ? findToday(r.json) : null;
@@ -543,17 +544,38 @@ export async function dashboardToday() {
   // real API paths look like "TransectionHistory/GetDashboardGraph" (folder/Name), not css names
   const paths = [...new Set([...js.matchAll(/["'`]((?:[A-Z]\w*\/)+\w*(?:Dashboard|Summary|Today|Balance|Graph|Count|Statistic|Overview|Report)\w*)["'`]/g)].map((m) => m[1]))].slice(0, 12);
   const tried = [];
-  for (const path of paths) for (const method of ['GET', 'POST']) {
-    const body = method === 'POST' ? { merchantId: u.merchantId } : null;
-    const hc = hashCandidates(js, path, body || {});
-    for (const h of hc.list.slice(0, 4)) {
-      const rec = { path, method, hash: h.value, body };
-      let r;
-      try { r = await jsonReq(api.base + fill(path), { method, ...(body ? { body: JSON.stringify(body) } : {}), headers: { 'x-hash': h.value }, timeoutMs: 20000 }); } catch { continue; }
-      const got = r.status < 400 ? findToday(r.json) : null;
-      tried.push(`${method} ${path} [${h.label}] → ${r.status}${got ? ' ✅' : r.status < 400 ? ` ${String(r.text).replace(/\d{6,}/g, '•').slice(0, 160)}` : ''}`);
-      if (got) { dashRecipe = rec; dashDiag = tried.join('\n'); return got; }
-      if (r.status < 400 || r.status === 404 || r.status === 405) break; // answered (or no such way) → next method
+  // the request object the app builds right before calling this path
+  const appBody = (path) => {
+    const at = js.indexOf(path); if (at < 0) return null;
+    const before = js.slice(Math.max(0, at - 3000), at);
+    const gh = before.lastIndexOf('generateHash(');
+    const end = gh >= 0 ? Math.max(0, at - 3000) + gh : at;
+    for (let i = end; i > end - 3000 && i > 0; i--) if (js[i] === '{' && /[=(,:]\s*$/.test(js.slice(i - 2, i))) {
+      const f = parseObject(js, i); if (f.length) return { fields: f, snip: js.slice(i, i + 220).replace(/\s+/g, ' ') };
+    }
+    return null;
+  };
+  const dayIso = (ms) => new Date(ms + 6 * 3600e3).toISOString().slice(0, 19);
+  const midnight = Date.parse(`${new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10)}T00:00:00+06:00`);
+  const fillBody = (fields) => Object.fromEntries(fields.map(([k, e]) => [k, /fromDate|startDate/i.test(k) ? dayIso(midnight) : /toDate|endDate/i.test(k) ? dayIso(Date.now()) : fillValue(k, e, '', '__none__')]));
+  for (const path of paths) {
+    const ab = appBody(path);
+    const bodies = [
+      ...(ab ? [{ label: 'app', b: fillBody(ab.fields) }] : []),
+      { label: 'm+dates', b: { merchantId: u.merchantId, fromDate: dayIso(midnight), toDate: dayIso(Date.now()) } },
+      { label: 'm', b: { merchantId: u.merchantId } },
+    ];
+    if (ab) tried.push(`📎 অ্যাপ পাঠায়: ${ab.snip.replace(/\d{6,}/g, '•')}`);
+    for (const { label, b } of bodies) {
+      const hc = hashCandidates(js, path, b);
+      for (const h of hc.list.slice(0, 5)) {
+        let r;
+        try { r = await jsonReq(api.base + fill(path), { method: 'POST', body: JSON.stringify(b), headers: { 'x-hash': h.value }, timeoutMs: 20000 }); } catch { continue; }
+        const got = r.status < 400 ? findToday(r.json) : null;
+        tried.push(`POST ${path} {${label}} [${h.label}] → ${r.status} ${got ? '✅' : String(r.text).replace(/\d{6,}/g, '•').slice(0, 140)}`);
+        if (got) { dashRecipe = { path, method: 'POST', hash: h.value, body: b }; dashDiag = tried.join('\n'); return got; }
+        if (r.status !== 401) break; // hash accepted (or other error) → next body
+      }
     }
   }
   dashDiag = `ঠিকানা: ${paths.join(', ') || 'পাওয়া যায়নি'}\n${tried.slice(-16).join('\n')}`;
