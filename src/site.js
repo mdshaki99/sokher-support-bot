@@ -297,6 +297,36 @@ async function tableQuery(path, { search = '', filters = {} } = {}) {
   return rows(html);
 }
 
+// 👛 all customers' wallet money: users sorted by Balance (biggest first), page by page until balances reach 0
+export async function walletTotal({ maxPages = 80 } = {}) {
+  const page = await get(`${PANEL}/users`);
+  const comp = components(page.html).find((c) => /\.pages\.list-/.test(c.name));
+  if (!comp) throw new Error('ইউজার তালিকা পাওয়া যায়নি');
+  let snap = comp.snapshot;
+  const num = (v) => Number(String(v || '').replace(/[^\d.-]/g, '')) || 0;
+  let total = 0, people = 0, pages = 0, last = Infinity, sorted = true, top = [];
+  for (let p = 1; p <= maxPages; p++) {
+    const updates = p === 1 ? { tableSortColumn: 'balance', tableSortDirection: 'desc', tableRecordsPerPage: 100 } : { 'paginators.page': p };
+    const { json, res } = await livewireCall(page.html, { ...comp, snapshot: snap }, updates, []);
+    const html = json?.components?.[0]?.effects?.html;
+    if (res.status >= 400 || !html) throw new Error(`ইউজার তালিকা পড়া যায়নি (HTTP ${res.status})`);
+    snap = json.components[0].snapshot;
+    pages++;
+    const list = rows(html);
+    if (!list.length) break;
+    let anyPositive = false;
+    for (const u of list) {
+      const b = num(u.Balance);
+      if (b > last + 0.001) sorted = false;
+      last = b;
+      if (b > 0) { total += b; people++; anyPositive = true; if (top.length < 5) top.push({ name: u.Name, pin: u['Support pin'], b }); }
+    }
+    if (!sorted) throw new Error('Balance অনুযায়ী সাজানো যায়নি — তাই গোনা বন্ধ রাখলাম');
+    if (!anyPositive || list.length < 100) break;
+  }
+  return { total: Math.round(total * 100) / 100, people, pages, top };
+}
+
 // Wallet transactions that mention an order (e.g. "Order ID: 59296" refund)
 export async function transactionsForOrder(id) {
   const sid = String(id).replace(/\D/g, '');

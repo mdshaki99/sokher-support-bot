@@ -2537,6 +2537,14 @@ async function onTelegramUpdate(u) {
           return tg.sendMessage(`🗑 মুছে দিলাম: ${tkn(x.a)} টাকা · ${OUT_WHY[x.why] || ''}${x.note ? ` · ${tg.esc(x.note)}` : ''}`, { chatId: chat, buttons: [[{ text: '💵 হিসাব দেখুন', callback_data: `hs:${ref}` }]] });
         }
       }
+      if (kind === 'hw') {
+        if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+        await tg.answerCallback(q.id, '👛 গুনছি… এক-দুই মিনিট লাগতে পারে');
+        const w = await walletCount().catch((e) => ({ err: e.message }));
+        if (w.err) return tg.sendMessage(`👛 ⚠️ ${tg.esc(w.err)}`, { chatId: q.message.chat.id });
+        const r = await ledgerReport(ref);
+        return tg.sendMessage(`👛 <b>এখন সব কাস্টমারের ওয়ালেটে: ${tkn(w.total)} টাকা</b> (${w.people} জন · ${w.pages} পাতা)\nসবচেয়ে বেশি: ${w.top.map((x) => `${tg.esc(x.name || '')} ${tkn(x.b)}`).join(' · ')}\n\n${r.text}`, { chatId: q.message.chat.id, buttons: r.buttons });
+      }
       if (kind === 'he') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id, 'EPS থেকে আবার পড়ছি…');
@@ -4285,6 +4293,7 @@ async function ledgerReport(day) {
     if (bonus) lines.push(`🔙 EPS টাকা ব্যাংক থেকে সাপ্লায়ারকে → ${EPS_BANK_BONUS}% ফেরত: <b>+${tkn(bonus)}</b>`);
     lines.push(`🧮 এসেছে − গেছে${bonus ? ' + ফেরত' : ''} = <b>${tkn(total - outTotal + bonus)}</b> টাকা`);
   }
+  lines.push(...walletLines(day));
   const devs = Object.entries(dev);
   if (devs.length > 1 || (devs[0] && devs[0][0] !== '—')) {
     lines.push('', `${PE.phone()} <b>কোন ফোনে কত</b>`);
@@ -4292,7 +4301,7 @@ async function ledgerReport(day) {
   }
   if (ep.err) lines.push('', `<i>${PE.warn()} EPS যোগ হয়নি, তাই মোট থেকে EPS বাদ আছে।</i>`);
   if (since && dhakaDay(since) === day) lines.push('', `<i>${PE.warn()} হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
-  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], [{ text: '🔍 EPS-এর হিসাব যাচাই', callback_data: `he:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), [...Object.keys(by), ...(ep.n ? ['eps'] : [])].map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], [{ text: '🔍 EPS-এর হিসাব যাচাই', callback_data: `he:${day}` }, { text: '👛 ওয়ালেট এখন গুনুন', callback_data: `hw:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), [...Object.keys(by), ...(ep.n ? ['eps'] : [])].map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
   return { text: lines.join('\n'), buttons: btn };
 }
 // ➖ money paid out (supplier, send money, cash-out…) — the owner writes it with buttons
@@ -4307,6 +4316,41 @@ function outAdd(day, x) {
   store.save();
 }
 const outBonus = () => 0; // the 1.2% is already counted on the EPS income
+
+// 👛 customers' wallet money: counted at midnight (start of each day) and on demand
+let walletBusy = null;
+async function walletCount() {
+  if (walletBusy) return walletBusy;
+  walletBusy = (async () => {
+    const r = await site.walletTotal();
+    const meta = store.meta(); meta.walletNow = { ...r, at: Date.now() }; store.save();
+    return meta.walletNow;
+  })().finally(() => { walletBusy = null; });
+  return walletBusy;
+}
+setInterval(async () => {
+  const meta = store.meta();
+  const now = new Date(Date.now() + 6 * 3600e3);
+  if (now.getUTCHours() !== 0 || now.getUTCMinutes() > 30) return;
+  const d = dhakaDay();
+  meta.walletSnap ||= {};
+  if (meta.walletSnap[d] || !site.configured() || walletBusy) return;
+  try { const r = await walletCount(); meta.walletSnap[d] = { total: r.total, people: r.people, at: r.at }; for (const k of Object.keys(meta.walletSnap)) if (k < dhakaDay(Date.now() - 400 * 864e5)) delete meta.walletSnap[k]; store.save(); }
+  catch (e) { console.error('[wallet snap]', e.message); }
+}, 60 * 1000).unref?.();
+function walletLines(day) {
+  const meta = store.meta();
+  const start = meta.walletSnap?.[day];
+  const nextDay = dhakaDay(Date.parse(`${day}T12:00:00+06:00`) + 864e5);
+  const end = meta.walletSnap?.[nextDay] || (day === dhakaDay() ? meta.walletNow : null);
+  const out = ['', `👛 <b>কাস্টমারদের ওয়ালেট (ওয়েবসাইট)</b>`];
+  out.push(start ? `দিনের শুরুতে: <b>${tkn(start.total)}</b> টাকা (${start.people} জন)` : 'দিনের শুরুতে: <i>গোনা হয়নি (রাত ১২টায় নিজে গুনবে)</i>');
+  if (end) {
+    out.push(`${meta.walletSnap?.[nextDay] ? 'দিনের শেষে' : `এখন (${fmtTime(end.at)})`}: <b>${tkn(end.total)}</b> টাকা (${end.people} জন)`);
+    if (start) { const ch = end.total - start.total; out.push(`${ch >= 0 ? '⬆️ বেড়েছে' : '⬇️ কমেছে'} ${tkn(Math.abs(ch))} টাকা — ${ch >= 0 ? 'কাস্টমার জমা রেখেছে, এখনো কেনেনি' : 'আগের জমা টাকা দিয়ে কিনেছে'}`); }
+  }
+  return out;
+}
 
 // 🌙 every night 00:05 → yesterday's report, by itself
 setInterval(() => {
