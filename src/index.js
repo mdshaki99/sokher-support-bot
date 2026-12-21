@@ -2512,6 +2512,31 @@ async function onTelegramUpdate(u) {
       const d = postDrafts.get(ref);
       if (!d) return tg.answerCallback(q.id, 'পুরনো খসড়া — আবার 📢 চাপুন', true);
       const lock = (t) => tg.call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: t, callback_data: 'noop' }]] } }).catch(() => {});
+      if (['lo', 'ls', 'lp', 'lz', 'lx'].includes(kind)) {
+        if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+        await tg.answerCallback(q.id);
+        const chat = q.message.chat.id;
+        const row = (o, f) => Object.entries(o).map(([k, v]) => ({ text: v, callback_data: f(k) }));
+        const pairs = (a) => a.reduce((r, x, i) => (i % 2 ? r[r.length - 1].push(x) : r.push([x]), r), []);
+        if (kind === 'lo') return tg.sendMessage('➖ <b>কোথা থেকে টাকা দিলেন?</b>', { chatId: chat, buttons: pairs(row(OUT_SRC, (k) => `ls:${k}`)) });
+        if (kind === 'ls') return tg.sendMessage(`➖ ${OUT_SRC[ref]} থেকে · <b>কী জন্য?</b>`, { chatId: chat, buttons: pairs(row(OUT_WHY, (k) => `lp:${ref}:${k}`)) });
+        if (kind === 'lp') {
+          adminState.set(chat, { step: 'ledger_out', src: ref, why: action, at: Date.now() });
+          return tg.sendMessage(`➖ ${OUT_SRC[ref]} · ${OUT_WHY[action]}\n\n✏️ <b>টাকার অঙ্ক আর ছোট নোট লিখে পাঠান</b>\nযেমন: <code>50000 রাকিব ভাই ডায়মন্ড</code>`, { chatId: chat, keyboard: cancelKeyboard });
+        }
+        if (kind === 'lz') {
+          const list = outList(ref);
+          if (!list.length) return tg.sendMessage('কিছু লেখা নেই', { chatId: chat });
+          return tg.sendMessage(`🗑 <b>${ref}</b> — কোনটা মুছবেন?`, { chatId: chat, buttons: list.slice(-12).map((x) => [{ text: `🗑 ${tkn(x.a)} · ${(OUT_WHY[x.why] || '').split(' ').pop()} · ${(x.note || '').slice(0, 18)}`, callback_data: `lx:${ref}:${x.id}` }]) });
+        }
+        if (kind === 'lx') {
+          const meta = store.meta(); const list = meta.ledgerOut?.[ref] || [];
+          const i = list.findIndex((x) => x.id === action);
+          if (i < 0) return tg.sendMessage('আগেই মুছে গেছে', { chatId: chat });
+          const [x] = list.splice(i, 1); store.save();
+          return tg.sendMessage(`🗑 মুছে দিলাম: ${tkn(x.a)} টাকা · ${OUT_WHY[x.why] || ''}${x.note ? ` · ${tg.esc(x.note)}` : ''}`, { chatId: chat, buttons: [[{ text: '💵 হিসাব দেখুন', callback_data: `hs:${ref}` }]] });
+        }
+      }
       if (kind === 'hs' || kind === 'hd') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
         await tg.answerCallback(q.id);
@@ -3137,6 +3162,17 @@ ${fmt.LINE}
       await tg.sendMessage('👇', { keyboard: menuKeyboard }).catch(() => {});
       if (st.step === 'post_wish') { const d = postDrafts.get(st.id); if (!d) return tg.sendMessage('পুরনো খসড়া — আবার 📢 চাপুন।'); return makePost(msg.chat.id, d.text, text, st.id); }
       return makePost(msg.chat.id, text);
+    }
+    if (st.step === 'ledger_out') {
+      const mm = text.trim().replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d)).match(/^([\d,]+(?:\.\d+)?)\s*(?:টাকা|tk|taka)?\s*([\s\S]*)$/i);
+      const amt = mm ? Number(mm[1].replace(/,/g, '')) : 0;
+      if (!amt) return tg.sendMessage('⚠️ আগে টাকার অঙ্ক লিখুন, তারপর নোট। যেমন: <code>50000 রাকিব ভাই</code>', { keyboard: cancelKeyboard });
+      adminState.delete(msg.chat.id);
+      const day = dhakaDay();
+      const x = { src: st.src, why: st.why, a: amt, note: (mm[2] || '').trim().slice(0, 80) };
+      outAdd(day, x);
+      const b = outBonus(x);
+      return tg.sendMessage(`✅ <b>লিখে রাখলাম</b>\n➖ ${tkn(amt)} টাকা · ${OUT_WHY[x.why]} · ${OUT_SRC[x.src]}${x.note ? `\n📝 ${tg.esc(x.note)}` : ''}${b ? `\n🔙 EPS ফেরত ${EPS_BANK_BONUS}%: +${tkn(b)} টাকা` : ''}`, { keyboard: menuKeyboard, buttons: [[{ text: '💵 আজকের হিসাব', callback_data: `hs:${day}` }, { text: '➖ আরেকটা লিখুন', callback_data: `lo:${day}` }]] });
     }
     if (st.step === 'edit_ticket') {
       adminState.delete(msg.chat.id);
@@ -4203,15 +4239,37 @@ function ledgerReport(day) {
   }
   lines.push(`${PE.eps()} EPS — <i>পরের ধাপে যোগ হবে</i>`);
   lines.push('━━━━━━━━━━', `${PE.bag()} <b>মোট — ${list.length}টি · ${tkn(total)} টাকা</b>`);
+  const outs = outList(day);
+  if (outs.length) {
+    const outTotal = outs.reduce((a, x) => a + x.a, 0);
+    const bonus = outs.reduce((a, x) => a + outBonus(x), 0);
+    lines.push('', `➖ <b>পেমেন্ট / খরচ — ${outs.length}টি · ${tkn(outTotal)} টাকা</b>`);
+    for (const x of outs) lines.push(`${new Date(x.t + 6 * 3600e3).toISOString().slice(11, 16)} · ${OUT_WHY[x.why] || x.why} · ${OUT_SRC[x.src] || x.src} · <b>${tkn(x.a)}</b>${x.note ? ` · ${tg.esc(x.note)}` : ''}${outBonus(x) ? ` · 🔙 +${tkn(outBonus(x))}` : ''}`);
+    if (bonus) lines.push(`🔙 EPS টাকা ব্যাংক থেকে সাপ্লায়ারকে → ${EPS_BANK_BONUS}% ফেরত: <b>+${tkn(bonus)}</b>`);
+    lines.push(`🧮 এসেছে − গেছে${bonus ? ' + ফেরত' : ''} = <b>${tkn(total - outTotal + bonus)}</b> টাকা`);
+  }
   const devs = Object.entries(dev);
   if (devs.length > 1 || (devs[0] && devs[0][0] !== '—')) {
     lines.push('', `${PE.phone()} <b>কোন ফোনে কত</b>`);
     for (const [d, v] of devs) lines.push(`${tg.esc(d)} — ${Object.entries(v).map(([m, a]) => `${(LEDGER_PLAIN[m] || m).split(' ').pop()} ${tkn(a)}`).join(' · ')}`);
   }
   if (since && dhakaDay(since) === day) lines.push('', `<i>${PE.warn()} হিসাব রাখা শুরু হয়েছে ${fmtTime(since)} থেকে — আজকের এর আগের টাকা এতে নেই।</i>`);
-  const btn = [Object.keys(by).map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
+  const btn = [[{ text: '➖ পেমেন্ট / খরচ লিখুন', callback_data: `lo:${day}` }], ...(outList(day).length ? [[{ text: '🗑 ভুল লেখা মুছুন', callback_data: `lz:${day}` }]] : []), Object.keys(by).map((m) => ({ text: `${(LEDGER_PLAIN[m] || m).split(' ')[0]} তালিকা`, callback_data: `hd:${day}:${m}` })).slice(0, 4), [{ text: '◀️ আগের দিন', callback_data: `hs:${dhakaDay(Date.parse(day) - 864e5 + 12 * 3600e3)}` }, { text: '🔄 আজ', callback_data: `hs:${dhakaDay()}` }]].filter((r) => r.length);
   return { text: lines.join('\n'), buttons: btn };
 }
+// ➖ money paid out (supplier, send money, cash-out…) — the owner writes it with buttons
+const OUT_SRC = { bkash: '🩷 বিকাশ', nagad: '🧡 নগদ', rocket: '🚀 রকেট', bank: '🏦 ব্যাংক', cash: '💵 ক্যাশ' };
+const OUT_WHY = { sup: '💎 সাপ্লায়ার', send: '📤 সেন্ড মানি', cashout: '🏧 ক্যাশআউট', other: '📝 অন্যান্য' };
+const EPS_BANK_BONUS = Number(process.env.EPS_BANK_BONUS || 1.2); // % extra when the supplier is paid from the bank (EPS money)
+function outList(day) { return store.meta().ledgerOut?.[day] || []; }
+function outAdd(day, x) {
+  const meta = store.meta(); meta.ledgerOut ||= {};
+  (meta.ledgerOut[day] ||= []).push({ id: Math.random().toString(36).slice(2, 8), t: Date.now(), ...x });
+  for (const d of Object.keys(meta.ledgerOut)) if (d < dhakaDay(Date.now() - 400 * 864e5)) delete meta.ledgerOut[d];
+  store.save();
+}
+const outBonus = (x) => (x.src === 'bank' && x.why === 'sup' ? Math.round(x.a * EPS_BANK_BONUS) / 100 : 0);
+
 // 🌙 every night 00:05 → yesterday's report, by itself
 setInterval(() => {
   const meta = store.meta();
