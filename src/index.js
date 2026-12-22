@@ -2557,8 +2557,8 @@ async function onTelegramUpdate(u) {
       }
       if (kind === 'hs' || kind === 'hd') {
         if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
-        await tg.answerCallback(q.id);
-        if (kind === 'hs') { const r = await ledgerReport(ref); return tg.editMessage(q.message.message_id, r.text, r.buttons, q.message.chat.id).catch(() => tg.sendMessage(r.text, { buttons: r.buttons, chatId: q.message.chat.id })); }
+        await tg.answerCallback(q.id, kind === 'hs' ? `🔄 ${ref}-এর হিসাব আনছি…` : '📋 তালিকা আনছি…');
+        if (kind === 'hs') { const r = await ledgerReport(ref); return tg.sendMessage(r.text, { buttons: r.buttons, chatId: q.message.chat.id }); }
         const [day, m] = [ref, action];
         const list = m === 'eps' ? (store.meta().epsDay?.[day]?.list || []) : (store.meta().ledger?.[day] || []).filter((x) => x.m === m);
         const rows = list.map((x) => `${new Date(x.t + 6 * 3600e3).toISOString().slice(11, 16)} · <code>${tg.esc(x.k)}</code> · ${tkn(x.a)}${x.p ? ` · ${tg.esc(x.p)}` : ''}`);

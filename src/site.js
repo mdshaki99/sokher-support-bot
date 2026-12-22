@@ -314,9 +314,19 @@ export async function walletTotal({ maxPages = 80 } = {}) {
     pages++;
     const list = rows(html);
     if (!list.length) break;
+    // Balance is an editable box: its number sits in the cell's HTML (state: '70.00' / value="70.00"), not in the text
+    const table = html.match(/<table[\s\S]*?<\/table>/i)?.[0] || '';
+    const heads = (table.match(/<thead[\s\S]*?<\/thead>/i)?.[0].match(/<th[\s\S]*?<\/th>/gi) || []).map(strip);
+    const bi = heads.findIndex((h) => /^balance$/i.test(h));
+    const rawRows = table.match(/<tbody[\s\S]*?<\/tbody>/i)?.[0].match(/<tr[\s\S]*?<\/tr>/gi) || [];
+    const balOf = (i) => {
+      const td = (rawRows[i]?.match(/<td[\s\S]*?<\/td>/gi) || [])[bi] || '';
+      const v = ent(td).match(/state\s*:\s*['"]([\d.,-]+)['"]/)?.[1] || ent(td).match(/value=["']([\d.,-]+)["']/)?.[1] || strip(td);
+      return num(v);
+    };
     let anyPositive = false;
-    for (const u of list) {
-      const b = num(u.Balance);
+    for (const [i, u] of list.entries()) {
+      const b = bi >= 0 ? balOf(i) : num(u.Balance);
       if (b > last + 0.001) sorted = false;
       last = b;
       if (b > 0) { total += b; people++; anyPositive = true; if (top.length < 5) top.push({ name: u.Name, pin: u['Support pin'], b }); }

@@ -624,7 +624,11 @@ export async function transactionsBetween(fromMs, toMs) {
   const d = { pages: 0, rows: 0, statuses: {}, outside: 0, noDate: 0, keys: '' };
   for (let page = 1; page <= 60; page++) {
     const r = await partnerSearchOnce('', { from: loc(fromMs - 3600e3), to: loc(toMs + 3600e3), page, size: 50, raw: true, timeoutMs: 30000 });
-    if (!r || r.status >= 400) throw new Error(`EPS উত্তর দেয়নি (${r?.status || '?'})`);
+    if (!r || !Array.isArray(r.rows)) {
+      const why = r?.authError ? 'EPS লগইন কাজ করছে না (401) — 🔐 নতুন ক্যাপচা দিয়ে লগইন করুন' : r?.notFoundPath ? 'EPS-এর লেনদেনের ঠিকানা বদলেছে' : r?.noField ? 'EPS-এর সার্চ ফর্ম বদলেছে' : 'EPS তালিকা দেয়নি';
+      throw Object.assign(new Error(why), { needLogin: !!r?.authError });
+    }
+    if (r.status >= 400) throw new Error(`EPS উত্তর দেয়নি (${r.status})`);
     d.pages++;
     if (!r.rows.length) break;
     if (!d.keys) d.keys = Object.keys(r.rows[0] || {}).join(',');
