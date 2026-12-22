@@ -4364,15 +4364,16 @@ setInterval(async () => {
   if (now.getUTCHours() !== 0 || now.getUTCMinutes() > 30) return;
   const d = dhakaDay();
   meta.walletSnap ||= {};
-  if (meta.walletSnap[d] || !site.configured() || walletBusy) return;
+  if (meta.walletSnap[d]?.people > 0 || !site.configured() || walletBusy) return;
   try { const r = await walletCount(); meta.walletSnap[d] = { total: r.total, people: r.people, at: r.at }; for (const k of Object.keys(meta.walletSnap)) if (k < dhakaDay(Date.now() - 400 * 864e5)) delete meta.walletSnap[k]; store.save(); }
   catch (e) { console.error('[wallet snap]', e.message); }
 }, 60 * 1000).unref?.();
 function walletLines(day) {
   const meta = store.meta();
-  const start = meta.walletSnap?.[day];
+  const ok0 = (w) => (w && w.people > 0 ? w : null); // 0 people = an old wrong count
+  const start = ok0(meta.walletSnap?.[day]);
   const nextDay = dhakaDay(Date.parse(`${day}T12:00:00+06:00`) + 864e5);
-  const end = meta.walletSnap?.[nextDay] || (day === dhakaDay() ? meta.walletNow : null);
+  const end = ok0(meta.walletSnap?.[nextDay]) || (day === dhakaDay() ? ok0(meta.walletNow) : null);
   const out = ['', `👛 <b>কাস্টমারদের ওয়ালেট (ওয়েবসাইট)</b>`];
   out.push(start ? `দিনের শুরুতে: <b>${tkn(start.total)}</b> টাকা (${start.people} জন)` : 'দিনের শুরুতে: <i>গোনা হয়নি (রাত ১২টায় নিজে গুনবে)</i>');
   if (end) {
