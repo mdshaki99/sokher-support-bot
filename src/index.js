@@ -4170,7 +4170,16 @@ setInterval(async () => {
     epsAskLogin('EPS-এর লগইন চুপচাপ শেষ হয়ে গেছে');
   }
 }, 10 * MIN);
-eps.whenLoggedIn((sess) => { epsDeadSince = 0; store.meta().epsSession = sess; store.save(); });
+eps.whenLoggedIn((sess) => {
+  epsDeadSince = 0; store.meta().epsSession = sess; store.save();
+  const missing = [...(store.meta().epsMissing || [])].filter((d) => d < dhakaDay());
+  if (missing.length) setTimeout(async () => {
+    for (const d of missing) {
+      const r = await ledgerReport(d).catch(() => null);
+      if (r) await tg.sendMessage(`🔄 <b>EPS লগইনের পর পুরো হিসাব</b>\n\n${r.text}`, { buttons: r.buttons }).catch(() => {});
+    }
+  }, 5000);
+});
 eps.whenSessionLost(() => {
   store.meta().epsSession = null; store.save();
   tg.sendMessage('🔐 <b>EPS-এর লগইন শেষ হয়ে গেছে</b>\nEPS-এ পেমেন্ট চেক করতে আবার লগইন লাগবে — নিচের বাটন চাপুন।', { buttons: [[{ text: '🔐 EPS লগইন', callback_data: 'el:-', style: 'primary' }]] }).catch(() => {});
@@ -4291,6 +4300,7 @@ async function epsDay(day) {
 }
 async function ledgerReport(day) {
   const ep = await epsDay(day);
+  { const m = store.meta(); m.epsMissing ||= []; if (ep.err) { if (!m.epsMissing.includes(day)) m.epsMissing.push(day); } else m.epsMissing = m.epsMissing.filter((d) => d !== day); m.epsMissing = m.epsMissing.slice(-7); store.save(); }
   const list = store.meta().ledger?.[day] || [];
   const by = {}; const dev = {};
   for (const x of list) { (by[x.m] ||= { n: 0, a: 0 }); by[x.m].n++; by[x.m].a += x.a; const dk = x.d || '—'; (dev[dk] ||= {}); dev[dk][x.m] = (dev[dk][x.m] || 0) + x.a; }
