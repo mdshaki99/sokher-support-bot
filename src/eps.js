@@ -688,12 +688,13 @@ async function partnerSearchOnce(trx, { recentDays = 0, field = 'partnerTransact
   if (hashData != null) hc.list.unshift({ label: `app: ${rec.hashArg || 'default'}`, data: String(hashData), value: hmac(api.js || '', hashData, defaultHashKey(api.js || '')) });
   let hi = 0;
   api.searchHash = api.searchHash ?? null; // remember which one worked
-  const hashNow = () => api.searchHash || hc.list[hi]?.value || api.hash || '';
+  // the remembered hash was made for page 1 → other pages need their own (the app hashes the page number)
+  const hashNow = () => (PAGE !== 1 && hashData != null && hi === 0 ? hc.list[0].value : api.searchHash || hc.list[hi]?.value || api.hash || '');
   // Read-only search: fix field types / try the next x-hash candidate on EPS errors
   for (let i = 0; i < 14; i++) {
     r = await jsonReq(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-hash': hashNow() }, timeoutMs });
     if (r.status === 401 && /invalid hash/i.test(r.text) && !api.searchHash && hi < hc.list.length - 1) { hi++; continue; }
-    if (r.status < 400 && !api.searchHash && hc.list[hi]) api.searchHash = /body|partner/.test(hc.list[hi].label) ? null : hc.list[hi].value;
+    if (r.status < 400 && !api.searchHash && PAGE === 1 && hc.list[hi]) api.searchHash = /body|partner/.test(hc.list[hi].label) ? null : hc.list[hi].value;
     if (r.status !== 400 || !r.json?.errors) break;
     let fixed = false;
     for (const [path, msgs] of Object.entries(r.json.errors)) {
