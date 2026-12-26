@@ -420,7 +420,7 @@ async function smsDataList(html, trx) {
   const tabs = [...html.matchAll(/<[^>]*data-type=["']([^"']*)["'][^>]*>([\s\S]{0,80}?)</gi)].map((m) => [m[1], strip(m[2])]);
   const allTab = tabs.find(([, t]) => /^all$/i.test(t))?.[0];
   // All first, then every other tab (Used / Approved / Awaiting) — a TrxID is "missing" only if no tab has it
-  const tabValues = [...new Set([allTab, 'all', '', 'All', ...tabs.map(([v]) => v)].filter((v) => v !== undefined))];
+  const tabValues = [...new Set([allTab, ...tabs.map(([v]) => v), ...(allTab === undefined ? ['all', ''] : [])].filter((v) => v !== undefined))].slice(0, 5);
   const before = recipe;
   let info = `ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}`, anyOk = false, keep = null;
   for (const tab of tabValues) {
@@ -478,12 +478,6 @@ async function searchViaRoot(trx) {
     }
     variants.push({ [k]: trx });
   }
-  for (const v of variants.slice(0, 30)) {
-    const r = await loadRoot(rootName, v).catch(() => null);
-    if (!r || r.status >= 400) continue;
-    const m = extractMatch(r.html, trx);
-    if (m) return { ...m, url: `${BASE}/admin/${rootName.replace(/^\/?(admin\/)?/, '')}?${new URLSearchParams(v)}` };
-  }
   // The Search button calls load_data_list(1): read that function and call its AJAX the same way
   const fnAt = base.html.search(/function\s+load_data_list\s*\(/);
   const fn = fnAt >= 0 ? base.html.slice(fnAt, fnAt + 3000) : '';
@@ -491,6 +485,12 @@ async function searchViaRoot(trx) {
     const exact = await smsDataList(base.html, trx).catch((e) => ({ err: e.message }));
     if (exact?.match) return { ...exact.match, url: BASE + '/admin/sms-data' };
     if (exact?.answered) return { notFound: true, answered: true, note: exact.info };
+  }
+  for (const v of variants.slice(0, 30)) {
+    const r = await loadRoot(rootName, v).catch(() => null);
+    if (!r || r.status >= 400) continue;
+    const m = extractMatch(r.html, trx);
+    if (m) return { ...m, url: `${BASE}/admin/${rootName.replace(/^\/?(admin\/)?/, '')}?${new URLSearchParams(v)}` };
   }
   if (fn) {
     const r2 = await callDataList(fn, base.html, trx).catch((e) => ({ err: e.message }));
@@ -637,7 +637,7 @@ export function lookup(trxRaw) {
   // one at a time: Paymently changes its csrf token after every request
   const run = queue.then(() => Promise.race([
     lookupNow(trxRaw),
-    new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'Paymently ৪০ সেকেন্ডে উত্তর দেয়নি' }), 40000).unref()),
+    new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'Paymently ৬০ সেকেন্ডে উত্তর দেয়নি' }), 60000).unref()),
   ]));
   queue = run.catch(() => {});
   return run;
