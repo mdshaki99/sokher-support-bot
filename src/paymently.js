@@ -421,7 +421,7 @@ async function smsDataList(html, trx) {
   const allTab = tabs.find(([, t]) => /^all$/i.test(t))?.[0];
   // All first, then every other tab (Used / Approved / Awaiting) — a TrxID is "missing" only if no tab has it
   const tabValues = [...new Set([allTab, 'all', '', 'All', ...tabs.map(([v]) => v)].filter((v) => v !== undefined))];
-  let info = '', anyOk = false, keep = null;
+  let info = `ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}`, anyOk = false, keep = null;
   for (const tab of tabValues) {
     recipe = {
       url: BASE + '/admin/dashboard', type: 'POST', headers: [],
@@ -429,7 +429,7 @@ async function smsDataList(html, trx) {
         ['page', '1'], ['filter_status', ''], ['filter_start', ''], ['filter_end', ''], ['show_unfiltered', '0']],
     };
     const r = await viaRecipe(trx);
-    info = `tabType="${tab}" (ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}) → ${r.raw}`;
+    info += `\ntabType="${tab}" → ${r.ok ? `ok, ${r.count} সারি` : 'not ok'}${r.found ? ' ✅' : ''} · ${r.raw.slice(0, 120)}`;
     if (r.found) return { match: r.m };
     if (r.ok) { anyOk = true; if (!keep || tab === allTab) keep = recipe; }
   }
@@ -615,6 +615,21 @@ const MARK_TEXT = {
  *  { ok:false, error }
  */
 let queue = Promise.resolve();
+// 🔍 owner's check: every step of a lookup, written out
+export async function explain(trxRaw) {
+  const trx = String(trxRaw || '').trim();
+  const out = [];
+  await ensureLogin();
+  if (recipe) { const fr = await viaRecipe(trx).catch((e) => ({ raw: e.message })); out.push(`মনে রাখা উপায় → ${fr.found ? '✅ পেয়েছি' : `নেই (ok=${fr.ok}, ${fr.count} সারি)`} · ${String(fr.raw || '').slice(0, 150)}`); }
+  else out.push('মনে রাখা উপায়: নেই');
+  const saved = recipe;
+  const v = await searchViaRoot(trx).catch((e) => ({ notFound: true, note: e.message }));
+  out.push(`সব ট্যাবে খোঁজা → ${v.notFound ? `নেই${v.answered ? ' (Paymently উত্তর দিয়েছে)' : ''}` : `✅ পেয়েছি: ${(v.cells || []).join(' | ').slice(0, 200)}`}`);
+  if (v.note) out.push(String(v.note).slice(0, 1200));
+  if (!recipe) recipe = saved;
+  return out.join('\n');
+}
+
 export function lookup(trxRaw) {
   // one at a time: Paymently changes its csrf token after every request
   const run = queue.then(() => Promise.race([

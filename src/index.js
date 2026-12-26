@@ -3657,6 +3657,12 @@ ${fmt.LINE}
     if (!orderM[1]) { adminState.set(msg.chat.id, { step: 'order', at: Date.now() }); return tg.sendMessage('📦 অর্ডার আইডি লিখুন', { keyboard: cancelKeyboard }); }
     return orderView(orderM[1]);
   }
+  const pmc = text.match(/^\/pmcheck\s+(\S+)/);
+  if (pmc) {
+    const w = await tg.sendMessage(`🔍 Paymently-তে <code>${tg.esc(pmc[1])}</code> খুঁজছি…`);
+    const r = await paymently.explain(pmc[1]).catch((e) => `⚠️ ${e.message}`);
+    return tg.editMessage(w.message_id, `🔍 <b>Paymently · ${tg.esc(pmc[1])}</b>\n<pre>${tg.esc(String(r).replace(/[a-f0-9]{24,}/gi, '•••').slice(0, 3500))}</pre>`).catch(() => {});
+  }
   if (/^\/epsdash\b/.test(text)) {
     const r = await eps.dashboardToday().catch((e) => ({ err: e.message }));
     return tg.sendMessage(`📊 <b>EPS ড্যাশবোর্ড</b>\n${r?.err ? `⚠️ ${tg.esc(r.err)}` : r ? `আজ: ${r.count ?? '?'}টি · ${r.amount ?? '?'} টাকা` : '❌ পড়া যায়নি'}\n<pre>${tg.esc(String(eps.dashDiag || '').slice(0, 3000))}</pre>`);
