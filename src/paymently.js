@@ -419,8 +419,9 @@ async function smsDataList(html, trx) {
   // the "All" tab's data-type
   const tabs = [...html.matchAll(/<[^>]*data-type=["']([^"']*)["'][^>]*>([\s\S]{0,80}?)</gi)].map((m) => [m[1], strip(m[2])]);
   const allTab = tabs.find(([, t]) => /^all$/i.test(t))?.[0];
-  const tabValues = [...new Set([allTab, 'all', '', 'All'].filter((v) => v !== undefined))];
-  let info = '';
+  // All first, then every other tab (Used / Approved / Awaiting) — a TrxID is "missing" only if no tab has it
+  const tabValues = [...new Set([allTab, 'all', '', 'All', ...tabs.map(([v]) => v)].filter((v) => v !== undefined))];
+  let info = '', anyOk = false, keep = null;
   for (const tab of tabValues) {
     recipe = {
       url: BASE + '/admin/dashboard', type: 'POST', headers: [],
@@ -430,10 +431,10 @@ async function smsDataList(html, trx) {
     const r = await viaRecipe(trx);
     info = `tabType="${tab}" (ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}) → ${r.raw}`;
     if (r.found) return { match: r.m };
-    if (r.ok && (tab === allTab || r.count > 0)) return { answered: true, info }; // valid answer from the All tab → TrxID really isn't there
+    if (r.ok) { anyOk = true; if (!keep || tab === allTab) keep = recipe; }
   }
-  recipe = null;
-  return { info };
+  recipe = keep;
+  return anyOk ? { answered: true, info } : { info };
 }
 
 async function viaRecipe(trx) {
@@ -645,13 +646,14 @@ async function lookupNow(trxRaw) {
       if (recipe) {
         const fr = await viaRecipe(trx);
         if (fr?.found) return { ok: true, found: true, url: fr.url, headers: fr.m.headers, cells: fr.m.cells, mark: guessStatus(fr.m.cells.join(' ')) };
-        if (fr?.ok) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+        // a real search for a missing TrxID gives 0 rows; rows that don't match = the request didn't search → check another way
+        if (fr?.ok && fr.count === 0) return { ok: true, found: false, tried: ['Stored Data (All)'] };
       }
       const tried = [];
       const ajaxNotes = [];
       const viaRoot = await searchViaRoot(trx).catch((e) => ({ notFound: true, note: e.message }));
       if (!viaRoot.notFound) return { ok: true, found: true, url: viaRoot.url, headers: viaRoot.headers, cells: viaRoot.cells, mark: guessStatus(viaRoot.cells.join(' ')) };
-      if (recipe || viaRoot.answered) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+      if (viaRoot.answered) return { ok: true, found: false, tried: ['Stored Data (All)'] };
       ajaxNotes.push('▶ root: ' + viaRoot.note);
       // the panel loads pages via POST / — old page guessing only wastes time then
       if (rootName) return { ok: true, found: false, tried: ['sms-data'], diag: ajaxNotes.join('\n') };
