@@ -847,7 +847,9 @@ async function handleParts(waId, parts) {
 
   // 💸 Save messages: "ok", "thanks", "👍"… need no answer
   const ACK = /^(ok+|okay|oky|okk|k|accha|acha|achha|thik ?ache|thik ase|hm+|hmm+|ji|jee|ha|haa|hae|yes|ty|thx|tnx|thanks?|thank ?you|thank u|tq|dhonnobad|dhonnobaad|ধন্যবাদ|ঠিক আছে|আচ্ছা|ওকে|জি|হুম+|হ্যাঁ|হা|[\s\p{Extended_Pictographic}\u200d\ufe0f!.।]+)$/iu;
-  if (!imageIds.length && texts.length && texts.every((t) => ACK.test(t.trim()))) { store.save(); return; }
+  // "thanks vai", "ok bhai 👍", "ধন্যবাদ ভাই" → strip the friendly words/emoji first
+  const ackText = (t) => t.trim().toLowerCase().replace(/[\p{Extended_Pictographic}\u200d\ufe0f!.,।🙏]+/gu, ' ').replace(/\b(vai|bhai|bro|vaiya|bhaiya|sir|apu|boss)\b|ভাই|ভাইয়া|স্যার|আপু/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!imageIds.length && texts.length && texts.every((t) => { const a = ackText(t); return !a || ACK.test(a) || a.split(' ').every((w) => ACK.test(w)); })) { store.save(); return; }
 
   // 💸 just a salam / hi and no open report → a fixed answer, no AI needed
   const GREET = /^(?:as+ala+m+u?\s*[ao]?la[iy]?ku?m|assalamu alaikum|salam|slm|আস্?সালামু? ?আলাইকুম|সালাম|السلام عليكم|hi+|hello|hlw|হাই|হ্যালো)[\s!.।🙏]*$/i;
