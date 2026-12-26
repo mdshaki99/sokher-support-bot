@@ -633,13 +633,16 @@ export async function explain(trxRaw) {
   return out.join('\n');
 }
 
+let lookupsWaiting = 0, pollWaiting = false;
 export function lookup(trxRaw) {
   // one at a time: Paymently changes its csrf token after every request
+  lookupsWaiting++;
   const run = queue.then(() => Promise.race([
     lookupNow(trxRaw),
     new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'Paymently ৬০ সেকেন্ডে উত্তর দেয়নি' }), 60000).unref()),
   ]));
   queue = run.catch(() => {});
+  run.finally(() => { lookupsWaiting--; });
   return run;
 }
 
@@ -1135,6 +1138,9 @@ export function rowFields(texts) {
 export let lastPoll = null;
 let lastLearnTry = 0;
 export async function newest(bootTrx = '') {
+  // the 15-second SMS feed never makes a customer's TrxID check wait: skip this round if a check is waiting/running
+  if (lookupsWaiting > 0 || pollWaiting) return [];
+  pollWaiting = true;
   const run = queue.then(async () => {
     await ensureLogin();
     // the rows come by the page's own list request → learn it once with a term that every row has ("01" of the numbers / dates)
@@ -1152,5 +1158,6 @@ export async function newest(bootTrx = '') {
     return out;
   });
   queue = run.catch(() => {});
+  run.finally(() => { pollWaiting = false; }).catch(() => {});
   return run;
 }
