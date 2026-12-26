@@ -646,8 +646,7 @@ async function lookupNow(trxRaw) {
       if (recipe) {
         const fr = await viaRecipe(trx);
         if (fr?.found) return { ok: true, found: true, url: fr.url, headers: fr.m.headers, cells: fr.m.cells, mark: guessStatus(fr.m.cells.join(' ')) };
-        // a real search for a missing TrxID gives 0 rows; rows that don't match = the request didn't search → check another way
-        if (fr?.ok && fr.count === 0) return { ok: true, found: false, tried: ['Stored Data (All)'] };
+        // not found with the remembered request (it may be one tab only, e.g. Approved) → check every tab below before saying "missing"
       }
       const tried = [];
       const ajaxNotes = [];
