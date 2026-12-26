@@ -1972,7 +1972,11 @@ async function reopenReport(ref, replyTo) {
   if (m?.message_id && open) store.updateTicket(t.ref, { tgMainId: m.message_id });
   const fresh = store.getTicket(t.ref);
   // the suggestion (add money / complete / cancel / retry…) with its buttons
-  if (open && fresh.suggest) {
+  if (open && fresh.trx_id && (paymently.configured() || eps.configured() || site.configured())) {
+    // opening a report = the TrxID's state NOW (Paymently / EPS / website), not the old saved suggestion
+    await tg.sendMessage(`🔄 <b>${fresh.ref}</b> · TrxID <code>${tg.esc(fresh.trx_id)}</code> এখন আবার চেক করছি…`, { replyTo: m?.message_id }).catch(() => {});
+    await autoPaymentlyCheck({ ...fresh }).catch((e) => tg.sendMessage(`⚠️ চেক করা যায়নি: ${tg.esc(e.message)}`, { replyTo: m?.message_id }));
+  } else if (open && fresh.suggest) {
     const sg = fresh.suggest;
     await tg.sendMessage(fmt.card(`💡 <b>সাজেশন · ${fresh.ref}</b>`, [sg.title, sg.why || ''], reportFacts(fresh)), { replyTo: m?.message_id, buttons: suggestButtons(fresh, sg) });
   } else if (open && fresh.trx_id) {
