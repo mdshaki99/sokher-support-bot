@@ -421,6 +421,7 @@ async function smsDataList(html, trx) {
   const allTab = tabs.find(([, t]) => /^all$/i.test(t))?.[0];
   // All first, then every other tab (Used / Approved / Awaiting) — a TrxID is "missing" only if no tab has it
   const tabValues = [...new Set([allTab, 'all', '', 'All', ...tabs.map(([v]) => v)].filter((v) => v !== undefined))];
+  const before = recipe;
   let info = `ট্যাব: ${tabs.map(([v, t]) => `${t}=${v}`).join(', ') || '-'}`, anyOk = false, keep = null;
   for (const tab of tabValues) {
     recipe = {
@@ -433,11 +434,13 @@ async function smsDataList(html, trx) {
     if (r.found) return { match: r.m };
     if (r.ok) { anyOk = true; if (!keep || tab === allTab) keep = recipe; }
   }
-  recipe = keep;
+  recipe = keep || before;
   return anyOk ? { answered: true, info } : { info };
 }
 
+function currentRecipe() { return recipe; }
 async function viaRecipe(trx) {
+  const recipe = currentRecipe(); // a snapshot: another lookup may change it while we wait
   if (!recipe) return null;
   const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? trx : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v])).toString();
   const r = recipe.type === 'GET'
@@ -1057,10 +1060,11 @@ async function rawList(term) {
     }
     throw new Error('Paymently-তে খোঁজার পথ পাওয়া যায়নি');
   }
-  const body = new URLSearchParams(recipe.pairs.map(([k, v]) => [k, v === '{TRX}' ? term : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v === '20' ? '50' : v])).toString();
-  const r = recipe.type === 'GET'
-    ? await http(`${recipe.url}${recipe.url.includes('?') ? '&' : '?'}${body}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    : await http(recipe.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
+  const rec = currentRecipe(); if (!rec) throw new Error('Paymently-র তালিকা পড়ার নিয়ম এখনো শেখা হয়নি');
+  const body = new URLSearchParams(rec.pairs.map(([k, v]) => [k, v === '{TRX}' ? term : v === '{CSRF}' ? (jar.get('csrf_token') || '') : v === '20' ? '50' : v])).toString();
+  const r = rec.type === 'GET'
+    ? await http(`${rec.url}${rec.url.includes('?') ? '&' : '?'}${body}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    : await http(rec.url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Referer: BASE + '/admin/sms-data' } });
   if (looksLikeLogin(r.html)) throw Object.assign(new Error('session'), { relogin: true });
   try { const j = JSON.parse(r.html); for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string' && /csrf/i.test(k)) jar.set('csrf_token', v); } catch {}
   return r.html;
