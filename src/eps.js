@@ -229,11 +229,23 @@ async function appJs(page) {
 async function jsonReq(url, opts = {}) {
   const { timeoutMs = 20000, ...rest } = opts;
   opts = rest;
-  const r = await fetch(url, {
+  // EPS's server sometimes drops the connection ("fetch failed") → try again twice before giving up
+  let r;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetchOnce();
+      break;
+    } catch (e) {
+      const net = /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|UND_ERR/i.test(`${e.message} ${e.cause?.code || ''} ${e.cause?.message || ''}`);
+      if (!net || attempt >= 2) throw net ? new Error(`EPS সার্ভারে পৌঁছানো যায়নি (${e.cause?.code || 'নেটওয়ার্ক'}) — EPS নিজে বন্ধ বা ধীর। একটু পর আবার /eps দিন।`) : e;
+      await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1)));
+    }
+  }
+  async function fetchOnce() { return fetch(url, {
     ...opts,
     headers: { 'User-Agent': UA, Accept: 'application/json, text/plain, */*', Origin: origin(), Referer: origin() + '/', ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(api?.jwt ? { Authorization: `Bearer ${api.jwt}` } : {}), ...(opts.headers || {}) },
     signal: AbortSignal.timeout(timeoutMs),
-  });
+  }); }
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
