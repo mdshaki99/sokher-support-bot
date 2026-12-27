@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --max-http-header-size=262144 src/index.js",
     "test": "node test/flow.test.js && node test/eps.test.js && node test/eps-api.test.js && node test/site.test.js && MODE=site node test/site.test.js && node test/paymently.test.js && MODE=ajax node test/paymently.test.js && MODE=dt node test/paymently.test.js && MODE=author node test/paymently.test.js && MODE=author NO_OLD=1 node test/paymently.test.js && MODE=author NO_OLD=1 LDL=1 node test/paymently.test.js && MODE=author NO_OLD=1 REAL=1 node test/paymently.test.js"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
     "ffmpeg-static": "^5.3.0",
     "mammoth": "^1.13.1",
     "telegram": "^2.26.22",
+    "undici": "^6.29.2",
     "web-push": "^3.6.7"
   }
 }

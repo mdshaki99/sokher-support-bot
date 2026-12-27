@@ -1,3 +1,7 @@
+import { fetch as uFetch, Agent } from 'undici';
+// EPS sends very large response headers (big cookies) → Node's default 16 KB limit breaks with UND_ERR_HEADERS_OVERFLOW
+const bigHeaders = new Agent({ maxHeaderSize: 256 * 1024, connect: { timeout: 20000 } });
+const fetch = (url, opts = {}) => uFetch(url, { ...opts, dispatcher: bigHeaders });
 import crypto from 'node:crypto';
 // EPS merchant panel — the OWNER solves the captcha in Telegram, the bot never solves it itself.
 // Env: EPS_URL (login page), EPS_USERNAME, EPS_PASSWORD. Read-only: only searches Partner Transaction.
