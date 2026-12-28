@@ -114,6 +114,34 @@ async function viaTikwm(url, job) {
   return { file, job, title, height: null, site: d.hdplay ? 'TikTok · HD' : 'TikTok', size };
 }
 
+// 📥 kept 2 days (max 600 MB) so the phone app can save them into "My FV"
+const FV = path.join(os.tmpdir(), 'sokher-fv');
+const FV_CAP = 600 * 1024 * 1024;
+export async function keep(g) {
+  await fsp.mkdir(FV, { recursive: true });
+  const token = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  const dest = path.join(FV, `${token}.mp4`);
+  await fsp.rename(g.file, dest).catch(async () => { await fsp.copyFile(g.file, dest); });
+  // tidy: older than 2 days, or over the cap (oldest first)
+  const all = (await fsp.readdir(FV).catch(() => [])).map((f) => path.join(FV, f));
+  const st = (await Promise.all(all.map(async (f) => ({ f, s: await fsp.stat(f).catch(() => null) })))).filter((x) => x.s).sort((a, b) => b.s.mtimeMs - a.s.mtimeMs);
+  let used = 0;
+  for (const x of st) { used += x.s.size; if (Date.now() - x.s.mtimeMs > 2 * 864e5 || used > FV_CAP) await fsp.rm(x.f, { force: true }).catch(() => {}); }
+  return token;
+}
+export function kept(token) {
+  if (!/^[a-z0-9]{8,30}$/.test(String(token || ''))) return null;
+  const f = path.join(FV, `${token}.mp4`);
+  return fs.existsSync(f) ? f : null;
+}
+// what the video really is: width × height
+export async function size(file) {
+  const ffmpeg = (await import('ffmpeg-static')).default;
+  const r = await run(ffmpeg, ['-hide_banner', '-i', file], { timeoutMs: 30000 });
+  const m = r.err.match(/Video:.*?(\d{3,5})x(\d{3,5})/);
+  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
+
 export const cleanup = (g) => fsp.rm(g.job, { recursive: true, force: true }).catch(() => {});
 
 function explain(err) {

@@ -1510,8 +1510,14 @@ async function grabOne(url, msg) {
   try { g = await grab.grab(url); }
   catch (e) { return edit(`❌ ভিডিও নামানো যায়নি\n${tg.esc(e.message)}\n<i>${tg.esc(url.slice(0, 80))}</i>`); }
   try {
-    const q = g.height ? `${g.height}p` : '';
+    const wh = await grab.size(g.file).catch(() => null);
+    const q = wh ? `${Math.min(wh.w, wh.h)}p (${wh.w}×${wh.h})` : g.height ? `${g.height}p` : '';
     const cap = `🎞 <b>${tg.esc(g.title)}</b>\n${[g.site, q, content.mb(g.size)].filter(Boolean).join(' · ')}`;
+    // 📥 a copy kept for the phone app → one tap saves it into the "My FV" folder
+    const fname = `${String(g.title || 'video').replace(/[\\/:*?"<>|#\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'video'}.mp4`;
+    const keepCopy = async () => { const tmp = `${g.file}.fv`; await fs.promises.copyFile(g.file, tmp); return grab.keep({ file: tmp }); };
+    const token = await keepCopy().catch((e) => { console.error('[fv]', e.message); return null; });
+    const fvBtn = token ? { inline_keyboard: [[{ text: '📥 My FV-তে সেভ', url: `${dashboardUrl().replace('/admin?', `/admin/fv/${token}?`)}&n=${encodeURIComponent(fname)}` }]] } : null;
     await edit(`⏫ পাঠাচ্ছি… ${[q, content.mb(g.size)].filter(Boolean).join(' · ')}`);
     if (g.size <= 49 * 1024 * 1024) {
       const fd = new FormData();
@@ -1519,12 +1525,14 @@ async function grabOne(url, msg) {
       fd.append('video', await fs.openAsBlob(g.file, { type: 'video/mp4' }), path.basename(g.file));
       fd.append('caption', cap); fd.append('parse_mode', 'HTML'); fd.append('supports_streaming', 'true');
       fd.append('reply_parameters', JSON.stringify({ message_id: msg.message_id, allow_sending_without_reply: true }));
+      if (fvBtn) fd.append('reply_markup', JSON.stringify(fvBtn));
       const sent = await tg.call('sendVideo', fd);
       // the downloaded video joins the content list like a video sent by hand
       if (sent && content.isOn()) await content.add({ ...sent, caption: g.title }).catch(() => {});
     } else {
       const ok = await content.deliver({ file: g.file, size: g.size, name: path.basename(g.file) }, chatId, msg.message_id, cap);
       if (!ok) throw new Error(content.bigReady() ? 'ফাইল ২ GB-এর বেশি' : '৫০ MB-এর বড় ভিডিও পাঠাতে Render-এ TG_API_ID আর TG_API_HASH লাগবে');
+      if (fvBtn) await tg.sendMessage(`📥 <b>${tg.esc(fname)}</b>`, { chatId, buttons: fvBtn.inline_keyboard }).catch(() => {});
     }
     if (wait) tg.call('deleteMessage', { chat_id: chatId, message_id: wait.message_id }).catch(() => {});
   } catch (e) {
@@ -4529,6 +4537,7 @@ async function onPhoneSms(p) {
 
 mountDashboard(app, {
   onPhoneSms,
+  fvFile: (t) => grab.kept(t),
   async editTicket(ref, v) {
     const t = store.getTicket(ref); if (!t) return;
     const ch = {};

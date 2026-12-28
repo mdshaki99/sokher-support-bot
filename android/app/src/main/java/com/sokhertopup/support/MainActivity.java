@@ -3,6 +3,9 @@ package com.sokhertopup.support;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.os.Environment;
+import android.widget.Toast;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -66,6 +69,7 @@ public class MainActivity extends Activity {
         if (web != null && Prefs.ready(this)) {
             String link = linkOf(i);
             String path = i.getStringExtra("path");
+            if (link != null && saveFv(link)) return;
             if (link != null) web.loadUrl(link);
             else if (path != null) web.loadUrl(Prefs.url(this, path));
         } else if (Prefs.ready(this)) openApp(i);
@@ -148,6 +152,29 @@ public class MainActivity extends Activity {
         return q != null && q.contains("key=") ? d.toString() : Prefs.url(this, d.getPath());
     }
 
+    /** 📥 a "My FV-তে সেভ" link from Telegram → the video goes straight into Movies/My FV (not Telegram's folder) */
+    private boolean saveFv(String link) {
+        Uri u = Uri.parse(link);
+        if (u.getPath() == null || !u.getPath().startsWith("/admin/fv/")) return false;
+        String name = u.getQueryParameter("n");
+        if (name == null || name.trim().isEmpty()) name = "video_" + System.currentTimeMillis() + ".mp4";
+        name = name.replaceAll("[\\\\/:*?\"<>|]+", " ").trim();
+        if (!name.toLowerCase().endsWith(".mp4")) name = name + ".mp4";
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(u);
+            r.setTitle(name);
+            r.setDescription("My FV");
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "My FV/" + name);
+            r.setMimeType("video/mp4");
+            ((DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE)).enqueue(r);
+            Toast.makeText(this, "📥 My FV ফোল্ডারে নামছে: " + name, Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "সেভ হয়নি: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
+
     private void openApp(Intent intent) {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -221,6 +248,7 @@ public class MainActivity extends Activity {
 
         String link = linkOf(intent);
         String path = intent != null ? intent.getStringExtra("path") : null;
+        if (link != null && saveFv(link)) link = null;
         web.loadUrl(link != null ? link : Prefs.url(this, path != null ? path : "/admin"));
 
         askNotificationPermission();

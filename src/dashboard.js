@@ -254,6 +254,13 @@ ${cards || '<p class="note">এখনো কোনো কথোপকথন ন�
   })));
   app.get('/admin/api/push-key', guard, (req, res) => res.json({ key: push.publicKey(), devices: push.subs().length }));
   // 📲 the phone app forwards bKash / Nagad / Rocket SMS here
+  // 📥 a downloaded video → saved by the phone app into "My FV"
+  app.get('/admin/fv/:token', guard, (req, res) => {
+    const f = d.fvFile?.(req.params.token);
+    if (!f) return res.status(404).send('ভিডিওটা আর নেই (২ দিন পর মুছে যায়) — লিংকটা আবার গ্রুপে দিন');
+    const n = String(req.query.n || 'video.mp4').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() || 'video.mp4';
+    res.download(f, n.endsWith('.mp4') ? n : `${n}.mp4`);
+  });
   // ✏️ fix a report's PIN / TrxID from the app
   app.post('/admin/r/:ref/edit', form, guard, async (req, res) => {
     try { await d.editTicket(req.params.ref, String(req.body.v || '')); } catch (e) { console.error('[edit]', e.message); }
