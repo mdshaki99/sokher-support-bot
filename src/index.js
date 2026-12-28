@@ -1502,12 +1502,13 @@ async function epsAnswer(answer) {
 
 // 🎞 video links in the content group → download (Full HD max) → send back → into the content list
 let grabQueue = Promise.resolve();
-async function grabOne(url, msg) {
+const grabAsk = new Map();
+async function grabOne(url, msg, opt = {}) {
   const chatId = msg.chat.id;
-  const wait = await tg.sendMessage(`⏬ ভিডিও নামাচ্ছি (ফুল HD পর্যন্ত)…\n<i>${tg.esc(url.slice(0, 80))}</i>`, { chatId, replyTo: msg.message_id }).catch(() => null);
+  const wait = await tg.sendMessage(`⏬ ${opt.audio ? 'অডিও' : `ভিডিও (${opt.maxH && opt.maxH < 1080 ? `${opt.maxH}p` : 'ফুল HD পর্যন্ত'})`} নামাচ্ছি…\n<i>${tg.esc(url.slice(0, 80))}</i>`, { chatId, replyTo: msg.message_id }).catch(() => null);
   const edit = (t) => (wait ? tg.editMessage(wait.message_id, t, undefined, chatId).catch(() => {}) : tg.sendMessage(t, { chatId }));
   let g;
-  try { g = await grab.grab(url); }
+  try { g = await grab.grab(url, opt); }
   catch (e) { return edit(`❌ ভিডিও নামানো যায়নি\n${tg.esc(e.message)}\n<i>${tg.esc(url.slice(0, 80))}</i>`); }
   try {
     const wh = await grab.size(g.file).catch(() => null);
@@ -1516,10 +1517,20 @@ async function grabOne(url, msg) {
     // 📥 a copy kept for the phone app → one tap saves it into the "My FV" folder
     const fname = `${String(g.title || 'video').replace(/[\\/:*?"<>|#\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'video'}.mp4`;
     const keepCopy = async () => { const tmp = `${g.file}.fv`; await fs.promises.copyFile(g.file, tmp); return grab.keep({ file: tmp }); };
-    const token = await keepCopy().catch((e) => { console.error('[fv]', e.message); return null; });
+    const token = g.audio ? null : await keepCopy().catch((e) => { console.error('[fv]', e.message); return null; });
     const fvBtn = token ? { inline_keyboard: [[{ text: '📥 My FV-তে সেভ', url: `${dashboardUrl().replace('/admin?', `/admin/fv/${token}?`)}&n=${encodeURIComponent(fname)}` }]] } : null;
     await edit(`⏫ পাঠাচ্ছি… ${[q, content.mb(g.size)].filter(Boolean).join(' · ')}`);
-    if (g.size <= 49 * 1024 * 1024) {
+    if (g.audio) {
+      if (g.size > 49 * 1024 * 1024) throw new Error('অডিও ৫০ MB-এর বেশি');
+      const fd = new FormData();
+      fd.append('chat_id', chatId);
+      fd.append('audio', await fs.openAsBlob(g.file, { type: 'audio/mpeg' }), `${fname.replace(/\.mp4$/, '')}.mp3`);
+      fd.append('caption', `🎵 <b>${tg.esc(g.title)}</b>\n${[g.site, content.mb(g.size)].filter(Boolean).join(' · ')}`); fd.append('parse_mode', 'HTML');
+      fd.append('title', String(g.title).slice(0, 60));
+      fd.append('reply_parameters', JSON.stringify({ message_id: msg.message_id, allow_sending_without_reply: true }));
+      const sent = await tg.call('sendAudio', fd);
+      if (sent && content.isOn()) await content.add({ ...sent, caption: g.title }).catch(() => {});
+    } else if (g.size <= 49 * 1024 * 1024) {
       const fd = new FormData();
       fd.append('chat_id', chatId);
       fd.append('video', await fs.openAsBlob(g.file, { type: 'video/mp4' }), path.basename(g.file));
@@ -2795,6 +2806,17 @@ async function onTelegramUpdate(u) {
       if (eps.isLoggedIn()) return ref && ref !== '-' ? epsCheck(ref, q.message.chat.id) : tg.sendMessage('✅ EPS-এ লগইন আছে।');
       return epsLogin(q.message.chat.id);
     }
+    if (kind === 'gv') {
+      if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
+      const a = grabAsk.get(ref);
+      if (!a) return tg.answerCallback(q.id, 'পুরনো — লিংকটা আবার দিন', true);
+      grabAsk.delete(ref);
+      const opt = action === 'a' ? { audio: true } : { maxH: Number(action) || 1080 };
+      await tg.answerCallback(q.id, opt.audio ? '🎵 অডিও নামাচ্ছি' : `🎬 ${opt.maxH}p`);
+      tg.call('deleteMessage', { chat_id: q.message.chat.id, message_id: q.message.message_id }).catch(() => {});
+      grabQueue = grabQueue.then(() => grabOne(a.url, a.msg, opt)).catch(() => {});
+      return;
+    }
     if (kind === 'rv') { await tg.answerCallback(q.id, '📂 খুলছি…'); return reopenReport(ref).catch((e) => tg.sendMessage(`⚠️ ${tg.esc(e.message)}`)); }
     if (kind === 'pb') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
@@ -2953,7 +2975,19 @@ ${fmt.LINE}
     if (/^\/(content|menu|start|list)\b/.test(msg.text || '')) return tg.sendMessage(content.listText(), { chatId: msg.chat.id, buttons: contentButtons() });
     // 🎞 a TikTok / Instagram / YouTube… link → the video itself (up to 1080p), right here
     const vlinks = grab.links(msg.text || msg.caption || '');
-    if (vlinks.length && !msg.photo && !msg.video && !msg.document) { for (const u of vlinks.slice(0, 5)) grabQueue = grabQueue.then(() => grabOne(u, msg)).catch(() => {}); return; }
+    if (vlinks.length && !msg.photo && !msg.video && !msg.document) {
+      for (const u of vlinks.slice(0, 5)) {
+        const k = Math.random().toString(36).slice(2, 10);
+        for (const [x, v] of grabAsk) if (Date.now() - v.at > 864e5) grabAsk.delete(x);
+        grabAsk.set(k, { url: u, msg, at: Date.now() });
+        await tg.sendMessage(`🎞 <b>কীভাবে নামাব?</b>\n<i>${tg.esc(u.slice(0, 80))}</i>`, { chatId: msg.chat.id, replyTo: msg.message_id, buttons: [
+          [{ text: '🎬 সেরা (1080p পর্যন্ত)', callback_data: `gv:${k}:1080`, style: 'success' }],
+          [{ text: '🎬 720p', callback_data: `gv:${k}:720` }, { text: '🎬 480p', callback_data: `gv:${k}:480` }, { text: '🎬 360p', callback_data: `gv:${k}:360` }],
+          [{ text: '🎵 শুধু অডিও (MP3)', callback_data: `gv:${k}:a`, style: 'primary' }],
+        ] }).catch(() => {});
+      }
+      return;
+    }
     const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
     if (media || (msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from))) {
       return content.add(msg).catch((e) => tg.sendMessage(`⚠️ জমা হয়নি: ${tg.esc(e.message)}`, { chatId: msg.chat.id, replyTo: msg.message_id }));

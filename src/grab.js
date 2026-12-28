@@ -52,7 +52,11 @@ async function cookieArgs() {
 }
 
 /** Download one link → { file, title, size, height, site } */
-export async function grab(url) {
+export async function grab(url, opt = {}) {
+  const g = await grabRaw(url, opt.maxH || 1080);
+  return finish(g, opt);
+}
+async function grabRaw(url, maxH) {
   // TikTok refuses servers anyway → straight to the TikTok helper (much faster); yt-dlp only if that fails
   if (/tiktok/i.test(url)) {
     const job0 = path.join(DIR, String(Date.now()) + Math.random().toString(36).slice(2, 6));
@@ -68,8 +72,8 @@ export async function grab(url) {
   const args = [
     '--no-playlist', '--no-warnings', '--restrict-filenames', '--no-part',
     // best video up to 1080p + best audio, joined into an mp4 (falls back to the best single file)
-    '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
-    '-S', 'res:1080,vcodec:h264,acodec:aac',
+    '-f', `bv*[height<=${maxH}][ext=mp4]+ba[ext=m4a]/bv*[height<=${maxH}]+ba/b[height<=${maxH}]/b`,
+    '-S', `res:${maxH},vcodec:h264,acodec:aac`,
     '--merge-output-format', 'mp4',
     '--ffmpeg-location', ffmpeg,
     '--max-filesize', '1900M',
@@ -143,6 +147,29 @@ export async function size(file) {
   const r = await run(ffmpeg, ['-hide_banner', '-i', file], { timeoutMs: 30000 });
   const m = r.err.match(/Video:.*?(\d{3,5})x(\d{3,5})/);
   return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
+
+// after the download: smaller size if asked (the source may be bigger), or only the sound as MP3
+async function finish(g, { maxH, audio } = {}) {
+  const ffmpeg = (await import('ffmpeg-static')).default;
+  if (audio) {
+    const out = g.file.replace(/\.[^.]+$/, '') + '.mp3';
+    const r = await run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', g.file, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', out], { timeoutMs: 10 * 60e3 });
+    if (r.code !== 0 || !fs.existsSync(out)) throw new Error('অডিও বানানো যায়নি');
+    await fsp.rm(g.file, { force: true }).catch(() => {});
+    return { ...g, file: out, audio: true, size: (await fsp.stat(out)).size };
+  }
+  if (maxH) {
+    const wh = await size(g.file).catch(() => null);
+    const short = wh ? Math.min(wh.w, wh.h) : 0;
+    if (short > maxH) {
+      const out = g.file.replace(/\.[^.]+$/, '') + `_${maxH}p.mp4`;
+      const scale = wh.w <= wh.h ? `scale=${maxH}:-2` : `scale=-2:${maxH}`;
+      const r = await run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', g.file, '-vf', scale, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out], { timeoutMs: 15 * 60e3 });
+      if (r.code === 0 && fs.existsSync(out)) { await fsp.rm(g.file, { force: true }).catch(() => {}); return { ...g, file: out, size: (await fsp.stat(out)).size }; }
+    }
+  }
+  return g;
 }
 
 export const cleanup = (g) => fsp.rm(g.job, { recursive: true, force: true }).catch(() => {});
