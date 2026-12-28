@@ -53,6 +53,14 @@ async function cookieArgs() {
 
 /** Download one link → { file, title, size, height, site } */
 export async function grab(url) {
+  // TikTok refuses servers anyway → straight to the TikTok helper (much faster); yt-dlp only if that fails
+  if (/tiktok/i.test(url)) {
+    const job0 = path.join(DIR, String(Date.now()) + Math.random().toString(36).slice(2, 6));
+    await fsp.mkdir(job0, { recursive: true });
+    const t = await viaTikwm(url, job0).catch(() => null);
+    if (t?.file) return t;
+    await fsp.rm(job0, { recursive: true, force: true }).catch(() => {});
+  }
   const bin = await ytdlp();
   const ffmpeg = (await import('ffmpeg-static')).default;
   const job = path.join(DIR, String(Date.now()) + Math.random().toString(36).slice(2, 6));
@@ -82,11 +90,6 @@ export async function grab(url) {
   const [file, title, height, site] = line.split('|');
   if (r.code !== 0 || !file || !fs.existsSync(file)) {
     // TikTok often refuses servers → a public TikTok helper (tikwm) gives the same video, HD and without watermark
-    if (/tiktok/i.test(url)) {
-      const t = await viaTikwm(url, job).catch((e) => ({ err: e.message }));
-      if (t?.file) return t;
-      r.err = `${r.err}\n(tikwm: ${t?.err || '-'})`;
-    }
     await fsp.rm(job, { recursive: true, force: true }).catch(() => {});
     const why = explain(r.err || r.out);
     const raw = (String(r.err || r.out).split('\n').filter((l) => /ERROR|tikwm/.test(l)).pop() || '').replace(/^.*?ERROR:\s*/, '').slice(0, 160);
@@ -152,3 +155,6 @@ function explain(err) {
   if (/unsupported url/i.test(e)) return 'এই লিংক চেনা যায়নি';
   return (e.split('\n').filter((l) => /ERROR/.test(l)).pop() || e.slice(-200) || 'অজানা সমস্যা').replace(/^.*?ERROR:\s*/, '').slice(0, 200);
 }
+
+// have yt-dlp ready before the first link (the server's /tmp is empty after every restart)
+setTimeout(() => ytdlp().catch((e) => console.error('[grab] yt-dlp', e.message)), 20000).unref?.();
