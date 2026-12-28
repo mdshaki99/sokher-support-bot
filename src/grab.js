@@ -70,7 +70,14 @@ export async function grab(url) {
     ...(await cookieArgs()),
     url,
   ];
-  const r = await run(bin, args);
+  let r = await run(bin, args);
+  // YouTube often says "sign in / not a bot" to servers → try other YouTube apps (TV / VR / Safari) that usually still answer
+  if (r.code !== 0 && /youtu/i.test(url) && /sign in|not a bot|confirm|login|cookies|403/i.test(r.err)) {
+    for (const client of ['tv_simply', 'android_vr', 'tv', 'web_safari,mweb', 'web_embedded']) {
+      r = await run(bin, ['--extractor-args', `youtube:player_client=${client}`, ...args]);
+      if (r.code === 0) break;
+    }
+  }
   const line = r.out.trim().split('\n').filter((l) => l.includes('|')).pop() || '';
   const [file, title, height, site] = line.split('|');
   if (r.code !== 0 || !file || !fs.existsSync(file)) {
