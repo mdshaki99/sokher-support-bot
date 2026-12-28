@@ -81,11 +81,37 @@ export async function grab(url) {
   const line = r.out.trim().split('\n').filter((l) => l.includes('|')).pop() || '';
   const [file, title, height, site] = line.split('|');
   if (r.code !== 0 || !file || !fs.existsSync(file)) {
+    // TikTok often refuses servers → a public TikTok helper (tikwm) gives the same video, HD and without watermark
+    if (/tiktok/i.test(url)) {
+      const t = await viaTikwm(url, job).catch((e) => ({ err: e.message }));
+      if (t?.file) return t;
+      r.err = `${r.err}\n(tikwm: ${t?.err || '-'})`;
+    }
     await fsp.rm(job, { recursive: true, force: true }).catch(() => {});
-    throw new Error(explain(r.err || r.out));
+    const why = explain(r.err || r.out);
+    const raw = (String(r.err || r.out).split('\n').filter((l) => /ERROR|tikwm/.test(l)).pop() || '').replace(/^.*?ERROR:\s*/, '').slice(0, 160);
+    throw new Error(raw && !why.includes(raw) ? `${why}\n<i>${raw.replace(/[<>&]/g, '')}</i>` : why);
   }
   const size = (await fsp.stat(file)).size;
   return { file, job, title: title || 'video', height: Number(height) || null, site: site || '', size };
+}
+
+async function viaTikwm(url, job) {
+  const r = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(30000) });
+  const j = await r.json().catch(() => null);
+  if (!j || j.code !== 0 || !j.data) throw new Error(j?.msg || `HTTP ${r.status}`);
+  const d = j.data;
+  const src = d.hdplay || d.play;
+  if (!src) throw new Error(d.images ? 'এটা ভিডিও না, ছবির পোস্ট' : 'ভিডিওর ঠিকানা নেই');
+  const full = /^https?:/.test(src) ? src : `https://www.tikwm.com${src}`;
+  const v = await fetch(full, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10 * 60e3) });
+  if (!v.ok) throw new Error(`ভিডিও নামেনি (HTTP ${v.status})`);
+  const title = String(d.title || 'TikTok video').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 70) || 'TikTok video';
+  const file = path.join(job, `${title.replace(/\s+/g, '_')} [${d.id || Date.now()}].mp4`);
+  await fsp.writeFile(file, Buffer.from(await v.arrayBuffer()));
+  const size = (await fsp.stat(file)).size;
+  if (size < 10 * 1024) throw new Error('ফাইল খালি এসেছে');
+  return { file, job, title, height: d.hdplay ? 1080 : null, site: 'TikTok', size };
 }
 
 export const cleanup = (g) => fsp.rm(g.job, { recursive: true, force: true }).catch(() => {});
