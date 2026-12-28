@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
 import express from 'express';
 import { config } from './config.js';
 import * as store from './store.js';
@@ -14,6 +15,7 @@ import * as site from './site.js';
 import * as eps from './eps.js';
 import * as fmt from './format.js';
 import * as content from './content.js';
+import * as grab from './grab.js';
 import mammoth from 'mammoth';
 
 const MIN = 60e3;
@@ -1498,6 +1500,38 @@ async function epsAnswer(answer) {
   await tg.sendMessage('মেনু 👇', { keyboard: menuKeyboard }).catch(() => {});
 }
 
+// 🎞 video links in the content group → download (Full HD max) → send back → into the content list
+let grabQueue = Promise.resolve();
+async function grabOne(url, msg) {
+  const chatId = msg.chat.id;
+  const wait = await tg.sendMessage(`⏬ ভিডিও নামাচ্ছি (ফুল HD পর্যন্ত)…\n<i>${tg.esc(url.slice(0, 80))}</i>`, { chatId, replyTo: msg.message_id }).catch(() => null);
+  const edit = (t) => (wait ? tg.editMessage(wait.message_id, t, undefined, chatId).catch(() => {}) : tg.sendMessage(t, { chatId }));
+  let g;
+  try { g = await grab.grab(url); }
+  catch (e) { return edit(`❌ ভিডিও নামানো যায়নি\n${tg.esc(e.message)}\n<i>${tg.esc(url.slice(0, 80))}</i>`); }
+  try {
+    const q = g.height ? `${g.height}p` : '';
+    const cap = `🎞 <b>${tg.esc(g.title)}</b>\n${[g.site, q, content.mb(g.size)].filter(Boolean).join(' · ')}`;
+    await edit(`⏫ পাঠাচ্ছি… ${[q, content.mb(g.size)].filter(Boolean).join(' · ')}`);
+    if (g.size <= 49 * 1024 * 1024) {
+      const fd = new FormData();
+      fd.append('chat_id', chatId);
+      fd.append('video', await fs.openAsBlob(g.file, { type: 'video/mp4' }), path.basename(g.file));
+      fd.append('caption', cap); fd.append('parse_mode', 'HTML'); fd.append('supports_streaming', 'true');
+      fd.append('reply_parameters', JSON.stringify({ message_id: msg.message_id, allow_sending_without_reply: true }));
+      const sent = await tg.call('sendVideo', fd);
+      // the downloaded video joins the content list like a video sent by hand
+      if (sent && content.isOn()) await content.add({ ...sent, caption: g.title }).catch(() => {});
+    } else {
+      const ok = await content.deliver({ file: g.file, size: g.size, name: path.basename(g.file) }, chatId, msg.message_id, cap);
+      if (!ok) throw new Error(content.bigReady() ? 'ফাইল ২ GB-এর বেশি' : '৫০ MB-এর বড় ভিডিও পাঠাতে Render-এ TG_API_ID আর TG_API_HASH লাগবে');
+    }
+    if (wait) tg.call('deleteMessage', { chat_id: chatId, message_id: wait.message_id }).catch(() => {});
+  } catch (e) {
+    await edit(`❌ ভিডিও পাঠানো যায়নি: ${tg.esc(e.message)}`);
+  } finally { grab.cleanup(g); }
+}
+
 // ---------- TrxID check (Paymently + our own reports) ----------
 // Runs by itself after every new report: looks the TrxID up in Paymently and adds the result to the report
 // Runs by itself after every new report.
@@ -2909,6 +2943,9 @@ ${fmt.LINE}
     if (msg.from && !isAdmin(msg.from)) return;
     if (/^\/keycheck\b/.test(msg.text || '')) { const k = content.keyCheck(); return tg.sendMessage(`🔑 TG_API_ID: ${k.id ? `${k.id} অঙ্ক` : '❌ নেই'}\n🔑 TG_API_HASH: ${k.hash ? `${k.hash} অক্ষর ${k.hash === 32 ? '✅' : '❌ (৩২ হওয়ার কথা)'}` : '❌ নেই'}`, { chatId: msg.chat.id }); }
     if (/^\/(content|menu|start|list)\b/.test(msg.text || '')) return tg.sendMessage(content.listText(), { chatId: msg.chat.id, buttons: contentButtons() });
+    // 🎞 a TikTok / Instagram / YouTube… link → the video itself (up to 1080p), right here
+    const vlinks = grab.links(msg.text || msg.caption || '');
+    if (vlinks.length && !msg.photo && !msg.video && !msg.document) { for (const u of vlinks.slice(0, 5)) grabQueue = grabQueue.then(() => grabOne(u, msg)).catch(() => {}); return; }
     const media = msg.photo || msg.video || msg.animation || msg.video_note || msg.document || msg.audio || msg.voice;
     if (media || (msg.text && (msg.forward_origin || msg.forward_from_chat || msg.forward_from))) {
       return content.add(msg).catch((e) => tg.sendMessage(`⚠️ জমা হয়নি: ${tg.esc(e.message)}`, { chatId: msg.chat.id, replyTo: msg.message_id }));

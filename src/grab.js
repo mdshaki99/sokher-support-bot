@@ -1,0 +1,93 @@
+// 🎞 Video links (TikTok / Instagram / YouTube / Facebook…) dropped in the content group → the video itself,
+// best quality up to Full HD (1080p), sent back into the group (and added to the content list).
+// Uses yt-dlp's standalone Linux build (no Python needed), downloaded once into /tmp.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+
+const DIR = path.join(os.tmpdir(), 'sokher-grab');
+const BIN = path.join(os.tmpdir(), 'yt-dlp');
+const BIN_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+
+export const LINK = /https?:\/\/(?:www\.|m\.|vm\.|vt\.)?(?:tiktok\.com|instagram\.com|instagr\.am|youtube\.com|youtu\.be|facebook\.com|fb\.watch|x\.com|twitter\.com)\/[^\s<>"]+/gi;
+export const links = (text) => [...new Set(String(text || '').match(LINK) || [])];
+
+const run = (cmd, args, { timeoutMs = 15 * 60e3 } = {}) => new Promise((resolve) => {
+  const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  p.stdout.on('data', (d) => { out += d; if (out.length > 2e5) out = out.slice(-1e5); });
+  p.stderr.on('data', (d) => { err += d; if (err.length > 2e5) err = err.slice(-1e5); });
+  const t = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+  p.on('close', (code) => { clearTimeout(t); resolve({ code, out, err }); });
+  p.on('error', (e) => { clearTimeout(t); resolve({ code: -1, out, err: e.message }); });
+});
+
+let binReady = null;
+async function ytdlp() {
+  if (binReady) return binReady;
+  binReady = (async () => {
+    const st = await fsp.stat(BIN).catch(() => null);
+    // a fresh copy once a week — the sites change often and yt-dlp follows them
+    if (!st || Date.now() - st.mtimeMs > 7 * 864e5) {
+      const r = await fetch(BIN_URL, { redirect: 'follow' });
+      if (!r.ok) throw new Error(`yt-dlp নামানো যায়নি (HTTP ${r.status})`);
+      await fsp.writeFile(BIN + '.part', Buffer.from(await r.arrayBuffer()));
+      await fsp.chmod(BIN + '.part', 0o755);
+      await fsp.rename(BIN + '.part', BIN);
+    }
+    return BIN;
+  })().catch((e) => { binReady = null; throw e; });
+  return binReady;
+}
+
+// cookies (optional) for sites that want a login: Render env YTDLP_COOKIES = the Netscape cookies.txt text
+async function cookieArgs() {
+  const raw = process.env.YTDLP_COOKIES;
+  if (!raw) return [];
+  const f = path.join(os.tmpdir(), 'yt-cookies.txt');
+  await fsp.writeFile(f, raw.includes('\t') ? raw : raw.replace(/\\t/g, '\t').replace(/\\n/g, '\n'));
+  return ['--cookies', f];
+}
+
+/** Download one link → { file, title, size, height, site } */
+export async function grab(url) {
+  const bin = await ytdlp();
+  const ffmpeg = (await import('ffmpeg-static')).default;
+  const job = path.join(DIR, String(Date.now()) + Math.random().toString(36).slice(2, 6));
+  await fsp.mkdir(job, { recursive: true });
+  const args = [
+    '--no-playlist', '--no-warnings', '--restrict-filenames', '--no-part',
+    // best video up to 1080p + best audio, joined into an mp4 (falls back to the best single file)
+    '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
+    '-S', 'res:1080,vcodec:h264,acodec:aac',
+    '--merge-output-format', 'mp4',
+    '--ffmpeg-location', ffmpeg,
+    '--max-filesize', '1900M',
+    '--print', 'after_move:%(filepath)s|%(title).80s|%(height)s|%(extractor_key)s',
+    '-o', path.join(job, '%(title).70B [%(id)s].%(ext)s'),
+    ...(await cookieArgs()),
+    url,
+  ];
+  const r = await run(bin, args);
+  const line = r.out.trim().split('\n').filter((l) => l.includes('|')).pop() || '';
+  const [file, title, height, site] = line.split('|');
+  if (r.code !== 0 || !file || !fs.existsSync(file)) {
+    await fsp.rm(job, { recursive: true, force: true }).catch(() => {});
+    throw new Error(explain(r.err || r.out));
+  }
+  const size = (await fsp.stat(file)).size;
+  return { file, job, title: title || 'video', height: Number(height) || null, site: site || '', size };
+}
+
+export const cleanup = (g) => fsp.rm(g.job, { recursive: true, force: true }).catch(() => {});
+
+function explain(err) {
+  const e = String(err || '');
+  if (/sign in to confirm|not a bot|login required|rate-limit|requires authentication|cookies/i.test(e)) return 'সাইটটা লগইন চাইছে (সার্ভার থেকে নামাতে দিচ্ছে না) — Render-এ YTDLP_COOKIES দিলে নামবে';
+  if (/private|unavailable|removed|not available|404/i.test(e)) return 'ভিডিওটা প্রাইভেট বা মুছে ফেলা হয়েছে';
+  if (/max-filesize|larger than/i.test(e)) return 'ভিডিও ১.৯ GB-এর বেশি বড়';
+  if (/unsupported url/i.test(e)) return 'এই লিংক চেনা যায়নি';
+  return (e.split('\n').filter((l) => /ERROR/.test(l)).pop() || e.slice(-200) || 'অজানা সমস্যা').replace(/^.*?ERROR:\s*/, '').slice(0, 200);
+}
