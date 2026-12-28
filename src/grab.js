@@ -111,7 +111,7 @@ async function viaTikwm(url, job) {
   await fsp.writeFile(file, Buffer.from(await v.arrayBuffer()));
   const size = (await fsp.stat(file)).size;
   if (size < 10 * 1024) throw new Error('ফাইল খালি এসেছে');
-  return { file, job, title, height: d.hdplay ? 1080 : null, site: 'TikTok', size };
+  return { file, job, title, height: null, site: d.hdplay ? 'TikTok · HD' : 'TikTok', size };
 }
 
 export const cleanup = (g) => fsp.rm(g.job, { recursive: true, force: true }).catch(() => {});
