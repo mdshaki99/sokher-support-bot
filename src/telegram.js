@@ -132,7 +132,22 @@ export async function call(method, body0) {
   return rawCall(method, plain);
 }
 
+// Telegram allows only 64 bytes of button data → longer ones are kept here and sent as "z:<short key>"
+const longData = new Map();
+export const expandData = (d) => (String(d || '').startsWith('z:') ? longData.get(String(d).slice(2)) || d : d);
+function shortenButtons(markup) {
+  if (!markup?.inline_keyboard) return markup;
+  return { ...markup, inline_keyboard: markup.inline_keyboard.map((row) => row.map((b) => {
+    if (!b?.callback_data || Buffer.byteLength(b.callback_data) <= 64) return b;
+    const k = Math.random().toString(36).slice(2, 12);
+    longData.set(k, b.callback_data);
+    if (longData.size > 5000) longData.delete(longData.keys().next().value);
+    return { ...b, callback_data: `z:${k}` };
+  })) };
+}
 export async function rawCall(method, body) {
+  if (body && !(body instanceof FormData) && body.reply_markup) body = { ...body, reply_markup: shortenButtons(typeof body.reply_markup === 'string' ? JSON.parse(body.reply_markup) : body.reply_markup) };
+  if (body instanceof FormData && body.get('reply_markup')) { try { body.set('reply_markup', JSON.stringify(shortenButtons(JSON.parse(body.get('reply_markup'))))); } catch {} }
   const isForm = body instanceof FormData;
   const r = await fetch(url(method), {
     method: 'POST',

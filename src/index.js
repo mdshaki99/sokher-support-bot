@@ -2348,6 +2348,7 @@ async function onTelegramUpdate(u) {
   // Button presses
   if (u.callback_query) {
     const q = u.callback_query;
+    q.data = tg.expandData(q.data);
     const [kind, ref, action] = String(q.data || '').split(':');
     if (kind === 'k') {
       if (!isAdmin(q.from)) return tg.answerCallback(q.id, 'আপনার অনুমতি নেই');
