@@ -1427,6 +1427,31 @@ async function orderDoneClose(id, ref, wa) {
   if (wa) return sendAs(wa, msg, 'admin').then(() => '📲 কাস্টমারকে জানানো হয়েছে').catch(() => '');
   return '';
 }
+// 👀 every 4 min: open reports about a stuck order (LOOKING / pending…) → if the website now says COMPLETED,
+// close the report and tell the customer by itself
+let orderWatchBusy = false;
+setInterval(async () => {
+  if (orderWatchBusy || !site.configured()) return;
+  orderWatchBusy = true;
+  try {
+    const list = store.ticketsWhere((t) => ['open', 'need_info'].includes(t.status) && Date.now() - (t.createdAt || 0) < 4 * 864e5)
+      .map((t) => ({ t, id: String(t.suggest?.orderId || t.order_id || '').replace(/\D/g, '') }))
+      .filter((x) => x.id && Date.now() - (x.t.orderCheckedAt || 0) > 4 * MIN)
+      .sort((a, b) => (a.t.orderCheckedAt || 0) - (b.t.orderCheckedAt || 0)).slice(0, 8);
+    for (const { t, id } of list) {
+      store.updateTicket(t.ref, { orderCheckedAt: Date.now() });
+      const o = await site.order(id).catch(() => null);
+      const st = String(o?.status || '').toUpperCase();
+      if (!/COMPLETE/.test(st)) continue;
+      const fresh = store.getTicket(t.ref);
+      if (!fresh || !['open', 'need_info'].includes(fresh.status)) continue;
+      const told = await orderDoneClose(id, t.ref, t.wa);
+      tg.sendMessage(`✅ <b>${t.ref}</b> · অর্ডার #${id} ওয়েবসাইটে এখন <b>COMPLETED</b> — রিপোর্ট বন্ধ করলাম${told ? `\n${told}` : ''}`, { replyTo: fresh.tgMainId }).catch(() => {});
+    }
+  } catch (e) { console.error('[order watch]', e.message); }
+  finally { orderWatchBusy = false; }
+}, 4 * MIN).unref?.();
+
 function retryFollow(id, wa, startStatus, replyTo, ref) {
   const steps = [2, 5, 10, 20];
   let last = String(startStatus || '').toUpperCase();
